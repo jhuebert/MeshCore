@@ -342,6 +342,10 @@ static void statusLedWheel(uint8_t pos) {   // smooth hue sweep, 0..255
 
 void UITask::userLedHandler() {
 #ifdef STATUS_LED_RGB
+  if (_node_prefs->led_quiet) {   // `set led off`
+    statusLedWrite(0, 0, 0);
+    return;
+  }
   static bool booted = false;
   static bool flourish_active = false;
   static unsigned long flourish_until = 0;
@@ -428,6 +432,10 @@ void UITask::userLedHandler() {
     }
   }
 #elif defined(PIN_STATUS_LED)
+  if (_node_prefs->led_quiet) {   // `set led off`
+    digitalWrite(PIN_STATUS_LED, !LED_STATE_ON);
+    return;
+  }
   static int state = 0;
   static int next_change = 0;
   static int last_increment = 0;

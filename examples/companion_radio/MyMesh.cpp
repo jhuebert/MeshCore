@@ -2439,6 +2439,18 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
+  // Mute the status LED, same flag the UI reads on every tick.
+  if (memcmp(command, "set led ", 8) == 0) {
+    _prefs.led_quiet = memcmp(&command[8], "off", 3) == 0 ? 1 : 0;
+    savePrefs();
+    strcpy(reply, _prefs.led_quiet ? "OK - status LED is now OFF" : "OK - status LED is now ON");
+    return true;
+  }
+  if (strcmp(command, "get led") == 0) {
+    sprintf(reply, "> %s", _prefs.led_quiet ? "off" : "on");
+    return true;
+  }
+
   return false;  // not handled
 }
 
