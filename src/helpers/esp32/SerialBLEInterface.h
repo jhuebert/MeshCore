@@ -80,13 +80,11 @@ public:
     _isEnabled = false;
     _last_write = 0;
     last_conn_id = 0;
-
     // PowerSaving variant
     _fast = false;
     _burst = 0;
     _last_activity = 0;
     memset(_peer_bda, 0, sizeof(_peer_bda));
-
     recv_queue = xQueueCreateStatic(
       FRAME_QUEUE_SIZE, sizeof(Frame), recv_queue_storage, &recv_queue_state
     );
@@ -97,6 +95,21 @@ public:
   // True while the app is talking (the fast profile is up), which the main loop
   // uses to stay on the responsive cadence instead of the long idle tick.
   bool isLinkActive() const { return deviceConnected && _fast; }
+
+  /**
+   * BLE power tuning, applied by begin()/the next connection. Defaults mirror
+   * NodePrefs and PS19's tuned values.
+   * @param adv_ms        advertising interval, 0 = stack default
+   * @param tx_dbm        TX power in dBm
+   * @param conn_ms       idle connection interval, 0 = leave it to the phone
+   * @param conn_latency  connection events the peripheral may skip while idle
+   */
+  void setPowerPrefs(uint16_t adv_ms, int8_t tx_dbm, uint16_t conn_ms, uint8_t conn_latency) {
+    _adv_ms = adv_ms;
+    _tx_dbm = tx_dbm;
+    _conn_ms = conn_ms;
+    _conn_latency = conn_latency;
+  }
 
   /**
    * init the BLE interface.
