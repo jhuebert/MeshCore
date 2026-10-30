@@ -103,12 +103,18 @@ public:
    * @param tx_dbm        TX power in dBm
    * @param conn_ms       idle connection interval, 0 = leave it to the phone
    * @param conn_latency  connection events the peripheral may skip while idle
+   * @param sync_ms       connection interval while the app is talking, 0 = never
+   *                      switch (keep the idle interval all the time)
+   * @param quiet_s       seconds of silence before dropping back to idle timing
    */
-  void setPowerPrefs(uint16_t adv_ms, int8_t tx_dbm, uint16_t conn_ms, uint8_t conn_latency) {
+  void setPowerPrefs(uint16_t adv_ms, int8_t tx_dbm, uint16_t conn_ms, uint8_t conn_latency,
+                     uint16_t sync_ms, uint16_t quiet_s) {
     _adv_ms = adv_ms;
     _tx_dbm = tx_dbm;
     _conn_ms = conn_ms;
     _conn_latency = conn_latency;
+    _sync_ms = sync_ms;
+    _quiet_s = quiet_s;
   }
 
   /**

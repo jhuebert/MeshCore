@@ -72,6 +72,8 @@ public:
   int8_t   ble_tx_dbm = 3;        // ESP32 default is +3 dBm
   uint16_t ble_conn_ms = 60;      // idle connection interval; 0 = leave it to the phone
   uint8_t  ble_conn_latency = 1;  // connection events the peripheral may skip while idle
+  uint16_t ble_sync_ms = 15;      // connection interval while the app talks; 0 = never switch
+  uint16_t ble_quiet_s = 2;       // silence before dropping back to the idle interval
 
 #ifdef ENABLE_WIFI_INTERFACE
   #ifndef WIFI_SSID
@@ -297,6 +299,8 @@ private:
       def("tx", _parent->ble_tx_dbm);
       def("conn", _parent->ble_conn_ms);
       def("lat", _parent->ble_conn_latency);
+      def("sync", _parent->ble_sync_ms);
+      def("quiet", _parent->ble_quiet_s);
     }
   public:
     BlePrefs(NodePrefs* parent) : _parent(parent) { }
