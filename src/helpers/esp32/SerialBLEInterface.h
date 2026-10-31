@@ -80,11 +80,13 @@ public:
     _isEnabled = false;
     _last_write = 0;
     last_conn_id = 0;
+
     // PowerSaving variant
     _fast = false;
     _burst = 0;
     _last_activity = 0;
     memset(_peer_bda, 0, sizeof(_peer_bda));
+
     recv_queue = xQueueCreateStatic(
       FRAME_QUEUE_SIZE, sizeof(Frame), recv_queue_storage, &recv_queue_state
     );
@@ -116,10 +118,6 @@ public:
     _sync_ms = sync_ms;
     _quiet_s = quiet_s;
   }
-
-  // True while the app is talking (the fast profile is up), which the main loop
-  // uses to stay on the responsive cadence instead of the long idle tick.
-  bool isLinkActive() const { return deviceConnected && _fast; }
 
   /**
    * init the BLE interface.
