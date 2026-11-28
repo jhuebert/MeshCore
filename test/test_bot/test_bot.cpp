@@ -219,16 +219,40 @@ TEST_F(BotTest, AppendChannelByHashOffersOnlyWhenEnabledAndSet) {
 
 TEST_F(BotTest, UnifiedAliasesAllReachThePathReply) {
   arm();
-  const char* triggers[] = { "test", "t", "path", "p", "m", "multitest", "mtest",
-                             "atest", "testing 123", "multipath", "mt", "TEST",
-                             "  test  " };
+  const char* triggers[] = { "test", "t", "path", "p", "m", "mt", "TEST",
+                             "  test  ", "\ttest\r\n", " T " };
   const std::vector<uint8_t> path = { 0x1A, 0x2B, 0x3C, 0x4D };
   for (const char* tr : triggers) {
     sends = 0;
     feed("Alice", tr, 2, path);
     ASSERT_EQ(sends, 1) << tr;
-    EXPECT_EQ(sent_text, std::string("NodeName: @[Alice]\n1A2B 3C4D")) << tr;
+    EXPECT_EQ(sent_text, std::string("NodeName: @[Alice] 2h\n1A2B 3C4D")) << tr;
     g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+}
+
+TEST_F(BotTest, SubstringVariantsAreSilent) {
+  arm();
+  const char* quiet[] = { "multitest", "mtest", "atest", "testing 123", "multipath" };
+  for (const char* q : quiet) {
+    feed("Alice", q);
+    EXPECT_EQ(sends, 0) << q;
+  }
+}
+
+TEST_F(BotTest, IgnoresOtherBotTrafficMentioningW0RMT) {
+  arm();
+  const char* quiet[] = {
+    "ack @[🔥 W0RMT 02] | cf18,55f6,0700 (3 hops) | Received at: 16:08:02",
+    "ack @[🔥 W0RMT 02] | cf18,d947,df7c (3 hops) | SNR: -1.5 dB | "
+    "RSSI: -95 dBm | Received at: 16:08:02",
+    "[97ce] @[🔥 W0RMT 02] | 6 hops, 2-byte hashes, SNR 12.50 | recv 17:08:00",
+    "@[🔥 W0RMT 02] 2h",
+    "@[W0RMT 02]\nCF18 D947 DF7C 114D F877 9556"
+  };
+  for (const char* q : quiet) {
+    feed("Alice", q);
+    EXPECT_EQ(sends, 0) << q;
   }
 }
 
@@ -240,7 +264,9 @@ TEST_F(BotTest, PingIsMentionOnlyAndPNeverMeansPing) {
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "p");
   ASSERT_EQ(sends, 2);
-  EXPECT_EQ(sent_text, "NodeName: @[Alice]\ndirect");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h\ndirect");
+  feed("Alice", "ping, test");   // the parsed text of a help reply
+  EXPECT_EQ(sends, 2);
 }
 
 TEST_F(BotTest, HelpHasNoMentionLine) {
@@ -251,23 +277,36 @@ TEST_F(BotTest, HelpHasNoMentionLine) {
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "h");
   EXPECT_EQ(sent_text, "Commands: ping, test");
+  feed("Alice", "help me");
+  EXPECT_EQ(sends, 2);
 }
 
 TEST_F(BotTest, UnrelatedAndSingleLettersInsideWordsAreSilent) {
   arm();
   const char* quiet[] = { "hello", "hi", "I saw a t earlier", "status time", "weather",
-                          "!t" };
+                          "!t", "Commands", "W0RMT", "3h", "@[Alice]", "t!", "test." };
   for (const char* q : quiet) {
     feed("Alice", q);
     EXPECT_EQ(sends, 0) << q;
   }
 }
 
-TEST_F(BotTest, PingWinsOverTestByTableOrder) {
+TEST_F(BotTest, MixedMessagesAreSilent) {
   arm();
-  feed("Alice", "ping test");
-  ASSERT_EQ(sends, 1);
-  EXPECT_EQ(sent_text, "NodeName: @[Alice]");
+  const char* quiet[] = { "ping test", "test path", "mt test" };
+  for (const char* q : quiet) {
+    feed("Alice", q);
+    EXPECT_EQ(sends, 0) << q;
+  }
+}
+
+TEST_F(BotTest, HopCountSuffixUsesReceivedPathGroups) {
+  arm();
+  feed("Alice", "test", 2, { 0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h\n1A2B 3C4D 5E6F");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h\ndirect");
 }
 
 TEST_F(BotTest, BotNamePrefixAndSenderSanitation) {
@@ -275,22 +314,22 @@ TEST_F(BotTest, BotNamePrefixAndSenderSanitation) {
   bot.setName("TestBot");
   feed("  A\x01lice  ", "test");
   ASSERT_EQ(sends, 1);
-  EXPECT_EQ(sent_text, "TestBot: @[Alice]\ndirect");
+  EXPECT_EQ(sent_text, "TestBot: @[Alice] 0h\ndirect");
   bot.setName("");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("", "test", 2, {});
-  EXPECT_EQ(sent_text, "NodeName: @[anon]\ndirect");
+  EXPECT_EQ(sent_text, "NodeName: @[anon] 0h\ndirect");
 }
 
 TEST_F(BotTest, PathRenderingForEachHashSize) {
   arm();
   const uint8_t p1[] = { 0x1A, 0x2B, 0x3C };
   feed("Alice", "test", 1, std::vector<uint8_t>(p1, p1 + 3));
-  EXPECT_EQ(sent_text, "NodeName: @[Alice]\n1A 2B 3C");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h\n1A 2B 3C");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   const uint8_t p3[] = { 1, 2, 3, 4, 5, 6 };
   feed("Alice", "test", 3, std::vector<uint8_t>(p3, p3 + 6));
-  EXPECT_EQ(sent_text, "NodeName: @[Alice]\n010203 040506");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 2h\n010203 040506");
 }
 
 TEST_F(BotTest, SendMetadataAndReplyBound) {

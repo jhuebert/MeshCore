@@ -80,13 +80,13 @@ int ChatBot::appendChannelByHash(const uint8_t* hash, mesh::GroupChannel dest[],
 
 enum BotReply { BOT_NONE, BOT_PING, BOT_HELP, BOT_PATH };
 
-// Three ordered checks: the full meshcore-bot alias vocabulary is caught by
-// substrings, while one-letter aliases must be the whole (trimmed) text or
-// they would match inside almost every message. First match wins.
+// Every alias must be the whole (trimmed) message. A substring match would
+// answer other bots' traffic when a name like W0RMT happens to contain "mt".
+// First match wins.
 static BotReply classify(const char* text) {
-  if (strstr(text, "ping")) return BOT_PING;
-  if (strstr(text, "help") || strcmp(text, "h") == 0) return BOT_HELP;
-  if (strstr(text, "test") || strstr(text, "path") || strstr(text, "mt") ||
+  if (strcmp(text, "ping") == 0) return BOT_PING;
+  if (strcmp(text, "help") == 0 || strcmp(text, "h") == 0) return BOT_HELP;
+  if (strcmp(text, "test") == 0 || strcmp(text, "path") == 0 || strcmp(text, "mt") == 0 ||
       strcmp(text, "t") == 0 || strcmp(text, "p") == 0 || strcmp(text, "m") == 0) {
     return BOT_PATH;
   }
@@ -140,11 +140,19 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   (void)has_sender;
   if (!has_text || text[0] == 0) return;
 
-  const char* p = text;
-  while (*p == ' ' || *p == '\t') p++;
+  // parseGroupText() trims leading space only when the body has a sender
+  // prefix, so trim both ends here: an alias is a command, not a word inside
+  // a message.
+  size_t start = 0, end = strlen(text);
+  while (start < end && (text[start] == ' ' || text[start] == '\t' ||
+                         text[start] == '\r' || text[start] == '\n')) start++;
+  while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t' ||
+                         text[end - 1] == '\r' || text[end - 1] == '\n')) end--;
   char lower[sizeof(text)];
   size_t i = 0;
-  for (; *p && i + 1 < sizeof(lower); p++, i++) lower[i] = (char)tolower((unsigned char)*p);
+  for (; start < end && i + 1 < sizeof(lower); start++, i++) {
+    lower[i] = (char)tolower((unsigned char)text[start]);
+  }
   lower[i] = 0;
 
   BotReply kind = classify(lower);
@@ -160,6 +168,7 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
     CliBuf buf(reply, sizeof(reply));
     buf.add("%s: @[%s]", nm, from);
     if (kind == BOT_PATH) {
+      buf.add(" %uh", (unsigned)pkt->getPathHashCount());
       buf.addStr("\n");
       appendPath(buf, pkt);
     }
