@@ -309,7 +309,7 @@ inline bool cliDecodePskHex(const char* hex, uint8_t* out, size_t capacity, int*
 // really present, so a caller can tell "no sender field" from "empty text".
 // Shared by the filter's text= selectors, the fleet manager's script intake
 // and the bot: the definition of "what a message's sender and text are" must
-// live in one place, or the two would see different bodies for the same
+// live in one place, or callers would see different bodies for the same
 // message. `text_len`, when given, reports the untruncated text length so a
 // caller can reject a message whose tail did not fit in `text`.
 inline void parseGroupText(const uint8_t* data, size_t len, char* sender, size_t sender_sz,

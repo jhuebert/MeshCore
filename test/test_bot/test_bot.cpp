@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <Arduino.h>        // g_mock_millis (NativeShim.h is force-included)
+#include <initializer_list>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -61,6 +62,13 @@ struct BotTest : public ::testing::Test {
   void arm(const char* hex = HEX16) {
     ASSERT_TRUE(bot.setChannel(hex));
     bot.setEnabled(true);
+  }
+
+  void expectSilent(std::initializer_list<const char*> msgs) {
+    for (const char* q : msgs) {
+      feed("Alice", q);
+      EXPECT_EQ(sends, 0) << q;
+    }
   }
 
   // Feed one decrypted group text. `path` is raw path bytes; hash_size groups
@@ -233,11 +241,7 @@ TEST_F(BotTest, UnifiedAliasesAllReachThePathReply) {
 
 TEST_F(BotTest, SubstringVariantsAreSilent) {
   arm();
-  const char* quiet[] = { "multitest", "mtest", "atest", "testing 123", "multipath" };
-  for (const char* q : quiet) {
-    feed("Alice", q);
-    EXPECT_EQ(sends, 0) << q;
-  }
+  expectSilent({ "multitest", "mtest", "atest", "testing 123", "multipath" });
 }
 
 TEST_F(BotTest, TruncatedTextCannotLookLikeACommand) {
@@ -257,18 +261,14 @@ TEST_F(BotTest, LongSenderNameStillAllowsExactCommand) {
 
 TEST_F(BotTest, IgnoresOtherBotTrafficMentioningW0RMT) {
   arm();
-  const char* quiet[] = {
+  expectSilent({
     "ack @[🔥 W0RMT 02] | cf18,55f6,0700 (3 hops) | Received at: 16:08:02",
     "ack @[🔥 W0RMT 02] | cf18,d947,df7c (3 hops) | SNR: -1.5 dB | "
     "RSSI: -95 dBm | Received at: 16:08:02",
     "[97ce] @[🔥 W0RMT 02] | 6 hops, 2-byte hashes, SNR 12.50 | recv 17:08:00",
     "@[🔥 W0RMT 02] 2h",
     "@[W0RMT 02]\nCF18 D947 DF7C 114D F877 9556"
-  };
-  for (const char* q : quiet) {
-    feed("Alice", q);
-    EXPECT_EQ(sends, 0) << q;
-  }
+  });
 }
 
 TEST_F(BotTest, PingIsMentionOnlyAndPNeverMeansPing) {
@@ -298,21 +298,13 @@ TEST_F(BotTest, HelpHasNoMentionLine) {
 
 TEST_F(BotTest, UnrelatedAndSingleLettersInsideWordsAreSilent) {
   arm();
-  const char* quiet[] = { "hello", "hi", "I saw a t earlier", "status time", "weather",
-                          "!t", "Commands", "W0RMT", "3h", "@[Alice]", "t!", "test." };
-  for (const char* q : quiet) {
-    feed("Alice", q);
-    EXPECT_EQ(sends, 0) << q;
-  }
+  expectSilent({ "hello", "hi", "I saw a t earlier", "status time", "weather",
+                 "!t", "Commands", "W0RMT", "3h", "@[Alice]", "t!", "test." });
 }
 
 TEST_F(BotTest, MixedMessagesAreSilent) {
   arm();
-  const char* quiet[] = { "ping test", "test path", "mt test" };
-  for (const char* q : quiet) {
-    feed("Alice", q);
-    EXPECT_EQ(sends, 0) << q;
-  }
+  expectSilent({ "ping test", "test path", "mt test" });
 }
 
 TEST_F(BotTest, HopCountSuffixUsesReceivedPathGroups) {

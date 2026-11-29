@@ -82,7 +82,6 @@ enum BotReply { BOT_NONE, BOT_PING, BOT_HELP, BOT_PATH };
 
 // Every alias must be the whole (trimmed) message. A substring match would
 // answer other bots' traffic when a name like W0RMT happens to contain "mt".
-// First match wins.
 static BotReply classify(const char* text) {
   if (strcmp(text, "ping") == 0) return BOT_PING;
   if (strcmp(text, "help") == 0 || strcmp(text, "h") == 0) return BOT_HELP;
@@ -112,7 +111,7 @@ static void sanitizeSender(const char* in, char* out) {
 static void appendPath(CliBuf& buf, const mesh::Packet* pkt) {
   uint8_t size = pkt->getPathHashSize();
   uint8_t bytes = pkt->getPathByteLen();
-  if (bytes == 0 || size == 0) { buf.addStr("direct"); return; }
+  if (bytes == 0) { buf.addStr("direct"); return; }
   if (bytes > MAX_PATH_SIZE) bytes = MAX_PATH_SIZE;
   static const char hex[] = "0123456789ABCDEF";
   char path[BOT_TEXT_MAX + 1];
@@ -123,7 +122,7 @@ static void appendPath(CliBuf& buf, const mesh::Packet* pkt) {
     path[n++] = hex[pkt->path[i] & 0x0F];
   }
   path[n] = 0;
-  buf.addCut(path, sizeof(path));
+  buf.addCut(path, n + 1);
 }
 
 // ---------------------------------------------------------------- receive
@@ -153,18 +152,12 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   // prefix, so trim both ends here: an alias is a command, not a word inside
   // a message.
   size_t start = 0, end = strlen(text);
-  while (start < end && (text[start] == ' ' || text[start] == '\t' ||
-                         text[start] == '\r' || text[start] == '\n')) start++;
-  while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t' ||
-                         text[end - 1] == '\r' || text[end - 1] == '\n')) end--;
-  char lower[sizeof(text)];
-  size_t i = 0;
-  for (; start < end && i + 1 < sizeof(lower); start++, i++) {
-    lower[i] = (char)tolower((unsigned char)text[start]);
-  }
-  lower[i] = 0;
+  while (start < end && isspace((unsigned char)text[start])) start++;
+  while (end > start && isspace((unsigned char)text[end - 1])) end--;
+  for (size_t i = start; i < end; i++) text[i] = (char)tolower((unsigned char)text[i]);
+  text[end] = 0;
 
-  BotReply kind = classify(lower);
+  BotReply kind = classify(text + start);
   if (kind == BOT_NONE) return;
 
   char reply[BOT_TEXT_MAX + 1];
