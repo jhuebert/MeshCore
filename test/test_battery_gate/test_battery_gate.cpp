@@ -52,6 +52,11 @@ protected:
     g_mock_millis = 0;
     gate.begin(&fs);
   }
+
+  void sampleNext() {
+    g_mock_millis += SAMPLE_INTERVAL_MS;
+    gate.loop(&fs, board);
+  }
 };
 
 // ============================================================
@@ -62,9 +67,9 @@ TEST_F(BatteryGateTest, SuspendsBelowSuspendThreshold) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);   // immediate first sample
-  gate.loop(&fs, board);   // ...needs a second sample to pass debounce
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  gate.loop(&fs, board);   // no time elapsed
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 }
 
@@ -72,13 +77,14 @@ TEST_F(BatteryGateTest, StaysSuspendedBetweenThresholds) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 
   board.mV = 3500;   // above suspend, below resume
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 }
 
@@ -86,8 +92,8 @@ TEST_F(BatteryGateTest, ResumesAtResumeThresholdInclusive) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 
   board.mV = 3599;   // still below resume
@@ -96,17 +102,20 @@ TEST_F(BatteryGateTest, ResumesAtResumeThresholdInclusive) {
   EXPECT_TRUE(gate.isSuspended());
 
   board.mV = 3600;   // boundary: resume is inclusive
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());
+  sampleNext();
   EXPECT_FALSE(gate.isSuspended());
 }
 
-TEST_F(BatteryGateTest, SuspendThresholdBoundaryInclusive) {
+TEST_F(BatteryGateTest, SuspendThresholdIsExclusive) {
   gate.setThresholds(3400, 3600);
   board.mV = 3400;   // "below" is strict: exactly at the threshold is OK
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   EXPECT_FALSE(gate.isSuspended());
 }
 
@@ -128,12 +137,13 @@ TEST_F(BatteryGateTest, OneLowReadingDoesNotSuspend) {
   EXPECT_FALSE(gate.isSuspended());
 }
 
-TEST_F(BatteryGateTest, TwoConsecutiveLowReadingsSuspend) {
+TEST_F(BatteryGateTest, ThreeConsecutiveLowReadingsSuspend) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  EXPECT_FALSE(gate.isSuspended());
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 }
 
@@ -145,8 +155,31 @@ TEST_F(BatteryGateTest, InterveningGoodReadingResetsDebounce) {
   g_mock_millis += SAMPLE_INTERVAL_MS;
   gate.loop(&fs, board);   // good: counter resets
   board.mV = 3300;
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // low #1 again
+  sampleNext();   // low #1 again
+  sampleNext();
+  EXPECT_FALSE(gate.isSuspended());
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());
+}
+
+TEST_F(BatteryGateTest, ReadingBelowResumeThresholdResetsRecoveryDebounce) {
+  gate.setThresholds(3400, 3600);
+  board.mV = 3300;
+  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
+  ASSERT_TRUE(gate.isSuspended());
+
+  board.mV = 3600;
+  sampleNext();
+  sampleNext();
+  board.mV = 3599;
+  sampleNext();
+  board.mV = 3600;
+  sampleNext();
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());
+  sampleNext();
   EXPECT_FALSE(gate.isSuspended());
 }
 
@@ -163,8 +196,9 @@ TEST_F(BatteryGateTest, SuspendRaisesOneStateChange) {
   bool sus; uint16_t mv;
   EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
 
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // low #2: suspend
+  sampleNext();
+  EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
+  sampleNext();
   ASSERT_TRUE(gate.takeStateChange(&sus, &mv));
   EXPECT_TRUE(sus);
   EXPECT_EQ(mv, 3300);
@@ -176,18 +210,22 @@ TEST_F(BatteryGateTest, ResumeRaisesOneStateChange) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // suspend
+  sampleNext();
+  sampleNext();
   bool sus = false; uint16_t mv = 0;
   ASSERT_TRUE(gate.takeStateChange(&sus, &mv));    // drain the suspend
   EXPECT_TRUE(sus);
 
   board.mV = 3650;
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // resume
+  sampleNext();
+  EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
+  sampleNext();
+  EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
+  board.mV = 3700;
+  sampleNext();
   ASSERT_TRUE(gate.takeStateChange(&sus, &mv));
   EXPECT_FALSE(sus);
-  EXPECT_EQ(mv, 3650);
+  EXPECT_EQ(mv, 3700);
   EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
 }
 
@@ -197,8 +235,8 @@ TEST_F(BatteryGateTest, OffWhileSuspendedRaisesNoStateChange) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // suspend
+  sampleNext();
+  sampleNext();
   bool sus; uint16_t mv;
   ASSERT_TRUE(gate.takeStateChange(&sus, &mv));    // drain the suspend
 
@@ -224,8 +262,8 @@ TEST_F(BatteryGateTest, LoadClearsPendingStateChange) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // pending suspend event, deliberately not drained
+  sampleNext();
+  sampleNext();   // pending suspend event, deliberately not drained
 
   gate.load(&fs);          // nothing on disk: resets to defaults
   bool sus; uint16_t mv;
@@ -237,14 +275,15 @@ TEST_F(BatteryGateTest, TakeStateChangeWithNullOutParams) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // suspend
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.takeStateChange(NULL, NULL));
   EXPECT_FALSE(gate.takeStateChange(NULL, NULL));
 
   board.mV = 3700;
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // resume
+  sampleNext();
+  sampleNext();
+  sampleNext();
   bool sus = true;
   EXPECT_TRUE(gate.takeStateChange(&sus, NULL));
   EXPECT_FALSE(sus);
@@ -261,19 +300,18 @@ TEST_F(BatteryGateTest, FirstSampleIsImmediate) {
   EXPECT_FALSE(gate.isSuspended());   // but one low reading alone doesn't suspend
 }
 
-// Between intervals the gate must not re-sample: set an absurdly low voltage
-// that is never observed at t=29 999 ms, then observed at exactly 30 s.
+// A reading just before the interval expires must not complete the debounce.
 TEST_F(BatteryGateTest, NoResampleBeforeInterval) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);                       // t=0: low #1
-  board.mV = 100;
+  sampleNext();                                // t=30000: low #2
   g_mock_millis += SAMPLE_INTERVAL_MS - 1;
-  gate.loop(&fs, board);                       // t=29999: interval not elapsed
-  EXPECT_FALSE(gate.isSuspended());            // (a sample here would be low #2)
+  gate.loop(&fs, board);                       // t=59999: interval not elapsed
+  EXPECT_FALSE(gate.isSuspended());
 
   g_mock_millis += 1;
-  gate.loop(&fs, board);                       // t=30000: samples 100 mV -> low #2
+  gate.loop(&fs, board);                       // t=60000: low #3
   EXPECT_TRUE(gate.isSuspended());
 }
 
@@ -284,11 +322,11 @@ TEST_F(BatteryGateTest, NoResampleUsesCachedFlag) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);   // low #1
+  sampleNext();            // low #2
   board.mV = 100;          // wildly low, but not sampled yet
   EXPECT_TRUE(gate.checkForward());   // still forwarding: flag is cached, not live
 
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);   // now it samples 100 mV (low #2)
+  sampleNext();            // now it samples 100 mV (low #3)
   EXPECT_TRUE(gate.isSuspended());
   EXPECT_FALSE(gate.checkForward());
 }
@@ -324,8 +362,8 @@ TEST_F(BatteryGateTest, StatusShowsSuspendedAndDrops) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   gate.checkForward();
 
   std::string reply = cli(gate, board, "");
@@ -338,8 +376,8 @@ TEST_F(BatteryGateTest, OffDisablesAndLiftsSuspension) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 
   std::string reply = cli(gate, board, "off");
@@ -417,8 +455,9 @@ TEST_F(BatteryGateTest, FirstSampleHappensOnceNotOncePerLoop) {
   EXPECT_FALSE(gate.isSuspended());   // one reading is not enough
 
   // looping again in the same instant must NOT immediately take low #2: the
-  // gate waits out the interval rather than sampling twice to catch up
+  // gate waits out the interval rather than sampling again to catch up
   gate.loop(&fs, board);
+  sampleNext();
   EXPECT_FALSE(gate.isSuspended());
   EXPECT_EQ(gate.getDropCount(), 0u);
 }
@@ -430,26 +469,19 @@ TEST_F(BatteryGateTest, SamplingSurvivesAMillisWrap) {
   gate.loop(&fs, board);         // immediate sample: low #1
 
   g_mock_millis = 0xFFFFFFFFu;
-  board.mV = 4000;
+  board.mV = 4000;               // an early sample would reset the low streak
   gate.loop(&fs, board);         // no interval elapsed: no sample, so low #1 stands
 
   g_mock_millis += 1;            // wrapped to 0
   gate.loop(&fs, board);
   EXPECT_FALSE(gate.isSuspended());
 
-  // 30 s measured across the wrap: the good reading lands as low #2, which
-  // resets the debounce rather than suspending
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  board.mV = 4000;
-  gate.loop(&fs, board);
+  board.mV = 100;
+  g_mock_millis += SAMPLE_INTERVAL_MS - 0x1000u;
+  gate.loop(&fs, board);         // exactly 30 s since the first sample: low #2
   EXPECT_FALSE(gate.isSuspended());
 
-  // ... and two lows in a row across the wrap still suspend
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  board.mV = 100;
-  gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();                  // low #3
   EXPECT_TRUE(gate.isSuspended());
 }
 
@@ -466,36 +498,54 @@ TEST_F(BatteryGateTest, OffDisarmsSamplingAndEnableRearmsIt) {
   gate.setEnabled(true);
   gate.loop(&fs, board);              // low #1
   EXPECT_FALSE(gate.isSuspended());
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);              // low #2
+  sampleNext();                       // low #2
+  EXPECT_FALSE(gate.isSuspended());
+  sampleNext();                       // low #3
   EXPECT_TRUE(gate.isSuspended());
 }
 
-TEST_F(BatteryGateTest, ReArmingThresholdsClearsSuspensionAndDebounce) {
+TEST_F(BatteryGateTest, ReArmingThresholdsRestartsRecoveryDebounce) {
   board.mV = 100;
   gate.setThresholds(3400, 3600);
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   ASSERT_TRUE(gate.isSuspended());
 
-  // the battery recovers and the thresholds are re-armed around a healthy
-  // voltage: the gate must be re-evaluated on the next sample rather than left
-  // suspended until the next interval
   board.mV = 4000;
+  sampleNext();                    // qualifying under the old thresholds
+  sampleNext();
+  ASSERT_TRUE(gate.isSuspended());
   EXPECT_EQ(cli(gate, board, "1000 2000").substr(0, 3), "OK ");
-  EXPECT_TRUE(gate.isSuspended());   // not cleared by the command alone...
-  gate.loop(&fs, board);
-  EXPECT_FALSE(gate.isSuspended());  // ...the next sample confirms recovery
-
-  // ... and a low reading now trips again, needing two consecutive readings as
-  // before, with the old debounce state cleared by re-arming
-  board.mV = 100;
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);         // low #1
+  EXPECT_TRUE(gate.isSuspended());
+  gate.loop(&fs, board);           // immediate sample starts a new streak
+  EXPECT_TRUE(gate.isSuspended());
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());
+  sampleNext();
   EXPECT_FALSE(gate.isSuspended());
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);         // low #2
+
+  // Recovery starts the next low-voltage streak from zero.
+  board.mV = 100;
+  sampleNext();
+  sampleNext();
+  EXPECT_FALSE(gate.isSuspended());
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());
+}
+
+TEST_F(BatteryGateTest, ReArmingThresholdsRestartsLowDebounce) {
+  gate.setThresholds(3400, 3600);
+  board.mV = 3300;
+  gate.loop(&fs, board);
+  sampleNext();
+  ASSERT_FALSE(gate.isSuspended());
+
+  ASSERT_TRUE(gate.setThresholds(3500, 3800));
+  gate.loop(&fs, board);
+  sampleNext();
+  EXPECT_FALSE(gate.isSuspended());
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 }
 
@@ -741,8 +791,8 @@ TEST_F(BatteryGateTest, SuspendedFlagIsNotPersisted) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 
   g_mock_millis += CFG_SAVE_DELAY_MS;
@@ -788,8 +838,8 @@ TEST_F(BatteryGateTest, DropCounterCountsGatedForwards) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   EXPECT_TRUE(gate.isSuspended());
 
   EXPECT_FALSE(gate.checkForward());
@@ -811,8 +861,8 @@ TEST_F(BatteryGateTest, DropCounterResetsOnReboot) {
   gate.setThresholds(3400, 3600);
   board.mV = 3300;
   gate.loop(&fs, board);
-  g_mock_millis += SAMPLE_INTERVAL_MS;
-  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();
   EXPECT_FALSE(gate.checkForward());
   EXPECT_EQ(gate.getDropCount(), 1);
 

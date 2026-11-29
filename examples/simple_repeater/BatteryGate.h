@@ -4,7 +4,7 @@
 // (same footprint as the packet filter). No changes to MeshCore core sources.
 //
 // The node samples its battery every 30 s from MyMesh::loop() and, using a
-// lower/upper threshold pair (hysteresis) plus a two-reading debounce,
+// lower/upper threshold pair (hysteresis) plus debounce in both directions,
 // suspends all packet forwarding while the battery is low. The node itself
 // stays fully reachable: CLI replies and status responses are originated,
 // never forwarded, and the node's own adverts continue.
@@ -36,7 +36,7 @@ class BatteryGate {
   bool suspended;             // RAM-only; never persisted
   uint16_t suspend_mV;        // suspend when voltage falls below this
   uint16_t resume_mV;         // resume when voltage rises to this (hysteresis)
-  uint8_t low_count;          // consecutive low readings (debounce)
+  uint8_t transition_count;   // consecutive readings qualifying for the opposite state
   uint32_t drops;             // packets gated while suspended (RAM-only)
   // One-shot state-change readout (RAM-only, never persisted): set at a
   // suspend/resume flip in sample() and consumed by takeStateChange(). One slot
