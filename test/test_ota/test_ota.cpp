@@ -293,13 +293,16 @@ protected:
     fresh.begin(&fs, &gate, &b, "test-fw-2.0.0", &rng);
   }
 
-  // force the battery gate suspended: two low readings with a debounce gap
+  // Force the battery gate to suspend through its normal sampling path.
   void suspendBattery() {
     gate.setThresholds(3400, 3600);
     board.mV = 3000;
     gate.loop(&fs, board);   // first sample (immediate)
-    g_mock_millis += 60000;  // outside the sampling interval
-    gate.loop(&fs, board);   // second consecutive low reading -> suspend
+    g_mock_millis += 30000;
+    gate.loop(&fs, board);
+    g_mock_millis += 30000;
+    gate.loop(&fs, board);
+    ASSERT_TRUE(gate.isSuspended());
   }
 };
 
