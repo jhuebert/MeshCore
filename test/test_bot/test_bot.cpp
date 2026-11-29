@@ -240,6 +240,21 @@ TEST_F(BotTest, SubstringVariantsAreSilent) {
   }
 }
 
+TEST_F(BotTest, TruncatedTextCannotLookLikeACommand) {
+  arm();
+  std::string padded = "test";
+  padded.append(30, ' ');
+  padded += "X";
+  feed("Alice", padded.c_str());
+  EXPECT_EQ(sends, 0);
+}
+
+TEST_F(BotTest, LongSenderNameStillAllowsExactCommand) {
+  arm();
+  feed("AVeryLongSenderNameThatExceedsTheSenderBuffer", "test");
+  EXPECT_EQ(sends, 1);
+}
+
 TEST_F(BotTest, IgnoresOtherBotTrafficMentioningW0RMT) {
   arm();
   const char* quiet[] = {
@@ -310,6 +325,28 @@ TEST_F(BotTest, HopCountSuffixUsesReceivedPathGroups) {
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "test");
   EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h\ndirect");
+}
+
+TEST_F(BotTest, LongPathKeepsHopCountEqualToShownGroups) {
+  arm();
+  feed("Alice", "test", 2, std::vector<uint8_t>(62, 0xAB));   // 31 two-byte hashes
+  ASSERT_EQ(sends, 1);
+  size_t nl = sent_text.find('\n');
+  ASSERT_NE(nl, std::string::npos);
+  std::string first = sent_text.substr(0, nl);
+  std::string suffix = first.substr(first.rfind(' ') + 1);
+  ASSERT_GT(suffix.size(), 1u);
+  EXPECT_EQ(suffix.back(), 'h');
+  unsigned hops = 0;
+  for (size_t i = 0; i + 1 < suffix.size(); i++) hops = hops * 10 + (unsigned)(suffix[i] - '0');
+  std::string shown = sent_text.substr(nl + 1);
+  if (shown == "direct") {
+    EXPECT_EQ(hops, 0u);
+    return;
+  }
+  unsigned groups = (unsigned)((shown.size() + 1) / 5);   // four hex chars plus a space
+  EXPECT_EQ(groups, hops);
+  EXPECT_LT(hops, 31u);
 }
 
 TEST_F(BotTest, BotNamePrefixAndSenderSanitation) {

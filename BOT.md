@@ -45,10 +45,11 @@ A direct (0-hop) request prints `0h` on the first line and `direct` in place of
 path bytes. The path bytes are grouped by the *sender's* Path Hash Size setting:
 a 1-byte-path sender gets `1A 2B 3C` and a 2-byte-path sender gets `1A2B 3C4D`.
 
-Path replies include the hop count as `Nh`, taken from the number of path groups
-on the received packet. There is deliberately no time or SNR in the reply: the
-repeater's RTC is UTC (confusing on a local mesh), and the SNR is only the last
-leg of the route, not an end-to-end measurement.
+Path replies include the hop count as `Nh`, counting the path groups shown on
+the second line. Long paths are cut to fit the reply, and the count follows the
+groups shown. There is deliberately no time or SNR in the reply: the repeater's
+RTC is UTC (confusing on a local mesh), and the SNR is only the last leg of the
+route, not an end-to-end measurement.
 
 The reply is scoped like any other reply from this repeater: it uses the
 incoming packet's region when that is known, otherwise the repeater's default
@@ -126,8 +127,8 @@ answered. No other state is persisted.
 - **Packet filter**: a channel the filter drops by content rule is not one the
   bot answers on.
 - **Fleet**: fleet scripts and acks are ordinary chat to the bot. Do not share
-  the fleet channel key with the bot: a fleet payload containing `test` or
-  `path` can otherwise trigger a reply.
+  the fleet channel key with the bot: a fleet payload whose text is exactly a
+  trigger can otherwise trigger a reply.
 - **radio2**: replies go out on the profile the request arrived on.
 - **MQTT observer**: replies are TX packets and appear in the feed like any
   other transmission.

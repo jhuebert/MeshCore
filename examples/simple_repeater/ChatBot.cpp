@@ -108,16 +108,36 @@ static void sanitizeSender(const char* in, char* out) {
 }
 
 // One hex group per hop, sized by the sender's path hash size. An empty path
-// is "direct".
-static void appendPath(CliBuf& buf, const mesh::Packet* pkt) {
+// is "direct". `max_bytes` keeps a long path inside the reply buffer.
+static void appendPath(CliBuf& buf, const mesh::Packet* pkt, uint8_t max_bytes) {
   uint8_t size = pkt->getPathHashSize();
   uint8_t bytes = pkt->getPathByteLen();
   if (bytes == 0 || size == 0) { buf.addStr("direct"); return; }
   if (bytes > MAX_PATH_SIZE) bytes = MAX_PATH_SIZE;
+  if (bytes > max_bytes) bytes = max_bytes;
   for (uint8_t i = 0; i < bytes; i++) {
     if (i && i % size == 0) buf.addStr(" ");
     buf.add("%02X", pkt->path[i]);
   }
+}
+
+// Hops the reply can actually show: the suffix, newline, groups and separators
+// must all fit after the mention line. A cut path must not claim more hops
+// than the groups the receiver can see.
+static uint8_t fittingHops(const mesh::Packet* pkt, size_t room) {
+  uint8_t size = pkt->getPathHashSize();
+  if (size == 0) return 0;
+  uint8_t bytes = pkt->getPathByteLen();
+  if (bytes > MAX_PATH_SIZE) bytes = MAX_PATH_SIZE;
+  uint8_t hops = pkt->getPathHashCount();
+  if (hops > bytes / size) hops = bytes / size;
+  while (hops > 0) {
+    size_t suffix = hops < 10 ? 3 : (hops < 100 ? 4 : 5);
+    size_t need = 1 + (size_t)hops * size * 2 + (hops - 1);
+    if (need + suffix <= room) break;
+    hops--;
+  }
+  return hops;
 }
 
 // ---------------------------------------------------------------- receive
@@ -136,9 +156,12 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
 
   char sender[24], text[24];
   bool has_text = false, has_sender = false;
-  parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
+  size_t parsed_len = 0;
+  parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender,
+                 &parsed_len);
   (void)has_sender;
   if (!has_text || text[0] == 0) return;
+  if (parsed_len >= sizeof(text) - 1) return;   // truncated: cannot be a whole-message alias
 
   // parseGroupText() trims leading space only when the body has a sender
   // prefix, so trim both ends here: an alias is a command, not a word inside
@@ -168,9 +191,10 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
     CliBuf buf(reply, sizeof(reply));
     buf.add("%s: @[%s]", nm, from);
     if (kind == BOT_PATH) {
-      buf.add(" %uh", (unsigned)pkt->getPathHashCount());
+      uint8_t hops = fittingHops(pkt, sizeof(reply) - strlen(reply) - 1);
+      buf.add(" %uh", (unsigned)hops);
       buf.addStr("\n");
-      appendPath(buf, pkt);
+      appendPath(buf, pkt, (uint8_t)(hops * pkt->getPathHashSize()));
     }
   }
   size_t reply_len = strlen(reply);
