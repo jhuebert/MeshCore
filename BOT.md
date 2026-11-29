@@ -26,10 +26,10 @@ reply.
 | anything else | no reply |
 
 Example replies, with `bot name TestBot` and a sender named Alice whose packet
-arrived over two 2-byte path hashes:
+arrived over three 2-byte path hashes:
 
 ```
-TestBot: @[Alice] 2h
+TestBot: @[Alice] 3h
 1234 5438 A8B4
 ```
 

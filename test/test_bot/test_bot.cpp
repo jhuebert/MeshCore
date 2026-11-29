@@ -305,6 +305,9 @@ TEST_F(BotTest, HopCountSuffixUsesReceivedPathGroups) {
   feed("Alice", "test", 2, { 0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F });
   EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h\n1A2B 3C4D 5E6F");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test", 2, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 5h\n0102 0304 0506 0708 090A");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "test");
   EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h\ndirect");
 }
