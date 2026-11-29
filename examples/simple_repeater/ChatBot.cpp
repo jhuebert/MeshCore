@@ -80,13 +80,12 @@ int ChatBot::appendChannelByHash(const uint8_t* hash, mesh::GroupChannel dest[],
 
 enum BotReply { BOT_NONE, BOT_PING, BOT_HELP, BOT_PATH };
 
-// Three ordered checks: the full meshcore-bot alias vocabulary is caught by
-// substrings, while one-letter aliases must be the whole (trimmed) text or
-// they would match inside almost every message. First match wins.
+// Every alias must be the whole (trimmed) message. A substring match would
+// answer other bots' traffic when a name like W0RMT happens to contain "mt".
 static BotReply classify(const char* text) {
-  if (strstr(text, "ping")) return BOT_PING;
-  if (strstr(text, "help") || strcmp(text, "h") == 0) return BOT_HELP;
-  if (strstr(text, "test") || strstr(text, "path") || strstr(text, "mt") ||
+  if (strcmp(text, "ping") == 0) return BOT_PING;
+  if (strcmp(text, "help") == 0 || strcmp(text, "h") == 0) return BOT_HELP;
+  if (strcmp(text, "test") == 0 || strcmp(text, "path") == 0 || strcmp(text, "mt") == 0 ||
       strcmp(text, "t") == 0 || strcmp(text, "p") == 0 || strcmp(text, "m") == 0) {
     return BOT_PATH;
   }
@@ -108,16 +107,22 @@ static void sanitizeSender(const char* in, char* out) {
 }
 
 // One hex group per hop, sized by the sender's path hash size. An empty path
-// is "direct".
+// is "direct". A long list goes through CliBuf's marked cut.
 static void appendPath(CliBuf& buf, const mesh::Packet* pkt) {
   uint8_t size = pkt->getPathHashSize();
   uint8_t bytes = pkt->getPathByteLen();
-  if (bytes == 0 || size == 0) { buf.addStr("direct"); return; }
+  if (bytes == 0) { buf.addStr("direct"); return; }
   if (bytes > MAX_PATH_SIZE) bytes = MAX_PATH_SIZE;
-  for (uint8_t i = 0; i < bytes; i++) {
-    if (i && i % size == 0) buf.addStr(" ");
-    buf.add("%02X", pkt->path[i]);
+  static const char hex[] = "0123456789ABCDEF";
+  char path[BOT_TEXT_MAX + 1];
+  size_t n = 0;
+  for (uint8_t i = 0; i < bytes && n + 3 < sizeof(path); i++) {
+    if (i && i % size == 0) path[n++] = ' ';
+    path[n++] = hex[pkt->path[i] >> 4];
+    path[n++] = hex[pkt->path[i] & 0x0F];
   }
+  path[n] = 0;
+  buf.addCut(path, n + 1);
 }
 
 // ---------------------------------------------------------------- receive
@@ -136,18 +141,23 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
 
   char sender[24], text[24];
   bool has_text = false, has_sender = false;
-  parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
+  size_t parsed_len = 0;
+  parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender,
+                 &parsed_len);
   (void)has_sender;
   if (!has_text || text[0] == 0) return;
+  if (parsed_len >= sizeof(text) - 1) return;   // truncated: cannot be a whole-message alias
 
-  const char* p = text;
-  while (*p == ' ' || *p == '\t') p++;
-  char lower[sizeof(text)];
-  size_t i = 0;
-  for (; *p && i + 1 < sizeof(lower); p++, i++) lower[i] = (char)tolower((unsigned char)*p);
-  lower[i] = 0;
+  // parseGroupText() trims leading space only when the body has a sender
+  // prefix, so trim both ends here: an alias is a command, not a word inside
+  // a message.
+  size_t start = 0, end = strlen(text);
+  while (start < end && isspace((unsigned char)text[start])) start++;
+  while (end > start && isspace((unsigned char)text[end - 1])) end--;
+  for (size_t i = start; i < end; i++) text[i] = (char)tolower((unsigned char)text[i]);
+  text[end] = 0;
 
-  BotReply kind = classify(lower);
+  BotReply kind = classify(text + start);
   if (kind == BOT_NONE) return;
 
   char reply[BOT_TEXT_MAX + 1];
@@ -160,6 +170,7 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
     CliBuf buf(reply, sizeof(reply));
     buf.add("%s: @[%s]", nm, from);
     if (kind == BOT_PATH) {
+      buf.add(" %uh", (unsigned)pkt->getPathHashCount());
       buf.addStr("\n");
       appendPath(buf, pkt);
     }
