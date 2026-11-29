@@ -229,6 +229,27 @@ TEST_F(BatteryGateTest, ResumeRaisesOneStateChange) {
   EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
 }
 
+// A second transition overwrites an undrained one: the single slot carries the
+// latest state, never a stale suspend after recovery.
+TEST_F(BatteryGateTest, SecondTransitionReplacesUndrainedEvent) {
+  gate.setThresholds(3400, 3600);
+  board.mV = 3300;
+  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();   // suspend pending, deliberately not drained
+  ASSERT_TRUE(gate.isSuspended());
+
+  board.mV = 3700;
+  sampleNext();
+  sampleNext();
+  sampleNext();
+  bool sus = true; uint16_t mv = 0;
+  ASSERT_TRUE(gate.takeStateChange(&sus, &mv));
+  EXPECT_FALSE(sus);
+  EXPECT_EQ(mv, 3700);
+  EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
+}
+
 // Disabling the gate forces suspended=false, but that is not a battery-state
 // change: no event may fire.
 TEST_F(BatteryGateTest, OffWhileSuspendedRaisesNoStateChange) {
@@ -254,6 +275,31 @@ TEST_F(BatteryGateTest, ReconfiguringThresholdsRaisesNoStateChange) {
   EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
 
   EXPECT_TRUE(gate.setThresholds(3400, 3700));
+  EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
+}
+
+// Operator actions must not replay an event produced by an earlier sample.
+TEST_F(BatteryGateTest, OffClearsUndrainedStateChange) {
+  gate.setThresholds(3400, 3600);
+  board.mV = 3300;
+  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();   // suspend pending, deliberately not drained
+
+  cli(gate, board, "off");
+  bool sus; uint16_t mv;
+  EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
+}
+
+TEST_F(BatteryGateTest, ReconfiguringThresholdsClearsUndrainedStateChange) {
+  gate.setThresholds(3400, 3600);
+  board.mV = 3300;
+  gate.loop(&fs, board);
+  sampleNext();
+  sampleNext();   // suspend pending, deliberately not drained
+
+  ASSERT_TRUE(gate.setThresholds(3500, 3800));
+  bool sus; uint16_t mv;
   EXPECT_FALSE(gate.takeStateChange(&sus, &mv));
 }
 
@@ -298,6 +344,10 @@ TEST_F(BatteryGateTest, FirstSampleIsImmediate) {
   board.mV = 3300;
   gate.loop(&fs, board);   // first loop() after enabling samples immediately
   EXPECT_FALSE(gate.isSuspended());   // but one low reading alone doesn't suspend
+  sampleNext();
+  EXPECT_FALSE(gate.isSuspended());
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());    // the immediate sample is low #1
 }
 
 // A reading just before the interval expires must not complete the debounce.
@@ -458,7 +508,9 @@ TEST_F(BatteryGateTest, FirstSampleHappensOnceNotOncePerLoop) {
   // gate waits out the interval rather than sampling again to catch up
   gate.loop(&fs, board);
   sampleNext();
-  EXPECT_FALSE(gate.isSuspended());
+  EXPECT_FALSE(gate.isSuspended());   // only two readings at t=0 and t=30000
+  sampleNext();
+  EXPECT_TRUE(gate.isSuspended());    // low #3 at t=60000
   EXPECT_EQ(gate.getDropCount(), 0u);
 }
 

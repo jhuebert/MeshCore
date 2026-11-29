@@ -54,6 +54,7 @@ void BatteryGate::setEnabled(bool on) {
   if (!on) {
     suspended = false;
     transition_count = 0;
+    change_pending = false;   // an operator action is never a battery transition
     sample_pending = false;   // disarmed; re-armed for the next enable
   } else {
     sample_pending = true;    // evaluate the restored thresholds promptly
@@ -66,6 +67,7 @@ bool BatteryGate::setThresholds(uint16_t suspend, uint16_t resume) {
   suspend_mV = suspend;
   resume_mV = resume;
   transition_count = 0;
+  change_pending = false;  // an operator action is never a battery transition
   sample_pending = true;   // re-evaluate immediately on the next loop()
   enabled = true;
   markDirty();
