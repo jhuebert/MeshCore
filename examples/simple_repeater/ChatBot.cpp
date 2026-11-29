@@ -108,36 +108,22 @@ static void sanitizeSender(const char* in, char* out) {
 }
 
 // One hex group per hop, sized by the sender's path hash size. An empty path
-// is "direct". `max_bytes` keeps a long path inside the reply buffer.
-static void appendPath(CliBuf& buf, const mesh::Packet* pkt, uint8_t max_bytes) {
+// is "direct". A long list goes through CliBuf's marked cut.
+static void appendPath(CliBuf& buf, const mesh::Packet* pkt) {
   uint8_t size = pkt->getPathHashSize();
   uint8_t bytes = pkt->getPathByteLen();
   if (bytes == 0 || size == 0) { buf.addStr("direct"); return; }
   if (bytes > MAX_PATH_SIZE) bytes = MAX_PATH_SIZE;
-  if (bytes > max_bytes) bytes = max_bytes;
-  for (uint8_t i = 0; i < bytes; i++) {
-    if (i && i % size == 0) buf.addStr(" ");
-    buf.add("%02X", pkt->path[i]);
+  static const char hex[] = "0123456789ABCDEF";
+  char path[BOT_TEXT_MAX + 1];
+  size_t n = 0;
+  for (uint8_t i = 0; i < bytes && n + 3 < sizeof(path); i++) {
+    if (i && i % size == 0) path[n++] = ' ';
+    path[n++] = hex[pkt->path[i] >> 4];
+    path[n++] = hex[pkt->path[i] & 0x0F];
   }
-}
-
-// Hops the reply can actually show: the suffix, newline, groups and separators
-// must all fit after the mention line. A cut path must not claim more hops
-// than the groups the receiver can see.
-static uint8_t fittingHops(const mesh::Packet* pkt, size_t room) {
-  uint8_t size = pkt->getPathHashSize();
-  if (size == 0) return 0;
-  uint8_t bytes = pkt->getPathByteLen();
-  if (bytes > MAX_PATH_SIZE) bytes = MAX_PATH_SIZE;
-  uint8_t hops = pkt->getPathHashCount();
-  if (hops > bytes / size) hops = bytes / size;
-  while (hops > 0) {
-    size_t suffix = hops < 10 ? 3 : (hops < 100 ? 4 : 5);
-    size_t need = 1 + (size_t)hops * size * 2 + (hops - 1);
-    if (need + suffix <= room) break;
-    hops--;
-  }
-  return hops;
+  path[n] = 0;
+  buf.addCut(path, sizeof(path));
 }
 
 // ---------------------------------------------------------------- receive
@@ -191,10 +177,9 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
     CliBuf buf(reply, sizeof(reply));
     buf.add("%s: @[%s]", nm, from);
     if (kind == BOT_PATH) {
-      uint8_t hops = fittingHops(pkt, sizeof(reply) - strlen(reply) - 1);
-      buf.add(" %uh", (unsigned)hops);
+      buf.add(" %uh", (unsigned)pkt->getPathHashCount());
       buf.addStr("\n");
-      appendPath(buf, pkt, (uint8_t)(hops * pkt->getPathHashSize()));
+      appendPath(buf, pkt);
     }
   }
   size_t reply_len = strlen(reply);

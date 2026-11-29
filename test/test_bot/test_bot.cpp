@@ -327,26 +327,18 @@ TEST_F(BotTest, HopCountSuffixUsesReceivedPathGroups) {
   EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h\ndirect");
 }
 
-TEST_F(BotTest, LongPathKeepsHopCountEqualToShownGroups) {
+TEST_F(BotTest, LongPathShowsFullHopsAndMarkedCut) {
   arm();
   feed("Alice", "test", 2, std::vector<uint8_t>(62, 0xAB));   // 31 two-byte hashes
   ASSERT_EQ(sends, 1);
+  EXPECT_LE(sent_text.size(), (size_t)BOT_TEXT_MAX);
   size_t nl = sent_text.find('\n');
   ASSERT_NE(nl, std::string::npos);
-  std::string first = sent_text.substr(0, nl);
-  std::string suffix = first.substr(first.rfind(' ') + 1);
-  ASSERT_GT(suffix.size(), 1u);
-  EXPECT_EQ(suffix.back(), 'h');
-  unsigned hops = 0;
-  for (size_t i = 0; i + 1 < suffix.size(); i++) hops = hops * 10 + (unsigned)(suffix[i] - '0');
+  EXPECT_EQ(sent_text.substr(0, nl), "NodeName: @[Alice] 31h");
   std::string shown = sent_text.substr(nl + 1);
-  if (shown == "direct") {
-    EXPECT_EQ(hops, 0u);
-    return;
-  }
-  unsigned groups = (unsigned)((shown.size() + 1) / 5);   // four hex chars plus a space
-  EXPECT_EQ(groups, hops);
-  EXPECT_LT(hops, 31u);
+  ASSERT_GE(shown.size(), 3u);
+  EXPECT_EQ(shown.substr(shown.size() - 3), "...");
+  EXPECT_LT(shown.size(), 31u * 5);
 }
 
 TEST_F(BotTest, BotNamePrefixAndSenderSanitation) {
