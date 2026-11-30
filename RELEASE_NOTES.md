@@ -32,3 +32,7 @@
   performed the one-time migration with dry-run reports.
 - **Docs:** new `ONLINE_OTA.md`, a README paragraph that describes the fork as
   more than a packet filter, fleet recipes and updated user guides.
+- **Battery gate:** suspending and resuming now each require three consecutive
+  qualifying readings, about 60 seconds from the first qualifying reading to
+  confirmation. Suspend latency rises from about 30 seconds to 60 seconds;
+  resume goes from one reading to three.

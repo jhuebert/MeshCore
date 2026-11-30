@@ -23,14 +23,15 @@ protects the battery; it does not guarantee end-to-end reachability.
 
 ## Behaviour
 
-- **Sampling:** the battery is measured every 30 s. The first sample happens
-  immediately, but one reading is not enough to suspend, so after a reboot a
-  genuinely flat battery takes roughly **30 seconds** before the gate closes.
-  That debounce is deliberate, not a delay to be improved on.
-- **Debounce:** **2 consecutive readings** below the suspend threshold are
-  required before suspending: rejects transient sags (e.g. the voltage dip
-  right after a transmission). Resuming needs only **one** reading back above
-  the resume threshold.
+- **Sampling:** the battery is measured every 30 s, with the first sample taken
+  immediately after enabling or rebooting. A genuinely flat battery at boot
+  takes roughly **60 seconds** before the gate closes. If voltage drops later,
+  confirmation comes about 60 seconds after the first low reading.
+- **Debounce:** suspending requires **3 consecutive readings** below the suspend
+  threshold. Resuming requires **3 consecutive readings** at or above the
+  resume threshold. A reading that does not qualify resets the count. This
+  rejects transient sags (e.g. the voltage dip right after a transmission) and
+  slow flapping near a threshold. The delay is deliberate.
 - **Hysteresis:** suspending takes the voltage below the *suspend* threshold;
   resuming requires the voltage to rise to the *resume* threshold. The gap
   between the two prevents the gate from flapping around a single threshold.
@@ -93,7 +94,7 @@ configured the gate behaves exactly as before and stays silent.
   suspended, on the same exemption as any other fleet traffic: a suspended node
   can still be heard.
 - **RAM-only:** the pending alert is never persisted, so a reboot cannot replay
-  a stale one. Events are naturally rare (two-reading debounce plus hysteresis),
+  a stale one. Events are naturally rare (three-reading debounce plus hysteresis),
   so no rate limiting is applied.
 
 ## Persistence
@@ -102,7 +103,7 @@ Thresholds (and the enabled flag) persist in **`/batt_cfg`**. The suspended
 flag itself is **never persisted**: it is recomputed from the live voltage on
 every boot, so a reboot mid-suspend can never leave the repeater off after the
 battery recovers. The consequence, stated plainly: a reboot also restarts the
-two-reading debounce, so it costs you the ~30 s grace period again.
+three-reading debounce, so it costs you the ~60 s grace period again.
 
 A `battery` command is written to flash about **3 seconds** later; a power cut
 inside that window loses that change, not the whole file. The write itself is

@@ -77,8 +77,9 @@ jobs:
             // fork commits for the stable release decision
             const baseRef = 'origin/main';
 
-            // upstream base version, X.Y.Z only. Both channels are main-based,
-            // so upstream tags on the main merge commit are reachable; prefer
+            // upstream base tag, vX.Y.Z (the v prefix is already included). Both
+            // channels are main-based, so upstream tags on the main merge commit
+            // are reachable; prefer
             // the '* version X.Y.Z' commit they mirror over fallback describe
             // (companion-v1.18.0 -> commit "* version 1.18.0").
             let upstreamVersion = 'untagged';
@@ -105,12 +106,12 @@ jobs:
                 .find((t) => !t.includes('-dev.') && !/-20\d{6}-/.test(t)) || '';
               // tag: v<base>, or -rN when that base was already released
               let rnSuffix = '';
-              if (gitOk('rev-parse', '-q', '--verify', `refs/tags/v${upstreamVersion}`)) {
+              if (gitOk('rev-parse', '-q', '--verify', `refs/tags/${upstreamVersion}`)) {
                 let n = 1;
-                while (gitOk('rev-parse', '-q', '--verify', `refs/tags/v${upstreamVersion}-r${n}`)) n += 1;
+                while (gitOk('rev-parse', '-q', '--verify', `refs/tags/${upstreamVersion}-r${n}`)) n += 1;
                 rnSuffix = `-r${n}`;
               }
-              releaseTag = `v${upstreamVersion}${rnSuffix}`;
+              releaseTag = `${upstreamVersion}${rnSuffix}`;
               displayVersion = `${upstreamVersion}${rnSuffix}`;
               releaseTitle = `Firmware ${displayVersion} (stable)`;
               firmwareVersion = releaseTag;
@@ -123,10 +124,10 @@ jobs:
               // sorted tag carries it. Counting the tags (count + 1) collides
               // when one was deleted or a gap exists, and a duplicate tag fails
               // the release.
-              const highestDev = tags(`v${upstreamVersion}-dev.*`)[0] || '';
+              const highestDev = tags(`${upstreamVersion}-dev.*`)[0] || '';
               const m = highestDev.match(/\.(\d+)$/);
               const n = (m ? parseInt(m[1], 10) : 0) + 1;
-              releaseTag = `v${upstreamVersion}-dev.${n}`;
+              releaseTag = `${upstreamVersion}-dev.${n}`;
               displayVersion = `${upstreamVersion}-dev.${n}`;
               releaseTitle = `Firmware ${displayVersion}`;
               firmwareVersion = releaseTag;
