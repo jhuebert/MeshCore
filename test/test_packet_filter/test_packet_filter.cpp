@@ -1409,6 +1409,21 @@ TEST_F(FilterTest, FirstAdvertRecordedRepeatDropped) {
   EXPECT_EQ(filter.getAdvertCacheCount(), 1);   // repeat not re-recorded
 }
 
+TEST_F(FilterTest, RepeatedCommitDoesNotDoubleCount) {
+  // The core's seen table is a bounded ring, so the same advert can reach the
+  // forwarding hook more than once. The commit path re-tests the filter and
+  // must not count the origin again, even after the clock crosses a slice.
+  filter.setAdvertRatelimit(48);
+  auto pkt = makeOriginAdvert(0);
+  g_mock_millis = 1000;
+  filter.onForwardAllowed(&pkt, 1000);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+
+  g_mock_millis = 412UL * 60000 + 1000;   // one slice later, still in the window
+  filter.onForwardAllowed(&pkt, g_mock_millis);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+}
+
 TEST_F(FilterTest, DistinctOriginsTrackedIndependently) {
   filter.setAdvertRatelimit(48);
   uint8_t k1[4] = { 1, 2, 3, 4 };
