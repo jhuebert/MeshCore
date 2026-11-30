@@ -36,6 +36,11 @@ public:
     ((CustomSX1262 *)_radio)->setMaxPayloadMillis(pm.payloadMillis);
   }
 
+  bool lastRxHadCRC() override {
+    bool crc = true;
+    ((CustomSX1262 *)_radio)->getLoRaRxHeaderInfo(NULL, &crc);
+    return crc;
+  }
   bool isReceivingPacket() override {
     // PowerSaving variant
     // While duty-cycling, BUSY marks the sleep phase: probing IRQ flags over
@@ -91,6 +96,7 @@ protected:
   }
 
 public:
+  bool supportsRxBoostedGain() const override { return true; }
   bool setRxBoostedGainMode(bool en) override {
     // PowerSaving variant
     prepareForRadioConfig();

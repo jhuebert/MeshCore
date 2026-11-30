@@ -212,6 +212,9 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
         _last_rssi = _radio->getRSSI();
         _last_metrics_valid = true;
         int err = _radio->readData(bytes, len);
+        if (err == RADIOLIB_ERR_NONE && !lastRxHadCRC()) {
+          err = RADIOLIB_ERR_LORA_HEADER_DAMAGED;  // header says no CRC, so the payload was never checked
+        }
         if (err != RADIOLIB_ERR_NONE) {
           MESH_DEBUG_PRINTLN("RadioLibWrapper: error: readData(%d)", err);
           len = 0;
