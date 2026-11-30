@@ -75,12 +75,11 @@ private:
   // that fell out of the window. A backwards jump, or a jump of a whole window
   // or more, clears everything.
   void advance(uint32_t now_min);
-  // Set the FILTER_ADVERT_HASHES bits for this origin in one bucket, or test
-  // whether all of them are already set there. The origin hash is computed once
-  // per operation and shared by every bucket.
-  bool probe(uint64_t hash, int bucket, bool set);
+  // Set the FILTER_ADVERT_HASHES bits at these offsets in one bucket, or test
+  // whether all of them are already set there.
+  bool probe(const uint32_t* offsets, int bucket, bool set);
   // True if any bucket holds all the origin's probes (the Bloom membership test).
-  bool present(uint64_t hash);
+  bool present(const uint32_t* offsets);
   // Slice length in minutes: the window divided into FILTER_ADVERT_BUCKETS - 1
   // parts, rounded up, so a full window is never shorter than `hours`.
   uint32_t sliceMinutes() const;

@@ -2,23 +2,38 @@
 
 #include "AdvertRateLimiter.h"
 
+// splitmix64's finalizer: spreads any change across all 64 bits, so both halves
+// of a hash are well mixed.
+static uint64_t mix64(uint64_t z) {
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+  return z ^ (z >> 31);
+}
+
 // 64-bit FNV-1a over the origin's full 32-byte public key, then the splitmix64
-// finalizer so both halves of the result are well mixed. Hashing the whole key
-// (rather than sampling a few bytes) means two vanity-ground keys are no more
-// likely to collide than any other pair, and a false positive is just the usual
-// Bloom-filter odds.
+// finalizer. Hashing the whole key (rather than sampling a few bytes) means two
+// vanity-ground keys are no more likely to collide than any other pair, and a
+// false positive is just the usual Bloom-filter odds.
 static uint64_t originHash(const mesh::Packet* pkt) {
   uint64_t h = 0xcbf29ce484222325ULL;
   for (int i = 0; i < PUB_KEY_SIZE; i++) {
     h ^= pkt->payload[i];
     h *= 0x100000001b3ULL;
   }
-  h ^= h >> 30;
-  h *= 0xbf58476d1ce4e5b9ULL;
-  h ^= h >> 27;
-  h *= 0x94d049bb133111ebULL;
-  h ^= h >> 31;
-  return h;
+  return mix64(h);
+}
+
+// The FILTER_ADVERT_HASHES bit offsets an origin sets in a bucket, derived once
+// from its 64-bit hash. Each offset is an independent splitmix64 output: an
+// arithmetic progression (base + i * step) would make the whole probe set a
+// function of only ~24 bits, so two public keys could collide on all of them,
+// and in every bucket, far more often than Bloom odds predict.
+static void makeOffsets(uint64_t hash, uint32_t* out) {
+  const uint32_t mask = FILTER_ADVERT_BUCKET_BYTES * 8u - 1u;
+  for (int i = 0; i < FILTER_ADVERT_HASHES; i++) {
+    hash += 0x9e3779b97f4a7c15ULL;
+    out[i] = (uint32_t)mix64(hash) & mask;
+  }
 }
 
 // The limiter's clock: minute-granular uptime, folded from the 64-bit
@@ -64,14 +79,14 @@ void AdvertRateLimiter::advance(uint32_t now_min) {
   last_epoch = epoch;
 }
 
-bool AdvertRateLimiter::probe(uint64_t hash, int bucket, bool set) {
-  const uint32_t h1 = (uint32_t)hash;
-  const uint32_t h2 = ((uint32_t)(hash >> 32)) | 1u;   // odd, so it walks the whole array
-  const uint32_t base = h1 ^ (0x9e3779b9u * (uint32_t)(bucket + 1));
+bool AdvertRateLimiter::probe(const uint32_t* offsets, int bucket, bool set) {
+  // A per-bucket salt keeps the buckets decorrelated while sharing one set of
+  // origin offsets, so the key is hashed once per check or commit.
+  const uint32_t salt = (0x9e3779b9u * (uint32_t)(bucket + 1)) &
+                        (FILTER_ADVERT_BUCKET_BYTES * 8u - 1u);
   uint32_t* words = bits[bucket];
   for (int i = 0; i < FILTER_ADVERT_HASHES; i++) {
-    const uint32_t bit = (base + (uint32_t)i * h2) &
-                         (FILTER_ADVERT_BUCKET_BYTES * 8u - 1u);
+    const uint32_t bit = offsets[i] ^ salt;
     const uint32_t mask = 1u << (bit & 31u);
     if (set) {
       words[bit >> 5] |= mask;
@@ -82,9 +97,9 @@ bool AdvertRateLimiter::probe(uint64_t hash, int bucket, bool set) {
   return true;
 }
 
-bool AdvertRateLimiter::present(uint64_t hash) {
+bool AdvertRateLimiter::present(const uint32_t* offsets) {
   for (int b = 0; b < FILTER_ADVERT_BUCKETS; b++) {
-    if (probe(hash, b, false)) return true;
+    if (probe(offsets, b, false)) return true;
   }
   return false;
 }
@@ -107,7 +122,9 @@ void AdvertRateLimiter::setHours(uint16_t h) {
 bool AdvertRateLimiter::wouldDrop(const mesh::Packet* pkt, uint64_t now_millis) {
   if (hours == 0) return false;   // limiter off: nothing is ever suppressed
   advance(minutesSinceBoot(now_millis));
-  if (present(originHash(pkt))) {
+  uint32_t offsets[FILTER_ADVERT_HASHES];
+  makeOffsets(originHash(pkt), offsets);
+  if (present(offsets)) {
     drops++;
     return true;   // already relayed in this window: suppress the repeat
   }
@@ -117,8 +134,9 @@ bool AdvertRateLimiter::wouldDrop(const mesh::Packet* pkt, uint64_t now_millis) 
 void AdvertRateLimiter::recordForward(const mesh::Packet* pkt, uint64_t now_millis) {
   if (hours == 0) return;   // limiter off: keep no history at all
   advance(minutesSinceBoot(now_millis));
-  const uint64_t hash = originHash(pkt);
-  if (present(hash)) return;   // already counted (e.g. the clock crossed a slice)
-  probe(hash, current, true);
+  uint32_t offsets[FILTER_ADVERT_HASHES];
+  makeOffsets(originHash(pkt), offsets);
+  if (present(offsets)) return;   // already counted (e.g. the clock crossed a slice)
+  probe(offsets, current, true);
   if (inserts[current] != UINT16_MAX) inserts[current]++;
 }

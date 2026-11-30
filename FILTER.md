@@ -273,16 +273,18 @@ slices with one bucket per slice. When a slice is reused its bucket is cleared,
 so an origin is remembered for one whole window without per-node storage and
 without evicting the oldest node when the cache fills. That replaces the old
 512-entry cache with a filter that tracks every origin in the window: the
-default 4 KiB holds about 1,787 origins at a 1-in-512 false-positive rate,
-about 1,600 at 1-in-1,046, and about 3,500 at 1-in-11. Those figures assume
+default 4 KiB holds about 1,600 origins at a 1-in-512 false-positive rate,
+about 1,430 at 1-in-1,046, and about 3,100 at 1-in-11. Those figures assume
 origins are spread across the window, as periodic adverts are; a large burst
 inside one slice fills that slice's bucket and raises the false-positive rate
-until it rotates out. A false positive holds back adverts from a node this
-repeater has not actually seen until the affected bucket rotates out of the
-window; the node is then relayed normally. `cache N` in `filter` and
-`filter ratelimit` is the number of live admissions in the current window. It
-is not clamped: it can exceed the old 512 and grows with the number of origins
-seen.
+until it rotates out. They are lower than a naive "4 KiB split eight ways"
+estimate because the window spans seven completed slices (the eighth bucket is
+still filling), so each completed bucket carries a seventh of the window's
+origins. A false positive holds back adverts from a node this repeater has
+not actually seen until the affected bucket rotates out of the window; the node
+is then relayed normally. `cache N` in `filter` and `filter ratelimit` is the
+number of live admissions in the current window. It is not capped at 512 and
+grows with the number of origins seen.
 
 Because the window is measured in whole slices it is never shorter than the
 configured limit: at 48 h the range is 48 h 04 m to 54 h 56 m. A default 47 h
