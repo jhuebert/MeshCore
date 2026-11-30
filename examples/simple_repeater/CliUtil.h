@@ -71,9 +71,10 @@ inline bool cliCopyCommand(char* buf, size_t sz, const char* command) {
 // snprintf(reply, CLI_REPLY_MAX, ...), staged output via CliBuf), never
 // MAX_PACKET_PAYLOAD.
 //
-// CLI_REPLY_MAX is 157, three short of the 160-byte buffers those replies are
-// written into (main.cpp's serial and ethernet `char reply[160]`; the mesh
-// remote CLI's `&temp[5]` of a `uint8_t temp[166]` leaves 161). The missing
+// CLI_REPLY_MAX is 157, three short of the 160-byte serial and ethernet
+// buffers (main.cpp's `char reply[160]`). Upstream grew the mesh remote CLI
+// buffer to `temp[169]` (5-byte header + 3-byte prefix + 160-byte reply + NUL),
+// so that path has more room, but the serial buffer still binds. The missing
 // three bytes are the core's companion-radio CLI form ("xx|command"): it
 // copies that prefix back in front of the reply and then moves the pointer, so
 // the handler writes a whole reply after it, into a buffer the fork does not
