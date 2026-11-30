@@ -1379,6 +1379,7 @@ TEST_F(FilterTest, SearchChannelsByHashDisabledWhenFilterOff) {
 // test that only calls checkPacket() is not exercising the real path.
 static uint8_t forwardPacket(FilterRules& filter, const mesh::Packet& pkt, uint32_t now_millis,
                              const RegionEntry* region = nullptr, uint32_t est_air_ms = 0) {
+  g_mock_millis = now_millis;
   uint8_t action = filter.checkPacket(&pkt, now_millis, region, est_air_ms);
   if (action != FILTER_ACT_DROP) filter.onForwardAllowed(&pkt, now_millis);
   return action;
@@ -1460,46 +1461,42 @@ TEST_F(FilterTest, BloomTracksManyOriginsWithoutEviction) {
   // bucket: 1,600 origins in a single bucket would saturate it by design.
   const uint32_t span_ms = 47UL * 3600UL * 1000UL;
 
-  int admitted = 0;
+  std::vector<int> admitted;
   for (int i = 0; i < N; i++) {
     uint32_t t = (uint32_t)((uint64_t)span_ms * (uint32_t)i / (uint32_t)N);
-    if (forwardPacket(filter, makeOriginAdvert((uint32_t)i), t) != FILTER_ACT_DROP) admitted++;
+    if (forwardPacket(filter, makeOriginAdvert((uint32_t)i), t) != FILTER_ACT_DROP) {
+      admitted.push_back(i);
+    }
   }
-  // At 4 KiB this load answers every real repeat; only the rare Bloom false
-  // positive on a first sighting is expected.
-  EXPECT_GE(admitted, N - 20);
+  // Allow rare first-sighting false positives, but count every real admission.
+  ASSERT_GE(admitted.size(), N - 20);
+  EXPECT_EQ(filter.getAdvertCacheCount(), (int)admitted.size());
 
-  // No ring, so no 512-entry clamp: every origin in the window is counted.
-  EXPECT_GT(filter.getAdvertCacheCount(), 512);
-  EXPECT_GE(filter.getAdvertCacheCount(), N - 20);
-  EXPECT_LE(filter.getAdvertCacheCount(), N);
-
-  int dropped = 0;
-  for (int i = 0; i < N; i++) {
+  for (int i : admitted) {
     auto pkt = makeOriginAdvert((uint32_t)i);
     pkt.transport_codes[0] = 0x7E;
-    if (forwardPacket(filter, pkt, span_ms) == FILTER_ACT_DROP) dropped++;
+    EXPECT_EQ(forwardPacket(filter, pkt, span_ms), FILTER_ACT_DROP) << i;
   }
-  EXPECT_GE(dropped, N * 99 / 100);   // 1,600 origins suppress 99%+ of repeats
   // Every drop is either a first-sighting false positive or a repeated origin.
-  EXPECT_EQ(filter.getLimiterDrops(), (uint32_t)((N - admitted) + dropped));
+  EXPECT_EQ(filter.getLimiterDrops(), (uint32_t)N);
 }
 
 TEST_F(FilterTest, WindowEdgeIsNeverShorterThanTheLimit) {
   filter.setAdvertRatelimit(48);
-  static const uint32_t phases_min[] = { 0, 100, 400, 412, 500, 900, 1500, 2500 };
-  for (uint32_t i = 0; i < 8; i++) {
-    EXPECT_EQ(forwardPacket(filter, makeOriginAdvert(i), phases_min[i] * 60000UL),
-              FILTER_ACT_ALLOW) << i;
-  }
-
-  // 47 h 59 m is still inside the configured 48 h: every origin must be held,
-  // whatever bucket phase it was recorded in.
-  const uint32_t query = 47UL * 60UL * 60000UL + 59UL * 60000UL;
-  for (uint32_t i = 0; i < 8; i++) {
-    auto pkt = makeOriginAdvert(i);
+  const uint32_t slice_ms = 412UL * 60000;
+  const uint32_t limit_ms = 48UL * 3600000;
+  const uint32_t phases_ms[] = { 0, slice_ms / 2, slice_ms - 1 };
+  for (uint32_t phase_ms : phases_ms) {
+    // Reset between phases so independent timelines never rewind the clock.
+    filter.clearAdvertCache();
+    const uint32_t t0 = g_mock_millis + (slice_ms - g_mock_millis % slice_ms);
+    auto pkt = makeOriginAdvert(0);
+    ASSERT_EQ(forwardPacket(filter, pkt, t0 + phase_ms), FILTER_ACT_ALLOW);
     pkt.transport_codes[0] = 0x77;
-    EXPECT_EQ(forwardPacket(filter, pkt, query), FILTER_ACT_DROP) << i;
+    EXPECT_EQ(forwardPacket(filter, pkt, t0 + phase_ms + limit_ms - 1),
+              FILTER_ACT_DROP) << phase_ms;
+    EXPECT_EQ(forwardPacket(filter, pkt, t0 + 8 * slice_ms - 1), FILTER_ACT_DROP) << phase_ms;
+    EXPECT_EQ(forwardPacket(filter, pkt, t0 + 8 * slice_ms), FILTER_ACT_ALLOW) << phase_ms;
   }
 }
 
@@ -1605,6 +1602,21 @@ TEST_F(FilterTest, LiveCountFollowsBucketRotation) {
   // The bucket holding origin 1 retires three slices later.
   EXPECT_EQ(forwardPacket(filter, makeOriginAdvert(3), 11 * slice_ms + 60000), FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getAdvertCacheCount(), 2);
+}
+
+TEST_F(FilterTest, RatelimitStatusExpiresAdmissionsWithoutNewAdverts) {
+  filter.setAdvertRatelimit(1);
+  const uint32_t slice_ms = 9UL * 60000;
+  ASSERT_EQ(forwardPacket(filter, makeOriginAdvert(0), 0), FILTER_ACT_ALLOW);
+  ASSERT_EQ(forwardPacket(filter, makeOriginAdvert(1), slice_ms), FILTER_ACT_ALLOW);
+  EXPECT_EQ(cli(filter, "ratelimit"), "ratelimit advert 1h; cache 2");
+
+  // Even with no packets or loop calls, both status commands use the clock.
+  g_mock_millis = 8 * slice_ms;
+  EXPECT_EQ(cli(filter, ""),
+            "on; rules 0/32; chans 1/32; ratelimit advert 1h; cache 1; limiter 0; aborted 0");
+  g_mock_millis = 9 * slice_ms;
+  EXPECT_EQ(cli(filter, "ratelimit"), "ratelimit advert 1h; cache 0");
 }
 
 TEST_F(FilterTest, ClearEmptiesCacheButNotCounters) {

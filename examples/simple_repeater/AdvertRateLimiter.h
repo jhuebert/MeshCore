@@ -10,13 +10,10 @@
 // window (rounded up to a whole number of slices) and then forgotten. There is
 // no insertion cap: as the number of origins in the window grows, the filter
 // answers "already seen" for some origins it has not seen (a false positive),
-// which holds that node's adverts back until the affected bucket rotates out of
-// the window.
+// which can hold that node's adverts back while a matching bucket is live.
 //
 // Core guarantees the forward hook sees each unique, signature-verified advert
-// exactly once, so each origin is recorded at most once per window. The window
-// state is RAM-only: it starts empty on every boot, so the first advert from
-// an origin after a reboot is always relayed.
+// at most once. The window state is RAM-only and starts empty on every boot.
 
 #ifndef _ADVERT_RATE_LIMITER_H
 #define _ADVERT_RATE_LIMITER_H
@@ -42,7 +39,7 @@ public:
 
   uint16_t getHours() const { return hours; }
   void setHours(uint16_t h);
-  int getCacheCount() const;
+  int getCacheCount(uint64_t now_millis);
   uint32_t getDrops() const { return drops; }
   void resetDrops() { drops = 0; }
 
@@ -53,9 +50,8 @@ public:
     drops = 0;
   }
 
-  // True if this advert must be dropped because the same origin was already
-  // RELAYED inside the current window. This only answers the question: it
-  // records nothing, because whether an advert actually gets relayed is decided
+  // True if the Bloom filter indicates the origin was already RELAYED inside
+  // the current window. It records no admission, because relaying is decided
   // after the stock forwarding checks. Recording here would spend a node's 48 h
   // budget on adverts that never got forwarded: a repeater left in `set off`, or
   // refusing them for hop-limit/region/loop reasons, would silently stop

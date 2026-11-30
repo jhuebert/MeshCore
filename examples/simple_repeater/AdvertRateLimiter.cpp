@@ -80,13 +80,9 @@ void AdvertRateLimiter::advance(uint32_t now_min) {
 }
 
 bool AdvertRateLimiter::probe(const uint32_t* offsets, int bucket, bool set) {
-  // A per-bucket salt keeps the buckets decorrelated while sharing one set of
-  // origin offsets, so the key is hashed once per check or commit.
-  const uint32_t salt = (0x9e3779b9u * (uint32_t)(bucket + 1)) &
-                        (FILTER_ADVERT_BUCKET_BYTES * 8u - 1u);
   uint32_t* words = bits[bucket];
   for (int i = 0; i < FILTER_ADVERT_HASHES; i++) {
-    const uint32_t bit = offsets[i] ^ salt;
+    const uint32_t bit = offsets[i];
     const uint32_t mask = 1u << (bit & 31u);
     if (set) {
       words[bit >> 5] |= mask;
@@ -104,7 +100,9 @@ bool AdvertRateLimiter::present(const uint32_t* offsets) {
   return false;
 }
 
-int AdvertRateLimiter::getCacheCount() const {
+int AdvertRateLimiter::getCacheCount(uint64_t now_millis) {
+  if (hours == 0) return 0;
+  advance(minutesSinceBoot(now_millis));
   uint32_t total = 0;
   for (int b = 0; b < FILTER_ADVERT_BUCKETS; b++) total += inserts[b];
   return (int)total;   // live admissions only; may exceed the old 512-entry ring
@@ -136,7 +134,7 @@ void AdvertRateLimiter::recordForward(const mesh::Packet* pkt, uint64_t now_mill
   advance(minutesSinceBoot(now_millis));
   uint32_t offsets[FILTER_ADVERT_HASHES];
   makeOffsets(originHash(pkt), offsets);
-  if (present(offsets)) return;   // already counted (e.g. the clock crossed a slice)
+  if (present(offsets)) return;   // don't count an origin twice if committed again
   probe(offsets, current, true);
   if (inserts[current] != UINT16_MAX) inserts[current]++;
 }

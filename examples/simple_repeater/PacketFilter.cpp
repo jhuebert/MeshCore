@@ -1236,7 +1236,7 @@ static void cliStatus(FilterRules& filter, char* reply) {
   buf.add("%s; rules %d/%d; chans %d/%d; ratelimit advert %uh; cache %d",
           filter.isEnabled() ? "on" : "off", filter.getNumRules(), FILTER_MAX_RULES,
           filter.getNumChannels(), FILTER_MAX_CHANNELS, filter.getAdvertRatelimit(),
-          filter.getAdvertRatelimit() ? filter.getAdvertCacheCount() : 0);
+          filter.getAdvertCacheCount());
   buf.add("; limiter %lu; aborted %lu", (unsigned long)filter.getLimiterDrops(),
           (unsigned long)filter.getBudgetAborts());
 }
