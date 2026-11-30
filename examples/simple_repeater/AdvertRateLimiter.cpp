@@ -9,7 +9,7 @@
 // Bloom-filter odds.
 static uint64_t originHash(const mesh::Packet* pkt) {
   uint64_t h = 0xcbf29ce484222325ULL;
-  for (int i = 0; i < 32; i++) {
+  for (int i = 0; i < PUB_KEY_SIZE; i++) {
     h ^= pkt->payload[i];
     h *= 0x100000001b3ULL;
   }
@@ -56,7 +56,7 @@ void AdvertRateLimiter::advance(uint32_t now_min) {
     // Retire one bucket per elapsed slice; the ring keeps the newest
     // FILTER_ADVERT_BUCKETS - 1 buckets plus the one being filled.
     for (uint32_t e = last_epoch; e != epoch; e++) {
-      current = (uint8_t)((current + 1) % FILTER_ADVERT_BUCKETS);
+      current = (uint16_t)((current + 1) % FILTER_ADVERT_BUCKETS);
       memset(bits[current], 0, sizeof(bits[current]));
       inserts[current] = 0;
     }
@@ -64,13 +64,12 @@ void AdvertRateLimiter::advance(uint32_t now_min) {
   last_epoch = epoch;
 }
 
-bool AdvertRateLimiter::probe(const mesh::Packet* pkt, uint8_t bucket, bool set) {
-  const uint64_t hash = originHash(pkt);
+bool AdvertRateLimiter::probe(uint64_t hash, int bucket, bool set) {
   const uint32_t h1 = (uint32_t)hash;
   const uint32_t h2 = ((uint32_t)(hash >> 32)) | 1u;   // odd, so it walks the whole array
   const uint32_t base = h1 ^ (0x9e3779b9u * (uint32_t)(bucket + 1));
   uint32_t* words = bits[bucket];
-  for (uint8_t i = 0; i < FILTER_ADVERT_HASHES; i++) {
+  for (int i = 0; i < FILTER_ADVERT_HASHES; i++) {
     const uint32_t bit = (base + (uint32_t)i * h2) &
                          (FILTER_ADVERT_BUCKET_BYTES * 8u - 1u);
     const uint32_t mask = 1u << (bit & 31u);
@@ -83,16 +82,16 @@ bool AdvertRateLimiter::probe(const mesh::Packet* pkt, uint8_t bucket, bool set)
   return true;
 }
 
-bool AdvertRateLimiter::present(const mesh::Packet* pkt) {
-  for (uint8_t b = 0; b < FILTER_ADVERT_BUCKETS; b++) {
-    if (probe(pkt, b, false)) return true;
+bool AdvertRateLimiter::present(uint64_t hash) {
+  for (int b = 0; b < FILTER_ADVERT_BUCKETS; b++) {
+    if (probe(hash, b, false)) return true;
   }
   return false;
 }
 
 int AdvertRateLimiter::getCacheCount() const {
   uint32_t total = 0;
-  for (uint8_t b = 0; b < FILTER_ADVERT_BUCKETS; b++) total += inserts[b];
+  for (int b = 0; b < FILTER_ADVERT_BUCKETS; b++) total += inserts[b];
   return (int)total;   // live admissions only; may exceed the old 512-entry ring
 }
 
@@ -108,7 +107,7 @@ void AdvertRateLimiter::setHours(uint16_t h) {
 bool AdvertRateLimiter::wouldDrop(const mesh::Packet* pkt, uint64_t now_millis) {
   if (hours == 0) return false;   // limiter off: nothing is ever suppressed
   advance(minutesSinceBoot(now_millis));
-  if (present(pkt)) {
+  if (present(originHash(pkt))) {
     drops++;
     return true;   // already relayed in this window: suppress the repeat
   }
@@ -118,7 +117,8 @@ bool AdvertRateLimiter::wouldDrop(const mesh::Packet* pkt, uint64_t now_millis) 
 void AdvertRateLimiter::recordForward(const mesh::Packet* pkt, uint64_t now_millis) {
   if (hours == 0) return;   // limiter off: keep no history at all
   advance(minutesSinceBoot(now_millis));
-  if (present(pkt)) return;   // already counted (e.g. the clock crossed a slice)
-  probe(pkt, current, true);
+  const uint64_t hash = originHash(pkt);
+  if (present(hash)) return;   // already counted (e.g. the clock crossed a slice)
+  probe(hash, current, true);
   if (inserts[current] != UINT16_MAX) inserts[current]++;
 }

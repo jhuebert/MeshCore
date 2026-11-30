@@ -1481,6 +1481,8 @@ TEST_F(FilterTest, BloomTracksManyOriginsWithoutEviction) {
     if (forwardPacket(filter, pkt, span_ms) == FILTER_ACT_DROP) dropped++;
   }
   EXPECT_GE(dropped, N * 99 / 100);   // 1,600 origins suppress 99%+ of repeats
+  // Every drop is either a first-sighting false positive or a repeated origin.
+  EXPECT_EQ(filter.getLimiterDrops(), (uint32_t)((N - admitted) + dropped));
 }
 
 TEST_F(FilterTest, WindowEdgeIsNeverShorterThanTheLimit) {
@@ -1538,8 +1540,8 @@ TEST_F(FilterTest, FullKeyIdentityBeatsTheOldFourByteSample) {
   uint8_t sample[4] = { 0x81, 0x82, 0x83, 0x84 };
   auto a = makeAdvert(sample);
   auto b = makeAdvert(sample);
-  a.payload[0] = 0xA1; a.payload[31] = 0xB1;   // outside the old sampled bytes
-  b.payload[0] = 0xC2; b.payload[31] = 0xD2;
+  a.payload[0] = 0xA1; a.payload[5] = 0xB1; a.payload[31] = 0xC1;   // outside the old sampled bytes
+  b.payload[0] = 0xD2; b.payload[5] = 0xE2; b.payload[31] = 0xF2;
 
   EXPECT_EQ(forwardPacket(filter, a, 1000), FILTER_ACT_ALLOW);
   EXPECT_EQ(forwardPacket(filter, b, 1000), FILTER_ACT_ALLOW);   // independent origins
@@ -1573,11 +1575,36 @@ TEST_F(FilterTest, ChangingTheWindowClearsHistory) {
   EXPECT_EQ(forwardPacket(filter, pkt, 1000), FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getAdvertCacheCount(), 1);
 
+  filter.setAdvertRatelimit(48);   // same window: the history is kept
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+
   filter.setAdvertRatelimit(24);   // the slice length changes: old buckets are meaningless
   EXPECT_EQ(filter.getAdvertCacheCount(), 0);
   pkt.transport_codes[0] = 1;
   EXPECT_EQ(forwardPacket(filter, pkt, 2000), FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+}
+
+TEST_F(FilterTest, LiveCountFollowsBucketRotation) {
+  filter.setAdvertRatelimit(48);
+  const uint32_t slice_ms = 412UL * 60000;   // ceil(2880 / 7) minutes
+
+  EXPECT_EQ(forwardPacket(filter, makeOriginAdvert(0), 0), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+
+  // Three slices later the first bucket is still inside the window.
+  EXPECT_EQ(forwardPacket(filter, makeOriginAdvert(1), 3 * slice_ms), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 2);
+
+  // A full ring (eight slices) after the first insert, its bucket has been
+  // retired; the newer origins and the one admitted now remain, so the count
+  // is 2, not 3.
+  EXPECT_EQ(forwardPacket(filter, makeOriginAdvert(2), 8 * slice_ms + 60000), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 2);
+
+  // The bucket holding origin 1 retires three slices later.
+  EXPECT_EQ(forwardPacket(filter, makeOriginAdvert(3), 11 * slice_ms + 60000), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 2);
 }
 
 TEST_F(FilterTest, ClearEmptiesCacheButNotCounters) {

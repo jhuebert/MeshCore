@@ -35,7 +35,7 @@ class AdvertRateLimiter {
   uint32_t last_epoch;  // time slice that `current` (and the ring) is on
   uint16_t hours;       // per-node advert repeat window; 0 = off
   uint32_t drops;       // adverts dropped by the limiter (RAM-only)
-  uint8_t current;      // bucket receiving new admissions
+  uint16_t current;     // bucket receiving new admissions (holds any tunable count)
 
 public:
   AdvertRateLimiter();
@@ -76,10 +76,11 @@ private:
   // or more, clears everything.
   void advance(uint32_t now_min);
   // Set the FILTER_ADVERT_HASHES bits for this origin in one bucket, or test
-  // whether all of them are already set there.
-  bool probe(const mesh::Packet* pkt, uint8_t bucket, bool set);
+  // whether all of them are already set there. The origin hash is computed once
+  // per operation and shared by every bucket.
+  bool probe(uint64_t hash, int bucket, bool set);
   // True if any bucket holds all the origin's probes (the Bloom membership test).
-  bool present(const mesh::Packet* pkt);
+  bool present(uint64_t hash);
   // Slice length in minutes: the window divided into FILTER_ADVERT_BUCKETS - 1
   // parts, rounded up, so a full window is never shorter than `hours`.
   uint32_t sliceMinutes() const;

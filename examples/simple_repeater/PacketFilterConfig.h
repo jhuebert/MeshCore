@@ -44,6 +44,8 @@
 #endif
 
 static_assert(FILTER_ADVERT_BUCKETS >= 2, "advert limiter needs at least two buckets");
+static_assert(FILTER_ADVERT_BUCKET_BYTES >= 4,
+              "advert bucket must hold at least one 32-bit word");
 static_assert(FILTER_ADVERT_BUCKET_BYTES % 4 == 0,
               "advert bucket must be a whole number of 32-bit words");
 static_assert((FILTER_ADVERT_BUCKET_BYTES & (FILTER_ADVERT_BUCKET_BYTES - 1)) == 0,
