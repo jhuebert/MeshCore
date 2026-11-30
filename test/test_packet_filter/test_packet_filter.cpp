@@ -1366,8 +1366,8 @@ TEST_F(FilterTest, SearchChannelsByHashDisabledWhenFilterOff) {
 // UNIT TESTS: per-origin advert rate limiter
 // ============================================================
 
-// Native tests for the per-origin advert rate limiter (RAM-only cache,
-// ring eviction, window refresh, wrap-safe timing).
+// Native tests for the per-origin advert rate limiter (time-bucketed Bloom
+// filter, window rotation, wrap-safe timing).
 
 #include <gtest/gtest.h>
 
@@ -1382,6 +1382,13 @@ static uint8_t forwardPacket(FilterRules& filter, const mesh::Packet& pkt, uint3
   uint8_t action = filter.checkPacket(&pkt, now_millis, region, est_air_ms);
   if (action != FILTER_ACT_DROP) filter.onForwardAllowed(&pkt, now_millis);
   return action;
+}
+
+// A distinct flood advert origin for index `i`: makeAdvert writes four of the
+// public-key bytes the limiter hashes.
+static mesh::Packet makeOriginAdvert(uint32_t i) {
+  uint8_t key[4] = { (uint8_t)i, (uint8_t)(i >> 8), (uint8_t)(i >> 16), 0x5A };
+  return makeAdvert(key);
 }
 
 TEST_F(FilterTest, FirstAdvertRecordedRepeatDropped) {
@@ -1416,19 +1423,21 @@ TEST_F(FilterTest, DistinctOriginsTrackedIndependently) {
 }
 
 TEST_F(FilterTest, WindowExpiryAllowsAndRefreshes) {
-  filter.setAdvertRatelimit(1);   // 1h window
+  filter.setAdvertRatelimit(1);   // 1h window: 7 slices of 9 min => 63..72 min
   uint8_t key[4] = { 9, 9, 9, 9 };
   auto pkt = makeAdvert(key);
 
   uint32_t t0 = 1000;
   EXPECT_EQ(forwardPacket(filter, pkt, t0, nullptr), FILTER_ACT_ALLOW);
-  // stamps are minute-granular (see AdvertRateLimiter.h), so the window edge
-  // can open up to a minute early; 59 min in is still firmly inside
+  // the window is quantized to whole slices, so it is never shorter than the
+  // configured hour: 59 min in is still inside
   EXPECT_EQ(forwardPacket(filter, pkt, t0 + 59UL * 60000, nullptr), FILTER_ACT_DROP);
-  // past the boundary the advert is allowed again...
-  EXPECT_EQ(forwardPacket(filter, pkt, t0 + 61UL * 60000, nullptr), FILTER_ACT_ALLOW);
+  // 61 min in can still be inside the longest (72 min) slice round
+  EXPECT_EQ(forwardPacket(filter, pkt, t0 + 61UL * 60000, nullptr), FILTER_ACT_DROP);
+  // past the longest boundary the advert is allowed again...
+  EXPECT_EQ(forwardPacket(filter, pkt, t0 + 73UL * 60000, nullptr), FILTER_ACT_ALLOW);
   // ...and the window restarts from that moment
-  EXPECT_EQ(forwardPacket(filter, pkt, t0 + 61UL * 60000 + 500, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(forwardPacket(filter, pkt, t0 + 73UL * 60000 + 500, nullptr), FILTER_ACT_DROP);
 }
 
 TEST_F(FilterTest, TimingIsWrapSafe) {
@@ -1440,38 +1449,135 @@ TEST_F(FilterTest, TimingIsWrapSafe) {
   EXPECT_EQ(forwardPacket(filter, pkt, t0, nullptr), FILTER_ACT_ALLOW);
   // now has wrapped past 0 to ~16s: still inside the 1h window
   EXPECT_EQ(forwardPacket(filter, pkt, 16000, nullptr), FILTER_ACT_DROP);
-  // wrapped and past the window: allowed, entry refreshed
-  EXPECT_EQ(forwardPacket(filter, pkt, 3600UL * 1000 + 16000, nullptr), FILTER_ACT_ALLOW);
+  // wrapped and past the longest window (72 min): allowed, entry refreshed
+  EXPECT_EQ(forwardPacket(filter, pkt, t0 + 73UL * 60000, nullptr), FILTER_ACT_ALLOW);
 }
 
-TEST_F(FilterTest, RingCacheEvictsOldestOrigin) {
+TEST_F(FilterTest, BloomTracksManyOriginsWithoutEviction) {
   filter.setAdvertRatelimit(48);
-  uint8_t key[4] = { 0, 0x55, 0, 0 };
-  auto pkt = makeAdvert(key);
+  const int N = 1600;
+  // Spread first sightings across the window so they land in every time
+  // bucket: 1,600 origins in a single bucket would saturate it by design.
+  const uint32_t span_ms = 47UL * 3600UL * 1000UL;
 
-  // fill the whole cache with distinct origins
-  for (int i = 0; i < FILTER_ADVERT_CACHE_SIZE; i++) {
-    pkt.payload[ADV_KEY_OFFSETS[0]] = (uint8_t)i;
-    pkt.payload[ADV_KEY_OFFSETS[1]] = 0x55;
-    pkt.payload[ADV_KEY_OFFSETS[2]] = (uint8_t)(i >> 8);
-    pkt.payload[ADV_KEY_OFFSETS[3]] = (uint8_t)(i >> 16);
-    EXPECT_EQ(forwardPacket(filter, pkt, 1000 + i, nullptr), FILTER_ACT_ALLOW);
+  int admitted = 0;
+  for (int i = 0; i < N; i++) {
+    uint32_t t = (uint32_t)((uint64_t)span_ms * (uint32_t)i / (uint32_t)N);
+    if (forwardPacket(filter, makeOriginAdvert((uint32_t)i), t) != FILTER_ACT_DROP) admitted++;
   }
-  EXPECT_EQ(filter.getAdvertCacheCount(), FILTER_ADVERT_CACHE_SIZE);
+  // At 4 KiB this load answers every real repeat; only the rare Bloom false
+  // positive on a first sighting is expected.
+  EXPECT_GE(admitted, N - 20);
 
-  // origin 0 is the oldest: one more advert evicts it
-  uint8_t extra[4] = { 0xAA, 0xBB, 0xCC, 0xDD };
-  auto extra_pkt = makeAdvert(extra);
-  EXPECT_EQ(forwardPacket(filter, extra_pkt, 5000, nullptr), FILTER_ACT_ALLOW);
-  EXPECT_EQ(filter.getAdvertCacheCount(), FILTER_ADVERT_CACHE_SIZE);
+  // No ring, so no 512-entry clamp: every origin in the window is counted.
+  EXPECT_GT(filter.getAdvertCacheCount(), 512);
+  EXPECT_GE(filter.getAdvertCacheCount(), N - 20);
+  EXPECT_LE(filter.getAdvertCacheCount(), N);
 
-  // origin 0 has been evicted, so it is recorded fresh instead of dropped
-  pkt.payload[ADV_KEY_OFFSETS[0]] = 0;
-  pkt.payload[ADV_KEY_OFFSETS[1]] = 0x55;
-  pkt.payload[ADV_KEY_OFFSETS[2]] = 0;
-  pkt.payload[ADV_KEY_OFFSETS[3]] = 0;
-  EXPECT_EQ(forwardPacket(filter, pkt, 5100, nullptr), FILTER_ACT_ALLOW);
+  int dropped = 0;
+  for (int i = 0; i < N; i++) {
+    auto pkt = makeOriginAdvert((uint32_t)i);
+    pkt.transport_codes[0] = 0x7E;
+    if (forwardPacket(filter, pkt, span_ms) == FILTER_ACT_DROP) dropped++;
+  }
+  EXPECT_GE(dropped, N * 99 / 100);   // 1,600 origins suppress 99%+ of repeats
+}
+
+TEST_F(FilterTest, WindowEdgeIsNeverShorterThanTheLimit) {
+  filter.setAdvertRatelimit(48);
+  static const uint32_t phases_min[] = { 0, 100, 400, 412, 500, 900, 1500, 2500 };
+  for (uint32_t i = 0; i < 8; i++) {
+    EXPECT_EQ(forwardPacket(filter, makeOriginAdvert(i), phases_min[i] * 60000UL),
+              FILTER_ACT_ALLOW) << i;
+  }
+
+  // 47 h 59 m is still inside the configured 48 h: every origin must be held,
+  // whatever bucket phase it was recorded in.
+  const uint32_t query = 47UL * 60UL * 60000UL + 59UL * 60000UL;
+  for (uint32_t i = 0; i < 8; i++) {
+    auto pkt = makeOriginAdvert(i);
+    pkt.transport_codes[0] = 0x77;
+    EXPECT_EQ(forwardPacket(filter, pkt, query), FILTER_ACT_DROP) << i;
+  }
+}
+
+TEST_F(FilterTest, WindowExpiresAfterTheLongestSliceRound) {
+  filter.setAdvertRatelimit(48);
+  uint8_t key[4] = { 0x42, 0x42, 0x42, 0x42 };
+  auto pkt = makeAdvert(key);
+  EXPECT_EQ(forwardPacket(filter, pkt, 0), FILTER_ACT_ALLOW);
+
+  // 8 buckets of ceil(2880 / 7) = 412 min: the longest possible expiry is
+  // 54 h 56 m. One minute later the origin is allowed again and re-recorded.
+  const uint32_t longest_ms = 8UL * 412UL * 60000UL;
+  pkt.transport_codes[0] = 1;
+  EXPECT_EQ(forwardPacket(filter, pkt, longest_ms + 60000), FILTER_ACT_ALLOW);
+  pkt.transport_codes[0] = 2;
+  EXPECT_EQ(forwardPacket(filter, pkt, longest_ms + 60000), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, DefaultCadenceSuppressedEveryOtherAdvert) {
+  // The default firmware advert cadence is 47 h. With a 48 h limit the second
+  // advert inside the window is held, and the one after the window passes is
+  // relayed again: suppressing rather than allowing extra is the intent.
+  filter.setAdvertRatelimit(48);
+  uint8_t key[4] = { 0x47, 0x47, 0x47, 0x47 };
+  bool expect_drop = false;
+  for (int n = 0; n < 8; n++) {
+    auto pkt = makeAdvert(key);
+    pkt.transport_codes[0] = (uint8_t)n;
+    uint32_t t = (uint32_t)n * 47UL * 3600UL * 1000UL;
+    EXPECT_EQ(forwardPacket(filter, pkt, t), expect_drop ? FILTER_ACT_DROP : FILTER_ACT_ALLOW)
+        << n;
+    expect_drop = !expect_drop;
+  }
+}
+
+TEST_F(FilterTest, FullKeyIdentityBeatsTheOldFourByteSample) {
+  filter.setAdvertRatelimit(48);
+  uint8_t sample[4] = { 0x81, 0x82, 0x83, 0x84 };
+  auto a = makeAdvert(sample);
+  auto b = makeAdvert(sample);
+  a.payload[0] = 0xA1; a.payload[31] = 0xB1;   // outside the old sampled bytes
+  b.payload[0] = 0xC2; b.payload[31] = 0xD2;
+
+  EXPECT_EQ(forwardPacket(filter, a, 1000), FILTER_ACT_ALLOW);
+  EXPECT_EQ(forwardPacket(filter, b, 1000), FILTER_ACT_ALLOW);   // independent origins
+  EXPECT_EQ(filter.getAdvertCacheCount(), 2);
+
+  auto a2 = a; a2.transport_codes[0] = 1;
+  auto b2 = b; b2.transport_codes[0] = 2;
+  EXPECT_EQ(forwardPacket(filter, a2, 2000), FILTER_ACT_DROP);
+  EXPECT_EQ(forwardPacket(filter, b2, 2000), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, LongJumpClearsTheWholeWindow) {
+  filter.setAdvertRatelimit(48);
+  auto pkt = makeOriginAdvert(0);
+  EXPECT_EQ(forwardPacket(filter, pkt, 1000), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+
+  // A week later every bucket has been retired: the origin is new again and
+  // the live count starts over instead of growing stale entries.
+  const uint32_t week_ms = 7UL * 24UL * 3600UL * 1000UL;
+  pkt.transport_codes[0] = 1;
+  EXPECT_EQ(forwardPacket(filter, pkt, week_ms), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
   EXPECT_EQ(filter.getLimiterDrops(), 0u);
+}
+
+TEST_F(FilterTest, ChangingTheWindowClearsHistory) {
+  filter.setAdvertRatelimit(48);
+  uint8_t key[4] = { 0x91, 0x92, 0x93, 0x94 };
+  auto pkt = makeAdvert(key);
+  EXPECT_EQ(forwardPacket(filter, pkt, 1000), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+
+  filter.setAdvertRatelimit(24);   // the slice length changes: old buckets are meaningless
+  EXPECT_EQ(filter.getAdvertCacheCount(), 0);
+  pkt.transport_codes[0] = 1;
+  EXPECT_EQ(forwardPacket(filter, pkt, 2000), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
 }
 
 TEST_F(FilterTest, ClearEmptiesCacheButNotCounters) {
@@ -1515,6 +1621,7 @@ TEST_F(FilterTest, RatelimitZeroIsOff) {
   EXPECT_EQ(filter.getAdvertCacheCount(), 0);   // nothing recorded while off
   pkt.transport_codes[0] = 2;
   EXPECT_EQ(forwardPacket(filter, pkt, 2000, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getLimiterDrops(), 0u);      // and nothing suppressed
 }
 
 TEST_F(FilterTest, OnlyFloodAdvertsAreLimited) {
@@ -3616,9 +3723,9 @@ TEST_F(FilterTest, AirSavedNotBilledForForwardAllowLimiterPass) {
   EXPECT_EQ(filter.getAirEvaluatedMs(), 4 * EST_AIR);
   EXPECT_EQ(filter.getAirSavedPercent(), 25u);
 
-  // once the window expires the same origin passes unbilled
+  // once the longest window has passed the same origin passes unbilled
   mesh::Packet expired = makeAdvert(AIR_KEY);
-  ASSERT_EQ(filter.checkPacket(&expired, 3600000, nullptr, EST_AIR), FILTER_ACT_ALLOW);
+  ASSERT_EQ(filter.checkPacket(&expired, 73UL * 60000, nullptr, EST_AIR), FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getAirSavedMs(), EST_AIR);
 }
 
@@ -3753,7 +3860,7 @@ TEST_F(FilterTest, AirSavedShownInCli) {
 // ---------------------------------------------------------------- status / on / off
 
 TEST_F(FilterTest, StatusLineFormat) {
-  EXPECT_EQ(cli(filter, ""), "on; rules 0/32; chans 1/32; ratelimit advert 0h; cache 0/512; limiter 0; aborted 0");
+  EXPECT_EQ(cli(filter, ""), "on; rules 0/32; chans 1/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0");
 }
 
 TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
@@ -4621,7 +4728,7 @@ TEST_F(FilterTest, ChanListCompactFormat) {
 // ---------------------------------------------------------------- ratelimit commands
 
 TEST_F(FilterTest, RatelimitCommands) {
-  EXPECT_EQ(cli(filter, "ratelimit"), "ratelimit advert 0h; cache 0/512");
+  EXPECT_EQ(cli(filter, "ratelimit"), "ratelimit advert 0h; cache 0");
   EXPECT_EQ(cli(filter, "ratelimit advert 48"), "OK - advert ratelimit 48h");
   EXPECT_EQ(filter.getAdvertRatelimit(), 48);
   EXPECT_EQ(cli(filter, "ratelimit advert 721"), "Err - hours must be 0..720 (0=off)");

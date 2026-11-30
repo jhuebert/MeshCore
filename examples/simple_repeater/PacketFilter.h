@@ -319,6 +319,9 @@ public:
   void setAdvertRatelimit(uint16_t hours) { limiter.setHours(hours); markDirty(); }
   uint16_t getAdvertRatelimit() const { return limiter.getHours(); }
   void clearAdvertCache() { limiter.clearCache(); }
+  // Live admissions in the current window (not a ring fill): a time-bucketed
+  // Bloom filter tracks every origin in the window, so this may exceed the old
+  // 512-entry cache bound.
   int getAdvertCacheCount() const { return limiter.getCacheCount(); }
   // Any rule or channel mutation: the config is changing, so a verdict stashed
   // under the old rules must not be honoured afterwards. markDirty() is the one

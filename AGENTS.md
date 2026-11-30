@@ -109,8 +109,9 @@ same commit**. The guides are user-facing API documentation, not optional docs.
   `!tags`/`!ack`/`!at` directive block, inline `!delay` with resumable run,
   the 2-slot pending queue, the seen-key hash ring, and the run callback
   MyMesh drives (see the behavioral-invariants note).
-- `AdvertRateLimiter.h/.cpp`: the per-origin advert repeat window: cache,
-  counters, and the check/commit split (see the fork's rule-model note).
+- `AdvertRateLimiter.h/.cpp`: the per-origin advert repeat window: a
+  time-bucketed Bloom filter, live admission counters, a full-key hash, and the
+  check/commit split (see the fork's rule-model note).
 - `PersistUtil.h`: the lazy dirty-save pattern, the per-platform file opens, and
   the shared staged-save transaction; also the config-integrity note.
 - `PacketFilterConfig.h`: the filter's capacity tunables (`FILTER_MAX_RULES`,

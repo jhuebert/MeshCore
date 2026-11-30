@@ -260,14 +260,34 @@ relays are not cancelled by turning the filter or the battery gate off.
 ```text
 filter ratelimit advert 48     # each origin forwarded at most every 48 h
 filter ratelimit clear         # optional: forget history, start clean
-filter ratelimit               # show current window and cache usage
+filter ratelimit               # show current window and live origin count
 ```
 
 Use this on a well-connected repeater to stop re-flooding everyone's periodic
 adverts while still passing each node's advert once per window so it stays
 reachable through you. The window can be 0 (off) to 720 hours; 0 turns it off.
-The window edge is minute-granular: an advert can be re-admitted up to a
-minute before the full N hours have elapsed.
+
+The history is a **time-bucketed Bloom filter**. An origin is identified by a
+hash of its full 32-byte public key, and the window is divided into equal time
+slices with one bucket per slice. When a slice is reused its bucket is cleared,
+so an origin is remembered for one whole window without per-node storage and
+without evicting the oldest node when the cache fills. That replaces the old
+512-entry cache with a filter that tracks every origin in the window: the
+default 4 KiB holds about 1,787 origins at a 1-in-512 false-positive rate,
+about 1,600 at 1-in-1,046, and about 3,500 at 1-in-11. A false positive holds
+back adverts from a node this repeater has not actually seen until the affected
+bucket rotates out of the window; the node is then relayed normally. `cache N`
+in `filter` and `filter ratelimit` is the
+number of live admissions in the current window. It is not clamped: it can
+exceed the old 512 and grows with the number of origins seen.
+
+Because the window is measured in whole slices it is never shorter than the
+configured limit: at 48 h the range is 48 h 04 m to 54 h 56 m. A default 47 h
+advertiser with a 48 h limit is therefore suppressed on every other advert,
+because the second advert lands inside the window. That is the rate cap
+working; lower the limit if the default cadence should always pass. Changing
+the window clears the advert history, since the slice length changes with it,
+and the history is RAM-only, so it starts empty after a reboot.
 
 ## Command reference
 
@@ -276,7 +296,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 
 | Command | Effect |
 |---|---|
-| `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0/512; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and cache fill, limiter and regex-abort counters |
+| `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live origin count, limiter and regex-abort counters |
 | `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
 | `filter list [<start-idx>]` | One readable line per rule, e.g. `0: drop advert`; a listing cut for space ends with a `...` line: re-run with the index it implies (see below). State and rule count come from `filter`, per-rule counters from `filter stats` |
@@ -290,7 +310,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter chan` / `filter chan list [<start-idx>]` | List the stored channels. A full store does not fit one reply, so a cut-off listing ends with `next=N`; repeat the command with that index to see the rest |
 | `filter chan add <name> [<psk-hex>]` | Add a channel; key optional for `#` names, 32 or 64 hex digits |
 | `filter chan del <name>` | Remove a channel (existing rules are updated) |
-| `filter ratelimit` | Show the advert ratelimit window and cache usage |
+| `filter ratelimit` | Show the advert ratelimit window and live origin count |
 | `filter ratelimit advert <hours>` | Set the window (0–720 h; 0 = off) |
 | `filter ratelimit clear` | Empty the advert cache |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, and total saved airtime with percentage (see below) |
@@ -1175,3 +1195,4 @@ filter stats
 | Drop rule never fires | An earlier overlapping rule (often a `forward` probe) is matching first |
 | A rule vanished after a reboot | The saved config was truncated or corrupt. Rules load only if each record is one this firmware could have written; the records that survived keep their indices, and everything from the first bad record on is dropped. Add the missing rules again with `filter add` |
 | A rule with `chan=` matches nothing after removing a channel | Expected: deleting the last channel a rule named leaves the mask empty, and the rule stays inert rather than becoming a catch-all. Point it at a channel that exists, or drop the `chan=` |
+| An advert is held back although this repeater has not seen the node | A Bloom false positive. `filter ratelimit` shows `cache N`, the live origin count; a count in the thousands makes one more likely |
