@@ -1,3 +1,10 @@
+- **RXPS catch-up from EasySkyMesh.** The noise-floor estimate now skips the
+  first 20 ms after every continuous-RX start, so an unsettled RSSI reading
+  cannot drag it to the clamp. On SX1262, a preamble with no packet behind it
+  now ends the receive window quickly instead of holding full receive current
+  until the post-preamble timer expires, and levels 1-9 round the RX window
+  down instead of up. Level 10 and raw periods are unchanged, and the off path
+  is untouched.
 - **Online OTA for repeater observer builds.** `ota fetch ver <version>`,
   `ota fetch sha <digest>` and `ota fetch start` download a release over HTTPS,
   stage it with the existing SHA-256 gate, and `ota apply` reboots into it with

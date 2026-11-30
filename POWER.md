@@ -35,7 +35,12 @@ Only one of the three knobs is this fork's own work, and the credit matters:
   wired into this repo's test runner. The SX1262 post-preamble-timer fix is
   by **Dom4n** ([PR #27](https://github.com/IoTThinks/MeshCore/pull/27),
   measured on eight boards including a XIAO S3 WIO); it arrived on EasySkyMesh's
-  `Dev-PS18` branch and is ported here unchanged.
+  `Dev-PS18` branch and is ported here unchanged. That branch also carries two
+  later RXPS fixes, ported here with their tests: the noise-floor settle window
+  after every continuous RX start (by Kernel-Error,
+  [PR #36](https://github.com/IoTThinks/MeshCore/pull/36)) and the SX1262 symbol
+  timeout that ends a false preamble quickly (by Dom4n,
+  [PR #37](https://github.com/IoTThinks/MeshCore/pull/37)).
 - This fork added the port into the repeater/observer firmware, the persisted
   **`cpu.freq`** setting, the `PowerProfile` glue, the pre-feature defaults,
   and this guide.
@@ -111,7 +116,9 @@ longer, cheaper profile when the whole network is on it.
 While RXPS is armed the driver re-arms the cycle after every packet, before
 transmit, and after a radio reconfiguration. With RXPS enabled the noise floor
 is sampled during a short continuous-RX calibration instead of in passing, so
-`stats-radio` keeps reporting a meaningful floor.
+`stats-radio` keeps reporting a meaningful floor. In-passing samples skip the
+first 20 ms after each continuous-RX start, because the radio's RSSI reading is
+not settled yet.
 
 `radio.rxps off` returns the radio to continuous RX immediately. Changing the
 radio parameters (`set radio …`) re-normalises the periods for the new spreading
@@ -170,7 +177,12 @@ is the last driver error, `fail` counts consecutive arm failures, and
 `erx`/`eslp` report the periods the driver actually programmed, which on
 SX1262 are adjusted at arm time for its measured post-preamble timer
 (P32-sender headers are covered even when the node is set up for the
-16-symbol profile).
+16-symbol profile). Levels 1-9 round that window down by at most 63 timer
+ticks, so the cycle never listens longer than the level asks for; level 10
+and raw periods keep the old rounding. While duty-cycled, SX1262 also gets a
+symbol timeout, so a preamble with no packet behind it ends RX quickly
+instead of holding full receive current until the timer runs out. Long raw
+windows run without the timeout.
 
 `preamble=0` in the report means the profile follows the spreading factor
 (SF ≤ 8 → the 32-symbol profile, matching MeshCore's senders at SF ≤ 8);
