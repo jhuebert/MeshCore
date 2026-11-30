@@ -8,7 +8,7 @@
 #define BATT_CFG_RECORD_BYTES    6      // ver, enabled, suspend_mV(2), resume_mV(2)
 
 #define BATT_SAMPLE_INTERVAL_MS  30000  // sample every 30 s
-#define BATT_DEBOUNCE_READINGS   2      // consecutive low readings to suspend
+#define BATT_DEBOUNCE_READINGS   3      // consecutive readings to suspend or resume
 #define BATT_RESUME_MARGIN_MV    200    // default resume = suspend + this
 #define BATT_USAGE "Err - usage: battery | battery off | battery <suspend-mV> [resume-mV]"
 
@@ -29,7 +29,7 @@ void BatteryGate::resetToDefaults() {
   suspended = false;
   suspend_mV = 0;
   resume_mV = 0;
-  low_count = 0;
+  transition_count = 0;
   drops = 0;
   change_pending = false;
   change_suspended = false;
@@ -53,7 +53,8 @@ void BatteryGate::setEnabled(bool on) {
   }
   if (!on) {
     suspended = false;
-    low_count = 0;
+    transition_count = 0;
+    change_pending = false;   // an operator action is never a battery transition
     sample_pending = false;   // disarmed; re-armed for the next enable
   } else {
     sample_pending = true;    // evaluate the restored thresholds promptly
@@ -65,7 +66,8 @@ bool BatteryGate::setThresholds(uint16_t suspend, uint16_t resume) {
 
   suspend_mV = suspend;
   resume_mV = resume;
-  low_count = 0;
+  transition_count = 0;
+  change_pending = false;  // an operator action is never a battery transition
   sample_pending = true;   // re-evaluate immediately on the next loop()
   enabled = true;
   markDirty();
@@ -74,21 +76,17 @@ bool BatteryGate::setThresholds(uint16_t suspend, uint16_t resume) {
 
 void BatteryGate::sample(mesh::MainBoard& board) {
   uint16_t mV = board.getBattMilliVolts();
-
-  if (suspended) {
-    if (mV >= resume_mV) {
-      suspended = false;   // hysteresis: recovered past the resume threshold
-      change_pending = true; change_suspended = false; change_mv = mV;
-    }
-    low_count = 0;
-  } else if (mV < suspend_mV) {
-    if (++low_count >= BATT_DEBOUNCE_READINGS) {
-      suspended = true;    // two consecutive low readings: stop repeating
-      change_pending = true; change_suspended = true; change_mv = mV;
-      low_count = 0;
-    }
-  } else {
-    low_count = 0;
+  const bool qualifies = suspended ? mV >= resume_mV : mV < suspend_mV;
+  if (!qualifies) {
+    transition_count = 0;
+    return;
+  }
+  if (++transition_count == BATT_DEBOUNCE_READINGS) {
+    suspended = !suspended;
+    transition_count = 0;
+    change_pending = true;
+    change_suspended = suspended;
+    change_mv = mV;
   }
 }
 
