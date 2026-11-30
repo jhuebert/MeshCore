@@ -209,10 +209,12 @@ documentation, not optional docs.
 - `radiolib/RXPowerSaving.h/.cpp`: duty-cycle policy: level ladders per preamble
   profile, datasheet timer guard, period calculation, config normalization and
   arm-retry state. Ported from EasySkyMesh (`IoTThinks/MeshCore`), the
-  `PowerSaving-v18` branch, plus the SX1262 post-preamble-timer fix from
-  `Dev-PS18` (PR by Dom4n) ported unchanged; see `SX1262RxPowerSaving.h`. The
-  LR1110 arm path carries this fork's LF-clock fix (BUSY release must not wait
-  on a 32 kHz Xtal that never starts on the T1000-E).
+  `PowerSaving-v18` branch: the SX1262 post-preamble-timer fix from `Dev-PS18`
+  (PR by Dom4n), plus that branch's later noise-floor settle and SX1262 symbol
+  timeout / level rounding fixes, all ported unchanged with their tests; see
+  `SX1262RxPowerSaving.h`. The LR1110 arm path carries this fork's LF-clock fix
+  (BUSY release must not wait on a 32 kHz Xtal that never starts on the
+  T1000-E).
 - `radiolib/SX1262RxPowerSaving.h`: SX1262-only effective RX-period computation
   at arm time (Dom4n's measured post-preamble timer model; `R` chosen so the
   timer covers a P32 sender's header).
