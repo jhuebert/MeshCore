@@ -28,7 +28,9 @@
   hashes the full 32-byte public key. With origins spread across the window,
   the estimated false-positive rate is roughly 1 in 500 at 1,600 origins.
   Windows are never shorter than configured (48 h means 48 h 04 m to
-  54 h 56 m). `cache N` reports live admissions even after an idle period,
-  and changing the rate-limit window clears the advert history.
+  54 h 56 m). `cache N` reports live admissions even after an idle period and
+  is no longer capped at 512, so the `cache` field in the status and
+  `filter ratelimit` replies drops the old `/512` suffix. Changing the
+  rate-limit window clears the advert history.
 - **Docs:** new `ONLINE_OTA.md`, a README paragraph that describes the fork as
   more than a packet filter, fleet recipes and updated user guides.

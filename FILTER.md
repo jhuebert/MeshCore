@@ -278,8 +278,9 @@ the eighth bucket is still filling. A burst of new origins in a single slice
 can raise the false-positive rate even at a much lower count. Any live
 bucket can produce a false positive and suppress an advert from an origin
 that has not been admitted in the window. `cache N` in `filter` and
-`filter ratelimit` counts live admissions, including after an idle period,
-and can exceed 512.
+`filter ratelimit` is the number of live admissions. It is recomputed on
+read, so it also ages out when no advert arrives, and it is not capped at
+512.
 
 Because the window is measured in whole slices it is never shorter than the
 configured limit: at 48 h the range is 48 h 04 m to 54 h 56 m. With a 48 h

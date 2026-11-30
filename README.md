@@ -21,8 +21,8 @@ by an authenticated admin. No rebuild, no physical access.
 
 Independently of the rules, flood-route adverts can be rate-limited per
 originating node: each node's advert is forwarded at most once per window
-(up to 30 days), taming advert storms on busy channels while every node
-stays discoverable.
+(up to 30 days), taming advert storms on busy channels while still relaying
+each node about once per window.
 
 → Full guide, including the complete predicate reference and CLI commands:
 **[FILTER.md](./FILTER.md)**

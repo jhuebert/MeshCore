@@ -12,8 +12,9 @@
 // answers "already seen" for some origins it has not seen (a false positive),
 // which can hold that node's adverts back while a matching bucket is live.
 //
-// Core guarantees the forward hook sees each unique, signature-verified advert
-// at most once. The window state is RAM-only and starts empty on every boot.
+// The core's seen table is a bounded ring, so it can forget an advert and offer
+// it to the forwarding hook again; recordForward() re-tests the filter before
+// counting it. The window state is RAM-only and starts empty on every boot.
 
 #ifndef _ADVERT_RATE_LIMITER_H
 #define _ADVERT_RATE_LIMITER_H
