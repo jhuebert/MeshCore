@@ -134,10 +134,13 @@ if [[ ${1:-} == __list ]]; then
   # fork's repeater firmware at HEAD (radio2 etc. overflow .rodata):
   # wio-e5_repeater by 5.7 KB even with library LTO, RAK_3x72_repeater and
   # Tiny_Relay_repeater without it, wio-e5-mini_repeater and
-  # wio-e5-repeater_bridge_rs232 by 7.8/8.0 KB with it. Excluded from the
-  # release build; the envs remain in the tree for upstream parity.
+  # wio-e5-repeater_bridge_rs232 by 7.8/8.0 KB with it. Three envs added by the
+  # upstream dev sync also overflow: LilyGo_T3_STM32_repeater (45 KB),
+  # LilyGo_T3_STM32_repeater_ina219 (48 KB) and nucleo_wl55jc_repeater (25 KB).
+  # Excluded from the release build; the envs remain in the tree for upstream
+  # parity.
   bash build.sh list | grep -i repeater \
-    | grep -vE '^(wio-e5_repeater|wio-e5-repeater_bridge_rs232|wio-e5-mini_repeater|RAK_3x72_repeater|Tiny_Relay_repeater)$'
+    | grep -vE '^(wio-e5_repeater|wio-e5-repeater_bridge_rs232|wio-e5-mini_repeater|RAK_3x72_repeater|Tiny_Relay_repeater|LilyGo_T3_STM32_repeater|LilyGo_T3_STM32_repeater_ina219|nucleo_wl55jc_repeater)$'
   exit 0
 fi
 
