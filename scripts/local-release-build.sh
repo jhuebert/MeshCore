@@ -356,9 +356,11 @@ git -C "$REPO_ROOT" cat-file -e "$release_sha^{commit}" \
   || die "commit $release_sha not present after fetching tag $tag"
 
 # workflow's version job: displayVersion = tag minus the "v" prefix,
-# firmwareVersion = the tag itself (no commit sha)
-firmware_version="${tag#v}"
-[[ $firmware_version == "$tag" ]] && die "tag '$tag' does not start with 'v' — not a release tag?"
+# firmwareVersion = the tag itself (no commit sha). The firmware builds the
+# online-OTA asset name as <env>-v<version>.bin, so the script must pass the
+# tag through unchanged or every dev-release asset is 404 to the node.
+[[ $tag == v* ]] || die "tag '$tag' does not start with 'v', so it is not a release tag?"
+firmware_version="$tag"
 info "source: $release_sha"
 info "FIRMWARE_VERSION: $firmware_version"
 
