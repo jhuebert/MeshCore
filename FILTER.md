@@ -344,8 +344,12 @@ Notes:
 - **Commands that take a rule number want the rule's index**, the number
   before the `:` in `filter list`, not the whole line. Indexes count from
   **0**: the first rule added is rule 0, the second rule 1, and so on. The
-  repeater prints the index when you add a rule (`OK - rule 0 added`). So
-  `filter get 0` is correct; `filter get 0: drop advert` is not.
+  repeater prints the index when you add a rule (`OK - rule 0 added`), so
+  `OK - rule 6 added` means the new rule is at index 6 and there are now
+  seven rules, not six. Adding the same conditions twice creates two rules,
+  so use the `rules n/32` line from `filter` for the count and both pages of
+  `filter list` for the contents. So `filter get 0` is correct; `filter get
+  0: drop advert` is not.
 - Deleting a rule shifts later rules down: delete rule 1 of 3 and the old
   rules 2 and 3 become 1 and 2. Re-check `filter list` after deletions.
 - The repeater replies with short lines; `filter get <idx>` gives the most
