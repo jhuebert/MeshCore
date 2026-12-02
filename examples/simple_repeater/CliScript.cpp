@@ -351,8 +351,7 @@ bool CliScriptRunner::run(CliExecFn fn, void* ctx, CliRunResult* out) {
 
 int CliScriptRunner::findKey(uint64_t hash) const {
   // ring start and total do not change while scanning: entries are appended
-  // until the ring is full, then the oldest is overwritten (the
-  // AdvertRateLimiter cache pattern)
+  // until the ring is full, then the oldest is overwritten
   const bool wrapped = seen_count >= FLEET_CLI_SEEN_SIZE;
   const int total = wrapped ? FLEET_CLI_SEEN_SIZE : seen_count;
   const int start = wrapped ? seen_head : 0;

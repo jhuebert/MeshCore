@@ -1233,10 +1233,10 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
 
 static void cliStatus(FilterRules& filter, char* reply) {
   CliBuf buf(reply, CLI_REPLY_MAX);
-  buf.add("%s; rules %d/%d; chans %d/%d; ratelimit advert %uh; cache %d/%d",
+  buf.add("%s; rules %d/%d; chans %d/%d; ratelimit advert %uh; cache %d",
           filter.isEnabled() ? "on" : "off", filter.getNumRules(), FILTER_MAX_RULES,
           filter.getNumChannels(), FILTER_MAX_CHANNELS, filter.getAdvertRatelimit(),
-          filter.getAdvertRatelimit() ? filter.getAdvertCacheCount() : 0, FILTER_ADVERT_CACHE_SIZE);
+          filter.getAdvertCacheCount());
   buf.add("; limiter %lu; aborted %lu", (unsigned long)filter.getLimiterDrops(),
           (unsigned long)filter.getBudgetAborts());
 }
@@ -1720,8 +1720,8 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
   } else if (strcmp(cmd, "ratelimit") == 0) {
     char* sub = nextToken(&p);
     if (sub == NULL) {
-      snprintf(reply, CLI_REPLY_MAX, "ratelimit advert %uh; cache %d/%d", filter.getAdvertRatelimit(),
-              filter.getAdvertCacheCount(), FILTER_ADVERT_CACHE_SIZE);
+      snprintf(reply, CLI_REPLY_MAX, "ratelimit advert %uh; cache %d", filter.getAdvertRatelimit(),
+              filter.getAdvertCacheCount());
     } else if (strcmp(sub, "advert") == 0) {
       long v;
       if (!parseIntRange(nextToken(&p), 0, FILTER_ADVERT_HOURS_MAX, &v)) {

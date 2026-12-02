@@ -16,8 +16,8 @@
 #include "CliUtil.h"        // CLI_REPLY_MAX
 #include "CliReplyHelper.h"   // the shared canaried reply buffer
 
-// payload offsets the advert rate limiter samples its 4-byte origin key from
-// (mirrors the fixed KEY_OFFSETS in AdvertRateLimiter.cpp)
+// payload offsets the test helpers vary to create distinct advert origins; the
+// limiter itself hashes the whole 32-byte public key (payload[0..31]).
 static const uint8_t ADV_KEY_OFFSETS[4] = { 8, 14, 20, 26 };
 
 // Build a packet with the given header fields. mesh::Packet's constructor only

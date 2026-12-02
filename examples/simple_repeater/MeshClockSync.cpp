@@ -8,11 +8,11 @@
 #include <stddef.h>
 
 // Fingerprint: 4 bytes sampled from the advert pubkey at fixed offsets clear of
-// the vanity zones at both ends (the same idea AdvertRateLimiter uses). This is
-// deliberately a private copy, not shared with AdvertRateLimiter: keeping clock
-// sync self-contained is what makes it deletable if upstream adds its own clock
-// feature. A 4-byte collision just drops the second key's vote for one batch
-// (rare; accepted rather than widening the fingerprint and spending RAM).
+// the vanity zones at both ends. This is deliberately a private copy, not shared
+// with AdvertRateLimiter: keeping clock sync self-contained is what makes it
+// deletable if upstream adds its own clock feature. A 4-byte collision just
+// drops the second key's vote for one batch (rare; accepted rather than widening
+// the fingerprint and spending RAM).
 static const uint8_t MESHCLOCK_KEY_OFFSETS[4] = { 8, 14, 20, 26 };
 
 // Strict plausibility floor: an advert timestamp before this firmware's build

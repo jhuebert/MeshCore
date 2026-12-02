@@ -139,8 +139,8 @@ documentation, not optional docs.
 - `CliScript.h/.cpp`: `!id` parse, the `!tags`/`!ack`/`!at` directive block,
   inline `!delay` with resumable run, the two-slot pending queue, the seen-key
   hash ring, and the run callback MyMesh drives.
-- `AdvertRateLimiter.h/.cpp`: per-origin advert repeat window: cache, counters,
-  check/commit split.
+- `AdvertRateLimiter.h/.cpp`: per-origin advert repeat window: time-bucketed
+  Bloom filter, live admission counters, full-key hash, check/commit split.
 - `PersistUtil.h`: lazy dirty-save pattern, per-platform file opens, shared
   staged-save transaction, CRC-16 and config-integrity helpers.
 - `PacketFilterConfig.h` and `FleetConfig.h`: capacity tunables (`FILTER_*`,
