@@ -218,6 +218,26 @@ TEST(OnlineOtaPolicyTest, BuildsAssetUrlFromVersionAndEnv) {
                     "Xiao_S3_WIO_repeater_observer-v1.18.0-dev.11.bin");
 }
 
+// A GitHub release asset URL answers with 302 + Content-Length: 0 before the
+// redirect to the real object. That zero is the redirect's empty body, so the
+// fetch must follow the redirect rather than treat the response as a bad body.
+TEST(OnlineOtaHttpPolicyTest, RedirectWithZeroLengthIsNotABodyLength) {
+  EXPECT_TRUE(OnlineOtaHttpPolicy::isRedirect(302, true));
+  EXPECT_FALSE(OnlineOtaHttpPolicy::hasUsableBodyLength(true, 0, 4u << 20));
+
+  // A 200 with a real asset length is a body.
+  EXPECT_FALSE(OnlineOtaHttpPolicy::isRedirect(200, false));
+  EXPECT_TRUE(OnlineOtaHttpPolicy::hasUsableBodyLength(true, 1503344, 4u << 20));
+
+  // An absent, zero or oversized body length is still refused.
+  EXPECT_FALSE(OnlineOtaHttpPolicy::hasUsableBodyLength(false, 1503344, 4u << 20));
+  EXPECT_FALSE(OnlineOtaHttpPolicy::hasUsableBodyLength(true, 0, 4u << 20));
+  EXPECT_FALSE(OnlineOtaHttpPolicy::hasUsableBodyLength(true, (5u << 20), 4u << 20));
+
+  // A redirect needs a Location; without one it is not followable.
+  EXPECT_FALSE(OnlineOtaHttpPolicy::isRedirect(302, false));
+}
+
 // ==================================================== core ==================
 
 TEST_F(OnlineTest, ThreeCommandsArmAndTheReplyShapesAreStable) {

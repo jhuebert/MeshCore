@@ -96,4 +96,24 @@ inline bool buildAssetUrl(const char* version, const char* env, char* out, size_
 
 } // namespace OnlineOtaPolicy
 
+// Response classification for the online fetch. GitHub answers a release
+// asset URL with a 302 whose Content-Length is 0: that zero describes the
+// redirect's empty body, not the asset, so it must not be read as a bad body
+// length. The decision is pure so it is covered by the host suite; the ESP32
+// adapter only feeds it parsed header fields.
+namespace OnlineOtaHttpPolicy {
+
+inline bool isRedirect(uint16_t status, bool has_location) {
+  return status >= 300 && status < 400 && has_location;
+}
+
+// A body response must declare a positive length that fits the staging cap.
+// Absent, zero and oversized declarations are refused rather than guessed.
+inline bool hasUsableBodyLength(bool has_length, uint32_t declared,
+                                uint32_t max_bytes) {
+  return has_length && declared > 0 && declared <= max_bytes;
+}
+
+} // namespace OnlineOtaHttpPolicy
+
 #endif // _ONLINE_OTA_POLICY_H

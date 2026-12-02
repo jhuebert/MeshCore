@@ -62,6 +62,7 @@ private:
   uint32_t _max_bytes = 0;
   uint32_t _received = 0;
   uint32_t _body_length = 0;
+  bool _has_length = false;   // a Content-Length header was seen this response
   uint8_t _redirects = 0;
   uint16_t _status = 0;
   char _host[128];

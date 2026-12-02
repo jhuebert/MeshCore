@@ -135,20 +135,52 @@ OnlineOtaNet::Step OnlineOtaNetEsp32::step(const uint8_t** out, size_t* len, uin
     }
     const int got = _client.readBytesUntil('\n', _line, sizeof(_line) - 1);
     if (got <= 0) return Step::Busy;
-    if (got >= (int)sizeof(_line) - 1) {   // truncated header: fail closed
-      *err = ONLINE_ERR_HTTP;
-      cancel();
-      return Step::Error;
+    if (got >= (int)sizeof(_line) - 1) {
+      // A header longer than the line buffer. GitHub sends a >4 KB
+      // Content-Security-Policy on the release redirect, so drain and ignore
+      // headers this parser does not act on, but still fail closed when a
+      // header it does act on is the one that overflowed.
+      const bool used = startsWith(_line, "HTTP/") ||
+                        startsWithCI(_line, "location:") ||
+                        startsWithCI(_line, "content-length:") ||
+                        startsWithCI(_line, "transfer-encoding:");
+      int c;
+      while ((c = _client.read()) >= 0 && c != '\n') {}
+      if (used) { *err = ONLINE_ERR_HTTP; cancel(); return Step::Error; }
+      return Step::Busy;
     }
     _line[got] = 0;
     size_t n = strlen(_line);
     while (n > 0 && (_line[n - 1] == '\r' || _line[n - 1] == '\n')) _line[--n] = 0;
-    if (n == 0) { _phase = HttpPhase::Body; return Step::Busy; }
+    if (n == 0) {
+      // End of headers: decide once, after every header has been read, so the
+      // outcome does not depend on the order GitHub sends them in.
+      if (OnlineOtaHttpPolicy::isRedirect(_status, _location[0] != 0)) {
+        if (++_redirects > kMaxRedirects) { *err = ONLINE_ERR_HTTP; cancel(); return Step::Error; }
+        const uint32_t max_bytes = _max_bytes;
+        cancel();   // keeps _location, which holds the next URL
+        _max_bytes = max_bytes;
+        _has_length = false;
+        if (!setUrl(_location)) { *err = ONLINE_ERR_HTTP; return Step::Error; }
+        _phase = HttpPhase::Connect;
+        return Step::Busy;
+      }
+      if (_status >= 400) { *err = ONLINE_ERR_HTTP; cancel(); return Step::Error; }
+      if (!OnlineOtaHttpPolicy::hasUsableBodyLength(_has_length, _body_length, _max_bytes)) {
+        *err = ONLINE_ERR_HTTP;
+        cancel();
+        return Step::Error;
+      }
+      _phase = HttpPhase::Body;
+      return Step::Busy;
+    }
 
     if (startsWith(_line, "HTTP/")) {
-      // Each response starts with a status line: forget any Location from the
-      // previous response before deciding whether this one redirects.
+      // Each response starts with a status line: forget any Location and body
+      // length from the previous response.
       _location[0] = 0;
+      _body_length = 0;
+      _has_length = false;
       const char* sp = strchr(_line, ' ');
       _status = sp != nullptr ? (uint16_t)strtoul(sp + 1, nullptr, 10) : 0;
     } else if (startsWithCI(_line, "location:")) {
@@ -160,12 +192,15 @@ OnlineOtaNet::Step OnlineOtaNetEsp32::step(const uint8_t** out, size_t* len, uin
       while (*v == ' ') v++;
       char* end = nullptr;
       const unsigned long declared = strtoul(v, &end, 10);
-      if (end == v || declared == 0 || declared > _max_bytes) {
+      // A zero here is legal on a redirect (GitHub's 302 says 0); its meaning
+      // is decided at end of headers, not now.
+      if (end == v || declared > _max_bytes) {
         *err = ONLINE_ERR_HTTP;
         cancel();
         return Step::Error;
       }
       _body_length = (uint32_t)declared;
+      _has_length = true;
     } else if (startsWithCI(_line, "transfer-encoding:")) {
       // Refuse a chunked body rather than mis-stage it: release assets carry
       // a Content-Length. Transfer-coding tokens are case-insensitive.
@@ -175,17 +210,6 @@ OnlineOtaNet::Step OnlineOtaNetEsp32::step(const uint8_t** out, size_t* len, uin
         return Step::Error;
       }
     }
-
-    if (_status >= 300 && _status < 400 && _location[0] != 0) {
-      if (++_redirects > kMaxRedirects) { *err = ONLINE_ERR_HTTP; cancel(); return Step::Error; }
-      const uint32_t max_bytes = _max_bytes;
-      cancel();   // keeps _location, which holds the next URL
-      _max_bytes = max_bytes;
-      if (!setUrl(_location)) { *err = ONLINE_ERR_HTTP; return Step::Error; }
-      _phase = HttpPhase::Connect;
-      return Step::Busy;
-    }
-    if (_status >= 400) { *err = ONLINE_ERR_HTTP; cancel(); return Step::Error; }
     return Step::Busy;
   }
 
@@ -221,6 +245,7 @@ void OnlineOtaNetEsp32::cancel() {
   _received = 0;
   _max_bytes = 0;
   _body_length = 0;
+  _has_length = false;
   _status = 0;
   // _location survives cancel(): a redirect needs it after the socket closes.
 }
