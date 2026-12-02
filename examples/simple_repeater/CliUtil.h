@@ -308,15 +308,19 @@ inline bool cliDecodePskHex(const char* hex, uint8_t* out, size_t capacity, int*
 // ends at the first NUL — parsing past it would invent a colon (and an empty
 // sender) out of padding. `has_text`/`has_sender` report which fields were
 // really present, so a caller can tell "no sender field" from "empty text".
-// Shared by the filter's text= selectors and the fleet manager's script
-// intake: the definition of "what a message's sender and text are" must live
-// in one place, or the two would see different bodies for the same message.
+// Shared by the filter's text= selectors, the fleet manager's script intake
+// and the bot: the definition of "what a message's sender and text are" must
+// live in one place, or callers would see different bodies for the same
+// message. `text_len`, when given, reports the untruncated text length so a
+// caller can reject a message whose tail did not fit in `text`.
 inline void parseGroupText(const uint8_t* data, size_t len, char* sender, size_t sender_sz,
-                           char* text, size_t text_sz, bool* has_text, bool* has_sender) {
+                           char* text, size_t text_sz, bool* has_text, bool* has_sender,
+                           size_t* text_len = NULL) {
   sender[0] = 0;
   text[0] = 0;
   *has_text = false;
   *has_sender = false;
+  if (text_len) *text_len = 0;
   if (len < 5) return;   // too short for ts(4) + txt_type(1)
 
   const uint8_t* p = data + 5;
@@ -347,6 +351,7 @@ inline void parseGroupText(const uint8_t* data, size_t len, char* sender, size_t
     size_t cpy = n < text_sz - 1 ? n : text_sz - 1;
     memcpy(text, p, cpy);
     text[cpy] = 0;
+    if (text_len) *text_len = n;
     return;
   }
 
@@ -364,6 +369,7 @@ inline void parseGroupText(const uint8_t* data, size_t len, char* sender, size_t
   cpy = tlen < text_sz - 1 ? tlen : text_sz - 1;
   memcpy(text, tp, cpy);
   text[cpy] = 0;
+  if (text_len) *text_len = tlen;
 }
 
 // Is a token entirely ASCII digits (and not empty)? Used alongside

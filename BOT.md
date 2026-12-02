@@ -13,23 +13,23 @@ firmware.
 
 ## What it replies to
 
-Matching is case-insensitive. Multi-word triggers are matched as *substrings*,
-so common variants are caught without listing them all (`multitest`, `mtest`,
-`atest`, `testing 123`, `multipath`, … all work). Single-letter triggers
-(`t`, `p`, `m`, `h`) must be the whole message.
+Matching is case-insensitive and exact: the whole message, after trimming
+leading and trailing whitespace, must equal a trigger. Words that merely
+contain a trigger, such as `multitest`, `testing 123` or `multipath`, get no
+reply.
 
-| Message contains | Reply |
+| Exact message | Reply |
 |---|---|
-| `test`, `path`, `mt` (or is exactly `t`, `p`, `m`) | mention line + the received path |
+| `test`, `path`, `mt`, `t`, `p`, `m` | mention line with hop count + the received path |
 | `ping` | mention line only |
-| `help` (or exactly `h`) | `Commands: ping, test` |
+| `help`, `h` | `Commands: ping, test` |
 | anything else | no reply |
 
 Example replies, with `bot name TestBot` and a sender named Alice whose packet
-arrived over two 2-byte path hashes:
+arrived over three 2-byte path hashes:
 
 ```
-TestBot: @[Alice]
+TestBot: @[Alice] 3h
 1234 5438 A8B4
 ```
 
@@ -41,14 +41,15 @@ TestBot: @[Alice]
 Commands: ping, test
 ```
 
-A direct (0-hop) request prints `direct` in place of path bytes. The path bytes
-are grouped by the *sender's* Path Hash Size setting: a 1-byte-path sender gets
-`1A 2B 3C` and a 2-byte-path sender gets `1A2B 3C4D`.
+A direct (0-hop) request prints `0h` on the first line and `direct` in place of
+path bytes. The path bytes are grouped by the *sender's* Path Hash Size setting:
+a 1-byte-path sender gets `1A 2B 3C` and a 2-byte-path sender gets `1A2B 3C4D`.
 
-There is deliberately **no time, hop count or SNR** in the reply. The repeater's
-RTC is UTC (confusing on a local mesh), the hop count is just the number of path
-groups you can see, and the SNR is only the last leg of the route, not an
-end-to-end measurement.
+Path replies include the hop count as `Nh`, taken from the received packet.
+Long path lists are cut to fit the reply and end with `...`, so the count can
+exceed the groups shown. There is deliberately no time or SNR in the reply: the
+repeater's RTC is UTC (confusing on a local mesh), and the SNR is only the last
+leg of the route, not an end-to-end measurement.
 
 The reply is scoped like any other reply from this repeater: it uses the
 incoming packet's region when that is known, otherwise the repeater's default
@@ -126,8 +127,8 @@ answered. No other state is persisted.
 - **Packet filter**: a channel the filter drops by content rule is not one the
   bot answers on.
 - **Fleet**: fleet scripts and acks are ordinary chat to the bot. Do not share
-  the fleet channel key with the bot: a fleet payload containing `test` or
-  `path` can otherwise trigger a reply.
+  the fleet channel key with the bot: a fleet payload whose text is exactly a
+  trigger can otherwise trigger a reply.
 - **radio2**: replies go out on the profile the request arrived on.
 - **MQTT observer**: replies are TX packets and appear in the feed like any
   other transmission.

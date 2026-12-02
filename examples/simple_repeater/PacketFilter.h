@@ -319,7 +319,10 @@ public:
   void setAdvertRatelimit(uint16_t hours) { limiter.setHours(hours); markDirty(); }
   uint16_t getAdvertRatelimit() const { return limiter.getHours(); }
   void clearAdvertCache() { limiter.clearCache(); }
-  int getAdvertCacheCount() const { return limiter.getCacheCount(); }
+  // Age out expired admissions even if no new advert has arrived.
+  int getAdvertCacheCount() {
+    return limiter.getHours() ? limiter.getCacheCount(uptimeMillis(millis())) : 0;
+  }
   // Any rule or channel mutation: the config is changing, so a verdict stashed
   // under the old rules must not be honoured afterwards. markDirty() is the one
   // place every mutation already passes through.

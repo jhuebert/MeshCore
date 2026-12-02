@@ -146,6 +146,17 @@ protected:
     setImage(imageBytes());
   }
 
+  void suspendBattery() {
+    gate.setThresholds(3400, 3600);
+    board.mV = 3000;
+    gate.loop(&fs, board);
+    g_mock_millis += 30000;
+    gate.loop(&fs, board);
+    g_mock_millis += 30000;
+    gate.loop(&fs, board);
+    ASSERT_TRUE(gate.isSuspended());
+  }
+
   void setImage(const std::vector<uint8_t>& image) {
     net.body.assign(image.begin(), image.end());
     net.offset = 0;
@@ -270,8 +281,7 @@ TEST_F(OnlineTest, ErrorIsTerminalAndDoesNotSleepOrChangeReason) {
   pump();
   ASSERT_EQ(core.phase(), OnlineOtaCore::Phase::Error);
   EXPECT_FALSE(core.needsAwake());
-  board.mV = 3000; gate.setThresholds(3400, 3600);
-  gate.loop(&fs, board); g_mock_millis += 60000; gate.loop(&fs, board);
+  suspendBattery();
   core.loop(); core.loop();
   EXPECT_EQ(core.error(), ONLINE_ERR_HTTP);   // battery did not overwrite 14
   EXPECT_NE(status().find("err=14"), std::string::npos);
@@ -359,8 +369,7 @@ TEST_F(OnlineTest, ShortBodyAndBatterySuspensionMapToTheirCodes) {
     setImage(imageBytes(64));
     ASSERT_TRUE(arm(imageBytes(64)));
     while (core.phase() < OnlineOtaCore::Phase::Asset) core.loop();
-    board.mV = 3000; gate.setThresholds(3400, 3600);
-    gate.loop(&fs, board); g_mock_millis += 60000; gate.loop(&fs, board);
+    suspendBattery();
     core.loop();
     EXPECT_EQ(core.error(), OTA_ERR_BATTERY);
     EXPECT_NE(status().find("err=2"), std::string::npos);

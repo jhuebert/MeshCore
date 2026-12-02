@@ -28,9 +28,29 @@
   #define FILTER_CHAN_NAME_LEN 16      // channel name storage length (NUL incl.)
 #endif
 
-#ifndef FILTER_ADVERT_CACHE_SIZE
-  #define FILTER_ADVERT_CACHE_SIZE 512 // advert rate-limit cache entries
+// Advert rate limiter: a time-bucketed Bloom filter. These values tune RAM and
+// the false-positive rate only; the limiter is RAM-only and nothing here is
+// persisted, so changing them does not change the config format.
+#ifndef FILTER_ADVERT_BUCKETS
+  #define FILTER_ADVERT_BUCKETS 8       // time buckets in the window ring
 #endif
+
+#ifndef FILTER_ADVERT_BUCKET_BYTES
+  #define FILTER_ADVERT_BUCKET_BYTES 512 // 8 x 512 = 4 KiB of bits
+#endif
+
+#ifndef FILTER_ADVERT_HASHES
+  #define FILTER_ADVERT_HASHES 8        // bit probes per origin per bucket
+#endif
+
+static_assert(FILTER_ADVERT_BUCKETS >= 2, "advert limiter needs at least two buckets");
+static_assert(FILTER_ADVERT_BUCKET_BYTES >= 4,
+              "advert bucket must hold at least one 32-bit word");
+static_assert(FILTER_ADVERT_BUCKET_BYTES % 4 == 0,
+              "advert bucket must be a whole number of 32-bit words");
+static_assert((FILTER_ADVERT_BUCKET_BYTES & (FILTER_ADVERT_BUCKET_BYTES - 1)) == 0,
+              "advert bucket size must be a power of two for the bit mask");
+static_assert(FILTER_ADVERT_HASHES >= 1, "advert limiter needs at least one hash");
 
 #ifndef FILTER_SENDER_PATTERN_LEN
   #define FILTER_SENDER_PATTERN_LEN 32 // sender regex storage length (NUL incl.)
