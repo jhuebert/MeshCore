@@ -48,3 +48,7 @@
   qualifying readings, about 60 seconds from the first qualifying reading to
   confirmation. Suspend latency rises from about 30 seconds to 60 seconds;
   resume goes from one reading to three.
+- **RXPS no longer probes a sleeping radio to estimate airtime.** A failed
+  RadioLib modem query could leave the duty-cycled receiver silent and stall
+  queued transmissions. SX1262 and LR1110 now calculate airtime from the
+  configured LoRa settings while RXPS is armed.

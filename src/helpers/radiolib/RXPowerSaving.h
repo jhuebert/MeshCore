@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 static constexpr uint32_t RX_POWERSAVING_DEFAULT_RX_US = 65625UL;
@@ -268,3 +269,12 @@ bool normalizeRxPowerSavingConfig(RxPowerSavingConfig* config, uint8_t sf, float
 bool applyRxPowerSavingConfig(RxPowerSavingConfig* config, uint8_t sf, float bw,
                               RxPowerSavingControl* control);
 static constexpr int16_t RX_POWERSAVING_ERR_TIMING = -10001;
+
+template <typename Radio>
+uint32_t rxPowerSavingAirtimeMillis(Radio& radio, size_t len, bool armed) {
+  // getTimeOnAir() asks the chip for its modem over SPI. In an armed receive
+  // cycle NSS can wake a sleeping radio, and a failed query can turn a negative
+  // RadioLib error into hours of unsigned airtime. Use the known LoRa modem
+  // and cached modulation parameters until the cycle is disarmed.
+  return (armed ? radio.getLoRaTimeOnAir(len) : radio.getTimeOnAir(len)) / 1000;
+}

@@ -19,6 +19,21 @@ class CustomSX1262 : public SX1262 {
     // Protected in the RadioLib base, so the RXPS layer reads it through here.
     uint32_t getTcxoDelay() const { return tcxoDelay; }
 
+    RadioLibTime_t getLoRaTimeOnAir(size_t len) {
+      DataRate_t rate = {};
+      PacketConfig_t config = {};
+      rate.lora.bandwidth = bandwidthKhz;
+      rate.lora.spreadingFactor = spreadingFactor;
+      // Match RadioLib's conversion from short or long interleaving to CR 5-8.
+      rate.lora.codingRate = codingRate < 5 ? codingRate + 4 : codingRate;
+      if (codingRate == 7) rate.lora.codingRate = 8;
+      config.lora.preambleLength = preambleLengthLoRa;
+      config.lora.crcEnabled = crcTypeLoRa != 0;
+      config.lora.implicitHeader = headerType == RADIOLIB_SX126X_LORA_HEADER_IMPLICIT;
+      config.lora.ldrOptimize = ldrOptimize != 0;
+      return calculateTimeOnAir(RADIOLIB_MODEM_LORA, rate, config, len);
+    }
+
     CustomSX1262(Module *mod) : SX1262(mod) { }
 
     // PowerSaving variant
