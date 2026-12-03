@@ -38,6 +38,9 @@ static_assert(sizeof(Radio2CfgRecord) == RADIO2_CFG_PAYLOAD_BYTES,
 #define RADIO2_ACTIVE_SECONDARY_DIV  4U
 #define RADIO2_SLEEP_MAX_MS          1000UL
 #define RADIO2_APPLY_DELAY_MS        2000UL
+// An unacknowledged reply can keep the outbound queue busy forever. Bound the
+// extra quiet wait so a deferred retune cannot strand the node on the secondary.
+#define RADIO2_APPLY_MAX_QUIET_WAIT_MS 8000UL
 #define RADIO2_MAX_SWITCH_FAILURES   10U
 #define RADIO2_SWITCH_RETRY_MS       1000UL
 #define RADIO2_OVERLAP_GUARD_KHZ     6.0f

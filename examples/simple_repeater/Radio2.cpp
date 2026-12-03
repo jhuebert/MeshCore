@@ -322,7 +322,11 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
 
   uint32_t now = millis();
 
-  if (pending_apply && quiet && (int32_t)(now - pending_apply_at_ms) >= 0) {
+  // The delay lets a remote reply leave on the old preset. A reply that is
+  // never acknowledged would hold the queue forever, so bound the quiet wait.
+  const int32_t apply_age = (int32_t)(now - pending_apply_at_ms);
+  if (pending_apply && apply_age >= 0 &&
+      (quiet || apply_age >= (int32_t)RADIO2_APPLY_MAX_QUIET_WAIT_MS)) {
     if (applyPending()) pending_apply = false;
   }
 

@@ -510,6 +510,36 @@ TEST(Radio2Scheduler, SleepCoversRetuneHome) {
   EXPECT_LE(r.getSleepMs(), RADIO2_SWITCH_RETRY_MS);
 }
 
+TEST(Radio2Scheduler, StuckOutboundDoesNotStrandSecondary) {
+  g_mock_millis = 0;
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+
+  g_mock_millis += 200;
+  r.loop(&scheduler_fs, true);
+  ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+
+  // A reply that is never acknowledged keeps the outbound queue busy and the
+  // radio transmitting, so the scheduler holds on the secondary preset.
+  dev.in_recv = false;
+  r.setEnabled(false);
+  g_mock_millis += RADIO2_APPLY_DELAY_MS;
+  r.loop(&scheduler_fs, false);
+  EXPECT_TRUE(r.hasPendingApply());
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+  EXPECT_TRUE(r.needsService());
+
+  // The bound wins over the stuck queue: the node returns to primary.
+  g_mock_millis += RADIO2_APPLY_MAX_QUIET_WAIT_MS;
+  r.loop(&scheduler_fs, false);
+  EXPECT_FALSE(r.hasPendingApply());
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
+}
+
 // ---------------------------------------------------------------- scheduler
 
 TEST(Radio2Isolation, DisabledIsInert) {

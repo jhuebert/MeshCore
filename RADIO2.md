@@ -170,7 +170,9 @@ There is no separate `on` command: setting a preset is enabling.
 
 The radio change is **deferred by about two seconds** and waits until no
 outbound packet is queued. That lets a remote admin's reply go out on the old
-settings before the radio retunes. While waiting, status says:
+settings before the radio retunes. A reply that is never acknowledged cannot
+hold it forever: about ten seconds after the command the change applies even
+if a packet is still queued. While waiting, status says:
 
 ```text
 > on; apply=pending; at=primary; preset=915,125,10,5
@@ -536,7 +538,9 @@ preset a packet arrived on.
 - Saves are staged with a backup; a torn write falls back to the last good copy.
 - `radio2 off` keeps the preset and policy.
 - The RF change is deferred by about two seconds and waits for the outbound
-  queue to drain, so a remote reply can leave before the retune.
+  queue to drain, so a remote reply can leave before the retune. It applies
+  anyway after about ten seconds, so a lost reply cannot strand the node on
+  the secondary preset.
 - If the config file is missing or invalid, radio2 starts off.
 - Flashing stock MeshCore later ignores the file.
 
@@ -554,7 +558,7 @@ preset a packet arrived on.
 | Powersaving | allowed (nRF52/ESP32) |
 | Active hold | 30 seconds |
 | Retune estimate | 3 ms |
-| Deferred apply | about 2 seconds |
+| Deferred apply | about 2 seconds, 10 s bound |
 | Overlap guard | 6 kHz |
 
 ## Limits and tradeoffs
@@ -588,7 +592,7 @@ preset a packet arrived on.
 | `off; conflict=timing` | Pair cannot be scanned safely | Use closer/slower presets. |
 | `off; conflict=switch` | Repeated retune failures | Re-check the preset/antenna; change the config to retry. |
 | `off; paused` | Temporary radio change in progress | Wait for it to revert. |
-| `apply=pending` | Deferred apply waiting | Wait about two seconds and re-check. |
+| `apply=pending` | Deferred apply waiting | Wait about two seconds; a stuck reply clears within about ten. |
 | Nothing crosses | Policy is `same`, or the packet is not broadcast flood | Check the policy and the packet class. |
 | Replies arrive on the “wrong” preset | The reply should follow origin | Check that the request was heard on the preset you expect. |
 | Secondary traffic is often missed | Active mode, or presets very different | Keep primary traffic lower, or accept that the secondary is best-effort. |
