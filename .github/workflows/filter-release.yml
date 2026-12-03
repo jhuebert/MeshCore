@@ -79,16 +79,16 @@ jobs:
 
             // upstream base tag, vX.Y.Z (the v prefix is already included). Both
             // channels are main-based, so upstream tags on the main merge commit
-            // are reachable; prefer
-            // the '* version X.Y.Z' commit they mirror over fallback describe
+            // are reachable; prefer the '* version X.Y.Z' commit they mirror
+            // ('* ver X.Y.Z' since 1.19) over fallback describe
             // (companion-v1.18.0 -> commit "* version 1.18.0").
             let upstreamVersion = 'untagged';
             const versionCommit = git('log', '--format=%s', 'HEAD')
               .split('\n')
               .map((s) => s.trim())
-              .find((s) => /^\* version \d+\.\d+\.\d+$/.test(s));
+              .find((s) => /^\* ver(sion)? \d+\.\d+\.\d+$/.test(s));
             if (versionCommit) {
-              upstreamVersion = `v${versionCommit.replace(/^\* version /, '')}`;
+              upstreamVersion = `v${versionCommit.replace(/^\* ver(sion)? /, '')}`;
             } else {
               // (companion-v1.17.1-25-g6df98abe -> v1.17.1)
               const desc = spawnSync('git', ['describe', '--tags', '--match', 'companion-v*', 'HEAD'],
