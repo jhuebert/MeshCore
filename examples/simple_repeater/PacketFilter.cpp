@@ -2,6 +2,7 @@
 // See PacketFilter.h for the rule model.
 
 #include "PacketFilter.h"
+#include "QaLog.h"
 #include "CliUtil.h"
 #include "AdvertRateLimiter.h"
 #include "KeyedChannel.h"
@@ -86,6 +87,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
 // ---------------------------------------------------------------- enable / stats
 
 void FilterRules::setEnabled(bool on) {
+  qaLogState("filter", "enabled", on ? "on" : "off");
   clearContentVerdict();   // the rule list just changed meaning for any stashed packet
   if (enabled != on) {
     enabled = on;
@@ -852,6 +854,7 @@ void FilterRules::load(FILESYSTEM* fs) {
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, FILTER_CFG_FILE, filterValidateFile, NULL,
                                              path, sizeof(path));
+  qaLogPersist("filter", "load", src != PERSIST_LOAD_NONE);
   if (src == PERSIST_LOAD_NONE) return;   // nothing usable: keep the defaults
   File file = fsOpenRead(fs, path);
   if (!file) return;
@@ -897,6 +900,7 @@ void FilterRules::save(FILESYSTEM* fs) {
   FilterFileCtx any = { -1, -1 };                             // "just tell me it parses"
   bool ok = saveStaged(fs, FILTER_CFG_FILE, filterWriteFile, this,
                        filterValidateFile, &want, filterValidateFile, &any);
+  qaLogPersist("filter", "save", ok);
   // Dirty state is cleared only once the new file is committed and validated.
   if (ok) save_flag.clear();
   else save_flag.retryLater();
@@ -1623,6 +1627,7 @@ static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
 #define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats"
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
+  qaLogCli("filter", command);
   // An oversized command is refused whole rather than acted on as a prefix, and
   // unbalanced quotes are an error rather than a silent misparse. Both are
   // checked before anything is touched.

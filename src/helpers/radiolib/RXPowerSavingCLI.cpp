@@ -1,4 +1,5 @@
 #include "RXPowerSavingCLI.h"
+#include "../../../examples/simple_repeater/QaLog.h"
 
 #include <Utils.h>
 #include <limits.h>
@@ -30,6 +31,7 @@ static bool parseRxPowerSavingUint32(const char* value, uint32_t* parsed) {
 bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
                            RxPowerSavingConfig* config, RxPowerSavingControl* control,
                            char* reply, size_t reply_size) {
+  qaLogCli("rxps", value != nullptr ? value : "set");
   if (value == nullptr || config == nullptr || reply == nullptr || reply_size == 0) return false;
 
   RxPowerSavingConfig proposed = *config;
@@ -219,6 +221,7 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
 void RXPowerSavingCLI::get(const RxPowerSavingConfig* config,
                            const RxPowerSavingControl* control,
                            uint8_t sf, float bw, char* reply, size_t reply_size) {
+  qaLogCli("rxps", "get");
   if (config == nullptr || reply == nullptr || reply_size == 0) return;
 
   RxPowerSavingStatus status = control != nullptr

@@ -2,6 +2,7 @@
 // MESHCLOCK.md for the user manual.
 
 #include "MeshClockSync.h"
+#include "QaLog.h"
 #include "BuildEpoch.h"
 #include "CliUtil.h"
 
@@ -74,6 +75,7 @@ void MeshClockSync::setClockFn(void (*fn)(void* ctx, uint32_t epoch), void* ctx)
 }
 
 void MeshClockSync::setEnabled(bool on) {
+  qaLogState("clock", "enabled", on ? "on" : "off");
   if (enabled == on) return;   // no-op: no dirty write
   enabled = on;
   clear();                     // a stale batch must not survive an off->on toggle
@@ -284,6 +286,7 @@ void MeshClockSync::save(FILESYSTEM* fs) {
   // backup, then promote — the same transaction every persisted config here uses.
   bool ok = saveStaged(fs, MESHCLOCK_CFG_FILE, clockWriteFile, this,
                        clockValidateFile, NULL, clockValidateFileAnyFormat, NULL);
+  qaLogPersist("clock", "save", ok);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
 }
@@ -294,6 +297,7 @@ void MeshClockSync::load(FILESYSTEM* fs) {
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, MESHCLOCK_CFG_FILE, clockValidateFile, NULL,
                                              path, sizeof(path));
+  qaLogPersist("clock", "load", src != PERSIST_LOAD_NONE);
   if (src != PERSIST_LOAD_NONE) {
     File file = fsOpenRead(fs, path);
     if (!file) return;
@@ -371,6 +375,7 @@ static void clockStatus(MeshClockSync& c, const char* now, char* reply) {
 }
 
 void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, char* reply) {
+  qaLogCli("clock", command);
   // An oversized command is refused whole rather than acted on as a prefix, and
   // unbalanced quotes are an error rather than a silent misparse.
   char scratch[MAX_PACKET_PAYLOAD + 1];

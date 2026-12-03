@@ -1,6 +1,7 @@
 // BatteryGate.cpp — see BatteryGate.h for the design overview.
 
 #include "BatteryGate.h"
+#include "QaLog.h"
 #include "CliUtil.h"
 
 #define BATT_CFG_FILE            "/batt_cfg"
@@ -47,6 +48,7 @@ void BatteryGate::begin(FILESYSTEM* fs) {
 }
 
 void BatteryGate::setEnabled(bool on) {
+  qaLogState("battery", "enabled", on ? "on" : "off");
   if (enabled != on) {
     enabled = on;
     markDirty();
@@ -93,6 +95,7 @@ void BatteryGate::sample(mesh::MainBoard& board) {
 bool BatteryGate::takeStateChange(bool* suspended_now, uint16_t* mv) {
   if (!change_pending) return false;
   change_pending = false;
+  qaLogState("battery", "suspended", change_suspended ? "on" : "off");
   if (suspended_now) *suspended_now = change_suspended;
   if (mv) *mv = change_mv;
   return true;
@@ -146,6 +149,7 @@ void BatteryGate::load(FILESYSTEM* fs) {
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, BATT_CFG_FILE, batteryValidateFile, NULL,
                                              path, sizeof(path));
+  qaLogPersist("battery", "load", src != PERSIST_LOAD_NONE);
   if (src == PERSIST_LOAD_NONE) return;   // nothing usable: keep the defaults
   File file = fsOpenRead(fs, path);
   if (!file) return;
@@ -174,6 +178,7 @@ void BatteryGate::save(FILESYSTEM* fs) {
   // survives a failure — a battery feature is where brownouts actually happen.
   bool ok = saveStaged(fs, BATT_CFG_FILE, batteryWriteFile, this,
                        batteryValidateFile, NULL, batteryValidateFile, NULL);
+  qaLogPersist("battery", "save", ok);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
 }
@@ -212,6 +217,7 @@ static void cliStatus(BatteryGate& gate, mesh::MainBoard& board, char* reply) {
 }
 
 void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, char* reply) {
+  qaLogCli("battery", command);
   // Refused whole rather than acted on as a prefix, and unbalanced quotes are an
   // error rather than a silent misparse — both checked before anything changes.
   char scratch[MAX_PACKET_PAYLOAD + 1];

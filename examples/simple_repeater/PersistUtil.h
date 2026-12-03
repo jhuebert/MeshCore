@@ -75,6 +75,22 @@ inline File fsOpenRead(FILESYSTEM* fs, const char* name) {
   return fs->open(name);
 #endif
 }
+// Open for appending one bounded record without replacing the file. The host
+// shim's write handles are append-only, so they need no seek.
+inline File fsOpenAppend(FILESYSTEM* fs, const char* name) {
+#if defined(QA_LOG_NATIVE)
+  if (!fs->exists(name)) return fs->open(name, "w", true);
+  return fs->open(name);
+#elif defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+  File f = fs->open(name, FILE_O_WRITE);
+  if (f) f.seek(f.size());
+  return f;
+#elif defined(RP2040_PLATFORM)
+  return fs->open(name, "a");
+#else
+  return fs->open(name, "a", true);
+#endif
+}
 // Open for writing, replacing whatever is there: the platforms that cannot
 // truncate in place want the old file removed first.
 inline File fsOpenWrite(FILESYSTEM* fs, const char* name) {

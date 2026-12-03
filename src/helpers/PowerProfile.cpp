@@ -1,4 +1,5 @@
 #include "PowerProfile.h"
+#include "../../examples/simple_repeater/QaLog.h"
 
 #include <Arduino.h>
 
@@ -6,6 +7,7 @@
 #include "MeshCore.h"
 
 void powerApplyCpuFrequency(const NodePrefs& prefs) {
+  qaLogState("power", "cpu.freq", prefs.cpu_freq_mhz ? "set" : "default");
 #if defined(ESP32)
   // Captured on the first call (boot, before any change) so "default" can
   // restore the frequency the board started with.
@@ -25,6 +27,7 @@ void powerApplyCpuFrequency(const NodePrefs& prefs) {
 }
 
 void powerApplyDefaults(NodePrefs& prefs) {
+  qaLogState("power", "defaults", "applied");
   // Pre-power-feature behaviour: continuous RX, no CPU cap. The level/preamble
   // defaults are carried so `set radio.rxps on` has something sane to start
   // from, but nothing is armed until the operator asks for it. "No CPU cap"
@@ -41,10 +44,12 @@ void powerApplyRadioProfile(NodePrefs& prefs) {
 }
 
 void powerApplyRadioProfile(NodePrefs& prefs, uint8_t sf, float bw) {
+  qaLogState("power", "radio.profile", "applied");
   prefs.getRadioPrefs()->applyRxPowerSaving(sf, bw);
 }
 
 bool powerCliGet(const char* config, const NodePrefs& prefs, char* reply) {
+  qaLogCli("power", config);
   if (memcmp(config, "cpu.freq", 8) != 0 || (config[8] != 0 && config[8] != ' ')) return false;
   if (prefs.cpu_freq_mhz)
     snprintf(reply, 160, "> %u", (unsigned)prefs.cpu_freq_mhz);
@@ -54,6 +59,7 @@ bool powerCliGet(const char* config, const NodePrefs& prefs, char* reply) {
 }
 
 bool powerCliSet(const char* config, NodePrefs& prefs, char* reply, bool* changed) {
+  qaLogCli("power", config);
   if (memcmp(config, "cpu.freq ", 9) != 0) return false;
   *changed = false;
 #if defined(ESP32)

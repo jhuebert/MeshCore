@@ -7,6 +7,7 @@
 #ifdef OTA_HAS_ONLINE_FETCH
 
 #include "OnlineOtaCore.h"
+#include "QaLog.h"
 
 #include <Arduino.h>
 #include <stdio.h>
@@ -143,6 +144,11 @@ void OnlineOtaCore::fail(uint8_t err) {
 }
 
 void OnlineOtaCore::loop() {
+  static Phase last_phase = Phase::Idle;
+  if (_phase != last_phase) {
+    last_phase = _phase;
+    qaLogState("onlineOta", "phase", phaseName(_phase));
+  }
   // Error is terminal: a later battery reading must not overwrite the reason
   // the operator is shown.
   if (_phase == Phase::Idle || _phase == Phase::Ready || _phase == Phase::Error) return;
@@ -246,6 +252,7 @@ void OnlineOtaCore::formatNet(char* reply, size_t cap) const {
 }
 
 void onlineOtaCLI(OnlineOtaCore& core, const char* sub, char* reply) {
+  qaLogCli("onlineOta", sub);
   char scratch[CLI_REPLY_BUFFER_MAX + 1];
   if (!cliPrepare(sub, scratch, sizeof(scratch), reply)) return;
   char* p = scratch;

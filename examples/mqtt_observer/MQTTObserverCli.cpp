@@ -9,6 +9,7 @@
 #include "MQTTObserverCli.h"
 #include "MQTTObserverPolicy.h"
 #include "../simple_repeater/CliUtil.h"
+#include "../simple_repeater/QaLog.h"
 
 namespace {
 
@@ -436,6 +437,7 @@ bool handleGetCommand(const MQTTObserverConfig& config, const char* origin_sourc
 bool mqttObserverCliCommand(MQTTObserverConfig& config, const char* origin_source,
                             const MQTTObserverCliFacts& facts, const char* command,
                             char* reply, bool* changed) {
+  qaLogCli("mqtt", command);
   if (!command || !reply) return false;
   if (handleGetCommand(config, origin_source, facts, command, reply)) return true;
   if (cliStartsWith(command, "set mqtt") || cliStartsWith(command, "set wifi")) {

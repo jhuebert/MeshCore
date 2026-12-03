@@ -4,6 +4,7 @@
 #include "MQTTObserverFormat.h"
 #include "MQTTObserverRecord.h"
 #include "../simple_repeater/CliUtil.h"
+#include "../simple_repeater/QaLog.h"
 #include <Utils.h>
 #include <WiFi.h>
 #include <freertos/task.h>
@@ -230,6 +231,7 @@ bool MQTTObserver::saveConfig() {
                           validateRecord, this, validateRecord, this);
   if (saved) _save_state.clear();
   else _save_state.retryLater();
+  qaLogPersist("mqtt", "save", saved);
   return saved;
 }
 
@@ -476,6 +478,7 @@ bool MQTTObserver::configureClient(size_t slot, const MQTTObserverConfig& config
     BrokerRuntime& rt = _brokers[slot];
     rt.connected_at.store(millis(), std::memory_order_relaxed);
     rt.connected.store(true, std::memory_order_relaxed);
+    qaLogState("mqtt", "connect", "up");
     rt.status_pending.store(true, std::memory_order_relaxed);
     rt.connect_failed.store(false, std::memory_order_relaxed);
     rt.diag_failures.store(0, std::memory_order_relaxed);
@@ -487,6 +490,7 @@ bool MQTTObserver::configureClient(size_t slot, const MQTTObserverConfig& config
   runtime.client->onDisconnect([this, slot](bool) {
     BrokerRuntime& rt = _brokers[slot];
     rt.connected.store(false, std::memory_order_relaxed);
+    qaLogState("mqtt", "connect", "down");
     // A DISCONNECTED with no transport error is how a CONNACK refusal
     // reaches us: the pinned client forwards only transport errors. Record
     // it now so `diag` shows the refusal during the worker's 30 s wait; a

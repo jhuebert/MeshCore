@@ -5,6 +5,7 @@
 // only ever see ordinary request/response traffic.
 
 #include "OtaUpdate.h"
+#include "QaLog.h"
 
 #include <Arduino.h>
 #include <stdlib.h>
@@ -1062,6 +1063,7 @@ void OtaUpdate::deletePend() {
 }
 
 void OtaUpdate::rollbackToPrevious(const char* why) {
+  qaLogState("ota", "op", "rollback");
   MESH_DEBUG_PRINTLN("ota: %s; rolling back", why);
   {
     char line[80];
@@ -1181,6 +1183,7 @@ bool OtaUpdate::stageCommand(const char* size_tok, const char* sha_tok, const ch
 
 bool OtaUpdate::beginLocalStage(uint32_t size, const uint8_t sha[32],
                                 const char* ver, char* reply) {
+  qaLogState("ota", "op", "stage");
   // A LoRa arm from an earlier `ota stage` must not survive into this session.
   clearPending();
   if (_local_source) {
@@ -1251,6 +1254,7 @@ void OtaUpdate::noteOnlineError(uint8_t err, char* reply) {
 }
 
 bool OtaUpdate::applyCommand(char* reply) {
+  qaLogState("ota", "op", "apply");
   if (_state != State::Ready) {
     cliSay(reply, "Err - no verified staging (see ota status)");
     return false;
@@ -1269,6 +1273,7 @@ bool OtaUpdate::applyCommand(char* reply) {
 }
 
 bool OtaUpdate::abortCommand(char* reply) {
+  qaLogState("ota", "op", "abort");
   cancelLocalStage();
   resetSession();
   clearPending();
@@ -1287,6 +1292,7 @@ bool OtaUpdate::rollbackCommand(char* reply) {
 }
 
 void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
+  qaLogCli("ota", sub);
   char scratch[MAX_PACKET_PAYLOAD + 1];
   if (!cliPrepare(sub, scratch, sizeof(scratch), reply)) return;
   char* p = scratch;

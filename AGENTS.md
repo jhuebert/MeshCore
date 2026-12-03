@@ -636,3 +636,15 @@ where an upstream sync is most likely to conflict. Resolutions are mechanical:
   requires explicit human approval of the diff first.
 - Upstream `CONTRIBUTING.md`: an agent-opened PR with `🤖🤖` in the title opts
   into fast-tracked merging.
+
+**Opt-in diagnostics.** A developer-only facility such as a persistent QA log
+is compiled only when its build flag is defined. Normal and release builds carry
+no code, file or CLI for it. When the flag is off, `qaLog()` is a real no-op
+inline function, not a macro, so argument side effects still run and a temporary
+call cannot change behaviour. An agent may add `qaLog*()` statements to any
+module to debug or troubleshoot a live problem; remove them when the
+investigation ends. Durable call sites live in fork-owned modules; call sites
+in upstream files are temporary and are removed before the change is committed.
+Build with `-D WITH_QA_LOG=1` only for diagnostics; never set it in release
+tooling. Off builds stay behaviourally identical and the upstream diff stays
+small.

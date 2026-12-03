@@ -2,6 +2,7 @@
 // Fork-owned; see HAM.md.
 
 #include "HamMode.h"
+#include "QaLog.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -317,6 +318,7 @@ static bool hamValidateFile(File& f, void* ctx) {
 void HamMode::save(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, HAM_CFG_FILE, hamWriteFile, this,
                        hamValidateFile, NULL, hamValidateFile, NULL);
+  qaLogPersist("ham", "save", ok);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
 }
@@ -328,6 +330,7 @@ void HamMode::load(FILESYSTEM* fs) {
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, HAM_CFG_FILE, hamValidateFile,
                                               NULL, path, sizeof(path));
+  qaLogPersist("ham", "load", src != PERSIST_LOAD_NONE);
   if (src == PERSIST_LOAD_NONE) return;
   File file = fsOpenRead(fs, path);
   if (!file) return;
@@ -378,6 +381,7 @@ static void cliStatus(HamMode& ham, HamAdvertName node_name, uint32_t now, char*
 }
 
 void hamCLI(HamMode& ham, HamAdvertName node_name, const char* command, char* reply) {
+  qaLogCli("ham", command);
   char scratch[MAX_PACKET_PAYLOAD + 1];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
   char* p = scratch;

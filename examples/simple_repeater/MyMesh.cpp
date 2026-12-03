@@ -1,4 +1,6 @@
 #include "MyMesh.h"
+#include "QaLog.h"
+#include "PersistUtil.h"
 #include <helpers/PowerProfile.h>
 #include <algorithm>
 
@@ -400,13 +402,7 @@ mesh::Packet *MyMesh::createSelfAdvert() {
 }
 
 File MyMesh::openAppend(const char *fname) {
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  return _fs->open(fname, FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-  return _fs->open(fname, "a");
-#else
-  return _fs->open(fname, "a", true);
-#endif
+  return fsOpenAppend(_fs, fname);
 }
 
 static uint8_t max_loop_minimal[] =  { 0, /* 1-byte */  4, /* 2-byte */  2, /* 3-byte */  1 };
@@ -1238,6 +1234,7 @@ static bool otaSend(void* ctx, const uint8_t* payload, size_t len) {
 void MyMesh::begin(FILESYSTEM *fs) {
   mesh::Mesh::begin();
   _fs = fs;
+  qaLogInit(fs, FIRMWARE_VERSION);
   // load persisted prefs
   _cli.loadPrefs(_fs);
   radio2.begin(_fs);
@@ -1604,6 +1601,8 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     reply += 3;
     command += 3;
   }
+
+  if (qaCli(command, reply)) return;
 
   // handle ACL related commands
   if (memcmp(command, "setperm ", 8) == 0) {   // format:  setperm {pubkey-hex} {permissions-int8}

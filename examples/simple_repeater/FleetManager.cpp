@@ -1,6 +1,7 @@
 // FleetManager.cpp — see FleetManager.h for the design overview.
 
 #include "FleetManager.h"
+#include "QaLog.h"
 #include "CliUtil.h"
 #include "KeyedChannel.h"
 #include <helpers/TxtDataHelpers.h>   // TXT_TYPE_PLAIN
@@ -48,6 +49,7 @@ void FleetManager::loop(FILESYSTEM* fs) {
 }
 
 void FleetManager::setEnabled(bool on) {
+  qaLogState("fleet", "enabled", on ? "on" : "off");
   if (enabled == on) return;
   enabled = on;
   if (!on) cancel_pending = true;   // kill switch: applied by runScripts()
@@ -519,6 +521,7 @@ void FleetManager::save(FILESYSTEM* fs) {
   // backup, then promote — the same transaction every persisted config here uses.
   bool ok = saveStaged(fs, FLEET_CFG_FILE, fleetWriteFile, this,
                        fleetValidateFile, NULL, fleetValidateFile, NULL);
+  qaLogPersist("fleet", "save", ok);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
 }
@@ -530,6 +533,7 @@ void FleetManager::load(FILESYSTEM* fs) {
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, FLEET_CFG_FILE, fleetValidateFile, NULL,
                                              path, sizeof(path));
+  qaLogPersist("fleet", "load", src != PERSIST_LOAD_NONE);
   if (src == PERSIST_LOAD_NONE) return;   // nothing usable: keep the defaults
   File file = fsOpenRead(fs, path);
   if (!file) return;
@@ -753,6 +757,7 @@ static void fleetSeenCLI(FleetManager& fleet, const char* sub, char* params, cha
 }
 
 void fleetCLI(FleetManager& fleet, const char* command, char* reply) {
+  qaLogCli("fleet", command);
   // An oversized command is refused whole rather than acted on as a prefix, and
   // unbalanced quotes are an error rather than a silent misparse. Both are
   // checked before anything is touched.

@@ -52,6 +52,8 @@ public:
     return len;
   }
 
+  size_t size() const { return backing == nullptr ? 0 : backing->size(); }
+  void seek(size_t where) { pos = where < backing->size() ? where : backing->size(); }
   void flush() {}
   void close() {
     // a power loss partway through leaves the file short — the bytes accepted so

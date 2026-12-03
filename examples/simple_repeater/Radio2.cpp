@@ -2,6 +2,7 @@
 // Fork-owned; see RADIO2.md.
 
 #include "Radio2.h"
+#include "QaLog.h"
 
 #include <math.h>
 #include <string.h>
@@ -504,6 +505,7 @@ Radio2SetResult Radio2::setPreset(float freq, float bw, uint8_t sf, uint8_t cr) 
 }
 
 void Radio2::setEnabled(bool on) {
+  qaLogState("radio2", "enabled", on ? "on" : "off");
   cfg.enabled = on ? 1 : 0;
   switch_failures = 0;
   pending_apply = true;
@@ -583,6 +585,7 @@ static bool radio2ValidateFile(File& f, void* ctx) {
 void Radio2::save(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, RADIO2_CFG_FILE, radio2WriteFile, this,
                        radio2ValidateFile, NULL, radio2ValidateFile, NULL);
+  qaLogPersist("radio2", "save", ok);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
 }
@@ -594,6 +597,7 @@ void Radio2::load(FILESYSTEM* fs) {
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, RADIO2_CFG_FILE, radio2ValidateFile, NULL,
                                              path, sizeof(path));
+  qaLogPersist("radio2", "load", src != PERSIST_LOAD_NONE);
   if (src == PERSIST_LOAD_NONE) return;
   File file = fsOpenRead(fs, path);
   if (!file) return;
@@ -773,6 +777,7 @@ static void radio2SetPreset(Radio2& r, const char* tuple, bool rxps_enabled,
 
 void radio2CLI(Radio2& r, bool rxps_enabled, bool extra_sf_enabled,
                const char* command, char* reply) {
+  qaLogCli("radio2", command);
   char scratch[128];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
 

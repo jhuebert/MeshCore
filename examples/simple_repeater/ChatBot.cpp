@@ -1,6 +1,7 @@
 // ChatBot.cpp — see ChatBot.h for the wiring contract and BOT.md for behaviour.
 
 #include "ChatBot.h"
+#include "QaLog.h"
 #include "CliUtil.h"
 #include "KeyedChannel.h"
 #include <ctype.h>
@@ -222,12 +223,11 @@ static bool botValidateFile(File& f, void* ctx) {
 }
 
 void ChatBot::save(FILESYSTEM* fs) {
-  if (saveStaged(fs, BOT_CFG_FILE, botWriteFile, this,
-                 botValidateFile, NULL, botValidateFile, NULL)) {
-    save_flag.clear();
-  } else {
-    save_flag.retryLater();
-  }
+  bool ok = saveStaged(fs, BOT_CFG_FILE, botWriteFile, this,
+                       botValidateFile, NULL, botValidateFile, NULL);
+  if (ok) save_flag.clear();
+  else save_flag.retryLater();
+  qaLogPersist("bot", "save", ok);
 }
 
 void ChatBot::load(FILESYSTEM* fs) {
@@ -235,6 +235,7 @@ void ChatBot::load(FILESYSTEM* fs) {
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, BOT_CFG_FILE, botValidateFile, NULL,
                                              path, sizeof(path));
+  qaLogPersist("bot", "load", src != PERSIST_LOAD_NONE);
   if (src == PERSIST_LOAD_NONE) return;
   File file = fsOpenRead(fs, path);
   if (!file) return;
@@ -254,6 +255,7 @@ void ChatBot::load(FILESYSTEM* fs) {
 // ---------------------------------------------------------------- CLI
 
 void botCLI(ChatBot& bot, const char* command, char* reply) {
+  qaLogCli("bot", command);
   // "chan " + 64 hex digits is 69 bytes, so the scratch must hold at least
   // that plus the quoting/whitespace cliPrepare() may hand us.
   char scratch[96];
