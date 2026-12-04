@@ -1779,6 +1779,9 @@ TEST(NrfOtaLayout, DualSlotCoversTheAppArea) {
   EXPECT_EQ(nrf_ota::kAppCapSize, 96u * 4096u);
   EXPECT_EQ(nrf_ota::kSlotA + nrf_ota::kSlotSize, nrf_ota::kSlotB);
   EXPECT_EQ(nrf_ota::kSlotB + nrf_ota::kSlotSize, nrf_ota::kSlotsEnd);
+  // The swap backup sits one page beyond the app cap, inside Slot B.
+  EXPECT_EQ(nrf_ota::kDualBackupAddr, nrf_ota::kSlotB + nrf_ota::kAppCapSize);
+  EXPECT_LT(nrf_ota::kDualBackupAddr, nrf_ota::kSlotsEnd);
 }
 
 TEST(NrfOtaLayout, QspiSingleSlotKeepsTheStatusPageBeforeTheFs) {
@@ -1786,11 +1789,25 @@ TEST(NrfOtaLayout, QspiSingleSlotKeepsTheStatusPageBeforeTheFs) {
   EXPECT_EQ(nrf_ota::kQspiStagedOff, 0u);
   EXPECT_EQ(nrf_ota::kQspiBackupOff, 1048576u);
   EXPECT_EQ(nrf_ota::kQspiMaxSize, 1048576u);
-  // The staged region is wider than the single internal slot on both
-  // SoftDevice versions, so slotSize() must be the internal slot: an arm
-  // above it would let Stage0 copy past the status page.
-  EXPECT_LT(nrf_ota::kQspiStatusAddr - 0x26000u, nrf_ota::kQspiMaxSize);
+  // The staged region needs 2 MB of external flash for staged plus backup.
+  // The internal slot is smaller than the staged region on both SoftDevice
+  // versions, so slotSize() must be the internal slot: an arm above it
+  // would let Stage0 copy past the status page.
   EXPECT_LT(nrf_ota::kQspiStatusAddr - 0x27000u, nrf_ota::kQspiMaxSize);
+  EXPECT_LT(nrf_ota::kQspiStatusAddr - 0x28000u, nrf_ota::kQspiMaxSize);
+}
+
+TEST_F(OtaTest, RollbackFromStagingAndReadyIsRefused) {
+  auto image = testImage(16);
+  arm(image);
+  ASSERT_EQ(ota.state(), OtaUpdate::State::Staging);
+  char reply[160];
+  EXPECT_FALSE(ota.rollbackCommand(reply));
+  sendLiteral(1, image);
+  sendEnd(2);
+  ASSERT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_FALSE(ota.rollbackCommand(reply));
+  EXPECT_EQ(board.reboots, 0);
 }
 
 TEST(NrfOtaLayout, FullRecordSealVerifyRoundTrips) {

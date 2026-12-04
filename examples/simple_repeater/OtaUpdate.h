@@ -158,9 +158,10 @@
 // builds (boards without external flash, stripped to fit) stage into Slot B
 // (0x8B000) and apply by appending a swap job to the status page at 0x28000
 // and resetting. Stage0 at the SoftDevice end swaps Slot A (0x29000, running)
-// and Slot B page by page, journals each page, and jumps to Slot A. QSPI
+// and Slot B page by page through a spare backup page, journals each page,
+// and jumps to Slot A. QSPI
 // builds (boards with external flash, full builds) keep the single internal
-// slot at the SoftDevice end, stage the new image in QSPI, and apply through
+// slot one page after Stage0 at the SoftDevice end, stage the new image in QSPI, and apply through
 // the status page at 0xEC000. Stage0 backs up the running image to the QSPI
 // backup area and copies the staged image inward. A fresh image gets 3 trial
 // boots without a confirm before the loader restores the backup or swaps back.

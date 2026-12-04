@@ -1,12 +1,14 @@
-// stage0.cpp — nRF52 OTA Stage0 loader. Bare metal, no Arduino, no SoftDevice.
+// stage0.cpp - nRF52 OTA Stage0 loader. Bare metal, no Arduino, no SoftDevice.
 // Runs at the SoftDevice end (first reset after the MBR). For dual slot builds
-// it swaps Slot A and Slot B page by page. For QSPI builds it backs up the
-// running internal image to the QSPI backup area and copies the staged QSPI
-// image inward. Both tracks journal through NrfOtaLayout.h records and jump
-// to the app entry at __app_base with its stack and vector address. A fresh
-// image gets 3 trial boots without a confirm before the loader restores the
-// backup or swaps back. Bench validation is pending; keep the copy in
-// 4 KB page steps so power loss resumes from the journal.
+// it swaps Slot A and Slot B page by page through a spare backup page. For QSPI
+// builds it backs up the running internal image to the QSPI backup area and
+// copies the staged QSPI image inward. Both tracks journal through
+// NrfOtaLayout.h records and jump to the app entry at __app_base with its stack
+// and vector address. A fresh image gets 3 trial boots without a confirm
+// before the loader restores the backup or swaps back. Bench validation is
+// pending; keep the copy in 4 KB page steps so power loss resumes from the
+// journal. Any copy or swap error halts here instead of jumping to a known
+// partial image, which needs a USB DFU to recover.
 //
 // Build: see Makefile in this directory. Two link addresses (0x26000 and
 // 0x27000) cover S140 6.1.1 and 7.3.0. QSPI pin defines come from the
@@ -32,6 +34,14 @@ extern "C" void* memcpy(void* dst, const void* src, size_t n) {
   for (size_t i = 0; i < n; i++) d[i] = s[i];
   return dst;
 }
+extern "C" int memcmp(const void* a, const void* b, size_t n) {
+  const uint8_t* x = (const uint8_t*)a;
+  const uint8_t* y = (const uint8_t*)b;
+  for (size_t i = 0; i < n; i++) {
+    if (x[i] != y[i]) return (int)x[i] - (int)y[i];
+  }
+  return 0;
+}
 
 extern "C" void Reset_Handler();
 extern "C" void DefaultHandler();
@@ -55,11 +65,18 @@ __attribute__((used, section(".isr_vector"))) const uint32_t g_vectorTable[48] =
     (uint32_t)DefaultHandler, (uint32_t)DefaultHandler, (uint32_t)DefaultHandler,
     (uint32_t)DefaultHandler, (uint32_t)DefaultHandler, (uint32_t)DefaultHandler,
     (uint32_t)DefaultHandler, (uint32_t)DefaultHandler, (uint32_t)DefaultHandler,
-    (uint32_t)DefaultHandler, (uint32_t)DefaultHandler,
+    (uint32_t)DefaultHandler, (uint32_t)DefaultHandler, (uint32_t)DefaultHandler,
 };
 
 extern "C" void DefaultHandler() {
   while (1) { }
+}
+
+// Halt instead of jumping to a known partial image. Recovery is a USB DFU.
+// No watchdog runs here, so a halted node stays halted until power cycle.
+static void Stage0Halt() {
+  __asm__ volatile("cpsid i");
+  while (1) { __asm__ volatile("nop"); }
 }
 
 // NVMC registers for nRF52840. Direct mapped writes, polled READY.
@@ -98,6 +115,9 @@ inline bool nvmcWrite(uint32_t dst, const uint8_t* src, size_t len) {
 struct Tail {
   bool empty;
   uint8_t last_type;
+  uint8_t last_full_type;
+  bool has_last_full;
+  uint8_t last_full_raw[nrf_ota::kFullLen];
   uint16_t last_seq;
   uint32_t free_off;
   uint16_t progress;
@@ -112,6 +132,9 @@ struct Tail {
 static bool scanJournal(uint32_t status_addr, Tail& tail) {
   tail.empty = true;
   tail.last_type = 0;
+  tail.last_full_type = 0;
+  tail.has_last_full = false;
+  memset(tail.last_full_raw, 0, sizeof(tail.last_full_raw));
   tail.last_seq = 0;
   tail.free_off = 0;
   tail.progress = 0;
@@ -148,6 +171,9 @@ static bool scanJournal(uint32_t status_addr, Tail& tail) {
       tail.size_old = nrf_ota::le32(page + off + nrf_ota::kFullSizeOldOff);
       memcpy(tail.sha_new, page + off + nrf_ota::kFullShaNewOff, 32);
       memcpy(tail.sha_old, page + off + nrf_ota::kFullShaOldOff, 32);
+      tail.last_full_type = type;
+      tail.has_last_full = true;
+      memcpy(tail.last_full_raw, page + off, nrf_ota::kFullLen);
     } else {
       break;
     }
@@ -159,21 +185,18 @@ static bool scanJournal(uint32_t status_addr, Tail& tail) {
   return true;
 }
 
-static bool appendFull(uint32_t status_addr, uint8_t type, uint16_t progress,
-                       uint16_t trial, uint8_t dir, uint32_t size_new,
-                       uint32_t size_old, const uint8_t sha_new[32],
-                       const uint8_t sha_old[32]) {
-  Tail tail;
-  if (!scanJournal(status_addr, tail)) return false;
-  uint16_t seq = tail.empty ? 1 : (uint16_t)(tail.last_seq + 1);
-  if (seq == 0) seq = 1;
-  if (tail.free_off + nrf_ota::kFullLen > nrf_ota::kPageSize) {
-    if (!nvmcErasePage(status_addr)) return false;
-    tail.free_off = 0;
-    seq = 1;
-  }
-  uint8_t rec[nrf_ota::kFullLen];
-  memset(rec, 0, sizeof(rec));
+// Write one sealed full record at a fixed address and verify it on read.
+static bool writeFullRaw(uint32_t addr, uint8_t* rec) {
+  if (!nvmcWrite(addr, rec, nrf_ota::kFullLen)) return false;
+  return nrf_ota::verifyFull((const uint8_t*)addr);
+}
+
+// Seal and write one full record into rec buffer (86 bytes).
+static void buildFullRec(uint8_t* rec, uint8_t type, uint16_t seq, uint16_t progress,
+                         uint16_t trial, uint8_t dir, uint32_t size_new,
+                         uint32_t size_old, const uint8_t sha_new[32],
+                         const uint8_t sha_old[32]) {
+  memset(rec, 0, nrf_ota::kFullLen);
   rec[0] = nrf_ota::kMagic0;
   rec[1] = nrf_ota::kMagic1;
   rec[2] = type;
@@ -188,13 +211,46 @@ static bool appendFull(uint32_t status_addr, uint8_t type, uint16_t progress,
   memcpy(rec + nrf_ota::kFullShaNewOff, sha_new, 32);
   memcpy(rec + nrf_ota::kFullShaOldOff, sha_old, 32);
   nrf_ota::sealFull(rec);
+}
+
+static bool appendFull(uint32_t status_addr, uint8_t type, uint16_t progress,
+                       uint16_t trial, uint8_t dir, uint32_t size_new,
+                       uint32_t size_old, const uint8_t sha_new[32],
+                       const uint8_t sha_old[32]) {
+  Tail tail;
+  if (!scanJournal(status_addr, tail)) return false;
+  uint16_t seq = tail.empty ? 1 : (uint16_t)(tail.last_seq + 1);
+  if (seq == 0) seq = 1;
+  uint8_t rec[nrf_ota::kFullLen];
+  uint8_t saved[nrf_ota::kFullLen];
+  bool has_saved = false;
+  if (tail.free_off + nrf_ota::kFullLen > nrf_ota::kPageSize) {
+    if (tail.has_last_full) {
+      memcpy(saved, tail.last_full_raw, sizeof(saved));
+      has_saved = true;
+    }
+    if (!nvmcErasePage(status_addr)) return false;
+    tail.free_off = 0;
+    if (has_saved) {
+      // Preserve the last full record so an active job survives the erase.
+      // Its progress field carries the latest progress before the erase, so
+      // a crash before the next record still resumes ahead of earlier pages.
+      uint8_t keep[sizeof(saved)];
+      memcpy(keep, saved, sizeof(keep));
+      nrf_ota::putLe16(keep + nrf_ota::kFullSeqOff, 1);
+      nrf_ota::putLe16(keep + nrf_ota::kFullProgressOff, tail.progress);
+      nrf_ota::sealFull(keep);
+      if (!writeFullRaw(status_addr, keep)) return false;
+      tail.free_off = nrf_ota::kFullLen;
+      seq = 2;
+    } else {
+      seq = 1;
+    }
+  }
+  buildFullRec(rec, type, seq, progress, trial, dir, size_new, size_old, sha_new,
+               sha_old);
   uint32_t addr = status_addr + tail.free_off;
-  // Status page is 0xFF erased. Flash programs 1 to 0 only, so direct NVMC
-  // writes without a preceding erase of the whole page would fail on rewrite.
-  // The erase above covers the full page case; the append case below relies on
-  // erased space after the last record being 0xFF.
-  if (!nvmcWrite(addr, rec, nrf_ota::kFullLen)) return false;
-  return nrf_ota::verifyFull((const uint8_t*)addr);
+  return writeFullRaw(addr, rec);
 }
 
 static bool appendProgress(uint32_t status_addr, uint16_t pages) {
@@ -202,10 +258,28 @@ static bool appendProgress(uint32_t status_addr, uint16_t pages) {
   if (!scanJournal(status_addr, tail)) return false;
   uint16_t seq = tail.empty ? 1 : (uint16_t)(tail.last_seq + 1);
   if (seq == 0) seq = 1;
-  if (tail.free_off + nrf_ota::kProgressLen > nrf_ota::kPageSize) {
+  uint8_t saved[nrf_ota::kFullLen];
+  bool has_saved = false;
+  uint32_t free_off = tail.free_off;
+  if (free_off + nrf_ota::kProgressLen > nrf_ota::kPageSize) {
+    if (tail.has_last_full) {
+      memcpy(saved, tail.last_full_raw, sizeof(saved));
+      has_saved = true;
+    }
     if (!nvmcErasePage(status_addr)) return false;
-    tail.free_off = 0;
-    seq = 1;
+    free_off = 0;
+    if (has_saved) {
+      uint8_t keep[sizeof(saved)];
+      memcpy(keep, saved, sizeof(keep));
+      nrf_ota::putLe16(keep + nrf_ota::kFullSeqOff, 1);
+      nrf_ota::putLe16(keep + nrf_ota::kFullProgressOff, tail.progress);
+      nrf_ota::sealFull(keep);
+      if (!writeFullRaw(status_addr, keep)) return false;
+      free_off = nrf_ota::kFullLen;
+      seq = 2;
+    } else {
+      seq = 1;
+    }
   }
   uint8_t rec[nrf_ota::kProgressLen];
   memset(rec, 0, sizeof(rec));
@@ -216,17 +290,17 @@ static bool appendProgress(uint32_t status_addr, uint16_t pages) {
   nrf_ota::putLe16(rec + nrf_ota::kProgressSeqOff, seq);
   nrf_ota::putLe16(rec + nrf_ota::kProgressPagesOff, pages);
   nrf_ota::sealProgress(rec);
-  uint32_t addr = status_addr + tail.free_off;
+  uint32_t addr = status_addr + free_off;
   if (!nvmcWrite(addr, rec, nrf_ota::kProgressLen)) return false;
-  const uint8_t* back = (const uint8_t*)addr;
-  return nrf_ota::verifyProgress(back);
+  return nrf_ota::verifyProgress((const uint8_t*)addr);
 }
 
 #if defined(STAGE0_QSPI)
 
 // Minimal QSPI in SPI mode bit bang. Slower than quad, but small enough for
 // the 4 KB page, needs no nrfx dependency, and holds the copy to seconds
-// for a 500 KB image. Pins come from the board variant at build time.
+// for a 500 KB image. Pins come from the board variant at build time,
+// passed as PIN_QSPI_* compile defines by the Makefile.
 #ifndef PIN_QSPI_SCK
 #define PIN_QSPI_SCK 21
 #endif
@@ -243,6 +317,7 @@ static bool appendProgress(uint32_t status_addr, uint16_t pages) {
 constexpr uint32_t kGpioOutSet = 0x50000000;
 constexpr uint32_t kGpioOutClr = 0x50000004;
 constexpr uint32_t kGpioDirSet = 0x50000008;
+constexpr uint32_t kGpioDirClr = 0x5000000C;
 constexpr uint32_t kGpioIn = 0x50000010;
 
 inline void pinOut(uint32_t pin, bool high) {
@@ -256,7 +331,8 @@ inline void pinDir(uint32_t pin, bool out) {
   if (out) {
     *(volatile uint32_t*)(kGpioDirSet + (pin / 32) * 4) = (1u << (pin % 32));
   } else {
-    *(volatile uint32_t*)(kGpioDirSet + (pin / 32) * 4) = 0;
+    // DIRSET only sets bits. Input needs a clear of the direction bit.
+    *(volatile uint32_t*)(kGpioDirClr + (pin / 32) * 4) = (1u << (pin % 32));
   }
 }
 inline bool pinIn(uint32_t pin) {
@@ -290,7 +366,24 @@ static void spiCmd(uint8_t cmd) {
   pinOut(PIN_QSPI_CS, true);
 }
 
-static void qspiEraseSector(uint32_t addr) {
+// Read status register 1 (opcode 0x05). Returns the byte.
+static uint8_t qspiReadStatus() {
+  pinOut(PIN_QSPI_CS, false);
+  spiTransfer(0x05);
+  uint8_t s = spiTransfer(0xFF);
+  pinOut(PIN_QSPI_CS, true);
+  return s;
+}
+
+// Poll write-in-progress until clear. Returns false on timeout.
+static bool qspiWaitReady() {
+  for (uint32_t tries = 0; tries < 200000; tries++) {
+    if ((qspiReadStatus() & 0x01) == 0) return true;
+  }
+  return false;
+}
+
+static bool qspiEraseSector(uint32_t addr) {
   spiCmd(0x06);
   pinOut(PIN_QSPI_CS, false);
   spiTransfer(0x20);
@@ -298,11 +391,10 @@ static void qspiEraseSector(uint32_t addr) {
   spiTransfer((addr >> 8) & 0xFF);
   spiTransfer(addr & 0xFF);
   pinOut(PIN_QSPI_CS, true);
-  for (volatile int i = 0; i < 5000; i++) { }
+  return qspiWaitReady();
 }
 
 static void qspiRead(uint32_t addr, uint8_t* buf, size_t len) {
-  spiCmd(0x06);
   pinOut(PIN_QSPI_CS, false);
   spiTransfer(0x03);
   spiTransfer((addr >> 16) & 0xFF);
@@ -312,7 +404,7 @@ static void qspiRead(uint32_t addr, uint8_t* buf, size_t len) {
   pinOut(PIN_QSPI_CS, true);
 }
 
-static void qspiProgram(uint32_t addr, const uint8_t* buf, size_t len) {
+static bool qspiProgram(uint32_t addr, const uint8_t* buf, size_t len) {
   spiCmd(0x06);
   pinOut(PIN_QSPI_CS, false);
   spiTransfer(0x02);
@@ -321,7 +413,7 @@ static void qspiProgram(uint32_t addr, const uint8_t* buf, size_t len) {
   spiTransfer(addr & 0xFF);
   for (size_t i = 0; i < len; i++) spiTransfer(buf[i]);
   pinOut(PIN_QSPI_CS, true);
-  for (volatile int i = 0; i < 2000; i++) { }
+  return qspiWaitReady();
 }
 
 static bool copyQspiToInternal(uint32_t qspi_off, uint32_t internal_addr, uint32_t size) {
@@ -343,19 +435,33 @@ static bool copyQspiToInternal(uint32_t qspi_off, uint32_t internal_addr, uint32
 static bool copyInternalToQspi(uint32_t internal_addr, uint32_t qspi_off, uint32_t size) {
   uint8_t buf[256];
   for (uint32_t off = 0; off < size; off += nrf_ota::kPageSize) {
-    qspiEraseSector(qspi_off + off);
+    if (!qspiEraseSector(qspi_off + off)) return false;
     uint32_t page = nrf_ota::kPageSize;
     if (off + page > size) page = size - off;
     for (uint32_t done = 0; done < page; done += 256) {
       size_t n = page - done < 256 ? page - done : 256;
       memcpy(buf, (const void*)(internal_addr + off + done), n);
-      qspiProgram(qspi_off + off + done, buf, n);
+      if (!qspiProgram(qspi_off + off + done, buf, n)) return false;
     }
   }
   return true;
 }
 
 #endif  // STAGE0_QSPI
+
+#if !defined(STAGE0_QSPI)
+// Dual slot needs one 4 KB RAM buffer for page copies. It lives in .bss so
+// the linker keeps it out of the way of .data and the stack.
+static uint8_t g_pageBuf[nrf_ota::kPageSize];
+
+// Copy one internal page src to dst with erase, write and read verify.
+static bool copyPage(uint32_t dst, uint32_t src) {
+  memcpy(g_pageBuf, (const void*)src, nrf_ota::kPageSize);
+  if (!nvmcErasePage(dst)) return false;
+  if (!nvmcWrite(dst, g_pageBuf, nrf_ota::kPageSize)) return false;
+  return memcmp((const void*)dst, g_pageBuf, nrf_ota::kPageSize) == 0;
+}
+#endif
 
 // Jump to the app entry with its stack and vector base. The app base is fixed
 // per track (Slot A for dual, linker ORIGIN for QSPI) and exported as
@@ -365,6 +471,12 @@ extern "C" void Stage0Jump(uint32_t app_base) {
   uint32_t* vt = (uint32_t*)app_base;
   uint32_t sp = vt[0];
   uint32_t pc = vt[1];
+  // The app's startup sets VTOR itself, but set it here too so a bare
+  // Arduino build that does not cannot trap SoftDevice SVC in this table.
+  volatile uint32_t* vtor = (volatile uint32_t*)0xE000ED08;
+  __asm__ volatile("cpsid i");
+  *vtor = app_base;
+  __asm__ volatile("dsb sy");
   __asm__ volatile("msr msp, %0\n\tbx %1\n\t" ::"r"(sp), "r"(pc));
   __builtin_unreachable();
 }
@@ -387,80 +499,145 @@ extern "C" void Reset_Handler() {
     Stage0Jump(kAppBase);
     return;
   }
-  if (tail.last_type == nrf_ota::kRecJob) {
-    // Copy or swap now, then jump to the fresh image in trial.
+  // A progress tail with a job as its last full record means a swap or copy
+  // was interrupted mid flight. Resume that job instead of jumping on.
+  const bool isJob = (tail.last_type == nrf_ota::kRecJob) ||
+                     (tail.last_type == nrf_ota::kRecProgress &&
+                      tail.last_full_type == nrf_ota::kRecJob);
+  if (isJob) {
 #if defined(STAGE0_QSPI)
     spiInit();
     if (tail.dir == 0) {
-      // Back up the running image, then copy the staged image inward.
-      if (!appendProgress(kStatusAddr, 0)) { Stage0Jump(kAppBase); return; }
-      if (!copyInternalToQspi(kAppBase, nrf_ota::kQspiBackupOff, tail.size_old)) {
-        Stage0Jump(kAppBase);
-        return;
+      // Forward: backup stays untouched once its progress is recorded.
+      // Re-backing up a partial internal image would destroy the good copy.
+      const uint32_t internalSize = kStatusAddr - kAppBase;
+      if (tail.size_new == 0 || tail.size_new > internalSize || tail.size_old == 0 ||
+          tail.size_old > internalSize) Stage0Halt();
+      if (tail.progress < 1) {
+        if (!copyInternalToQspi(kAppBase, nrf_ota::kQspiBackupOff, tail.size_old))
+          Stage0Halt();
+        if (!appendProgress(kStatusAddr, 1)) Stage0Halt();
       }
-      appendProgress(kStatusAddr, 1);
-      if (!copyQspiToInternal(nrf_ota::kQspiStagedOff, kAppBase, tail.size_new)) {
-        Stage0Jump(kAppBase);
-        return;
+      if (tail.progress < 2) {
+        if (!copyQspiToInternal(nrf_ota::kQspiStagedOff, kAppBase, tail.size_new))
+          Stage0Halt();
+        if (!appendProgress(kStatusAddr, 2)) Stage0Halt();
       }
-      appendProgress(kStatusAddr, 2);
-      appendFull(kStatusAddr, nrf_ota::kRecSwapped, 2, 0, 0, tail.size_new, tail.size_old,
-                 tail.sha_new, tail.sha_old);
+      if (!appendFull(kStatusAddr, nrf_ota::kRecSwapped, 2, 0, 0, tail.size_new,
+                      tail.size_old, tail.sha_new, tail.sha_old))
+        Stage0Halt();
     } else {
-      // Revert: the backup in QSPI holds the previous image.
-      appendProgress(kStatusAddr, 0);
-      if (!copyQspiToInternal(nrf_ota::kQspiBackupOff, kAppBase, tail.size_new)) {
-        Stage0Jump(kAppBase);
-        return;
+      // Revert: backup holds the previous image.
+      const uint32_t internalSize = kStatusAddr - kAppBase;
+      if (tail.size_new == 0 || tail.size_new > internalSize) Stage0Halt();
+      if (tail.progress < 1) {
+        if (!copyQspiToInternal(nrf_ota::kQspiBackupOff, kAppBase, tail.size_new))
+          Stage0Halt();
+        if (!appendProgress(kStatusAddr, 1)) Stage0Halt();
       }
-      appendProgress(kStatusAddr, 1);
-      appendFull(kStatusAddr, nrf_ota::kRecConfirm, 1, 0, 0, tail.size_new, tail.size_old,
-                 tail.sha_new, tail.sha_old);
+      if (!appendFull(kStatusAddr, nrf_ota::kRecConfirm, 1, 0, 0, tail.size_new,
+                      tail.size_old, tail.sha_new, tail.sha_old))
+        Stage0Halt();
     }
     Stage0Jump(kAppBase);
     return;
 #else
-    // Dual slot page swap with two 4 KB RAM buffers. The buffers live in app
-    // RAM that is unused before the app boots, so no backup is needed for the
-    // swap itself. Progress is journalled every 8 pages.
-    uint8_t* buf_a = (uint8_t*)0x20006000;
-    uint8_t* buf_b = (uint8_t*)0x20007000;
-    uint16_t progress = tail.progress;
-    for (uint16_t i = progress; i < nrf_ota::kSlotPages; i++) {
-      uint32_t a = nrf_ota::kSlotA + (uint32_t)i * nrf_ota::kPageSize;
-      uint32_t b = nrf_ota::kSlotB + (uint32_t)i * nrf_ota::kPageSize;
-      memcpy(buf_a, (const void*)a, nrf_ota::kPageSize);
-      memcpy(buf_b, (const void*)b, nrf_ota::kPageSize);
-      if (!nvmcErasePage(a)) { Stage0Jump(nrf_ota::kSlotA); return; }
-      if (!nvmcWrite(a, buf_b, nrf_ota::kPageSize)) { Stage0Jump(nrf_ota::kSlotA); return; }
-      if (!nvmcErasePage(b)) { Stage0Jump(nrf_ota::kSlotA); return; }
-      if (!nvmcWrite(b, buf_a, nrf_ota::kPageSize)) { Stage0Jump(nrf_ota::kSlotA); return; }
-      if ((i % 8) == 7) appendProgress(kStatusAddr, (uint16_t)(i + 1));
+    // Dual slot swap through one spare backup page. For each page the old
+    // Slot A page is first copied to the backup page and journaled, then the
+    // staged Slot B page is copied to Slot A and journaled, then the backup
+    // to Slot B and journaled. Each step is journaled before the next, so a
+    // crash redoes only the two copies from the last journal, never the
+    // backup and never a done page. Progress is 3*i+1 for backup done,
+    // 3*i+2 for B to A done and 3*i+3 for page done, so job start at 0 is
+    // distinct from page 0 backup done.
+    if (tail.size_new == 0 || tail.size_new > nrf_ota::kAppCapSize ||
+        tail.size_old == 0 || tail.size_old > nrf_ota::kAppCapSize)
+      Stage0Halt();
+    const uint32_t maxSize =
+        tail.size_new > tail.size_old ? tail.size_new : tail.size_old;
+    const uint16_t numPages =
+        (uint16_t)((maxSize + nrf_ota::kPageSize - 1) / nrf_ota::kPageSize);
+    if (numPages == 0 || numPages > nrf_ota::kAppCapPages) Stage0Halt();
+    const uint16_t resume = tail.progress;
+    for (uint16_t i = 0; i < numPages; i++) {
+      const uint16_t backupProg = (uint16_t)(3 * i + 1);
+      const uint16_t bToAProg = (uint16_t)(3 * i + 2);
+      const uint16_t doneProg = (uint16_t)(3 * i + 3);
+      if (resume >= doneProg) continue;
+      const bool backupDone = (resume >= backupProg);
+      const bool bToADone = (resume >= bToAProg);
+      const uint32_t a = nrf_ota::kSlotA + (uint32_t)i * nrf_ota::kPageSize;
+      const uint32_t b = nrf_ota::kSlotB + (uint32_t)i * nrf_ota::kPageSize;
+      if (!backupDone) {
+        if (!copyPage(nrf_ota::kDualBackupAddr, a)) Stage0Halt();
+        if (!appendProgress(kStatusAddr, backupProg)) Stage0Halt();
+      }
+      if (!bToADone) {
+        if (!copyPage(a, b)) Stage0Halt();
+        if (!appendProgress(kStatusAddr, bToAProg)) Stage0Halt();
+      }
+      if (!copyPage(b, nrf_ota::kDualBackupAddr)) Stage0Halt();
+      if (!appendProgress(kStatusAddr, doneProg)) Stage0Halt();
     }
-    appendFull(kStatusAddr, nrf_ota::kRecSwapped, nrf_ota::kSlotPages, tail.trial, 0,
-               tail.size_new, tail.size_old, tail.sha_new, tail.sha_old);
+    if (!appendFull(kStatusAddr, nrf_ota::kRecSwapped, (uint16_t)(3 * numPages),
+                    tail.trial, 0, tail.size_new, tail.size_old, tail.sha_new,
+                    tail.sha_old))
+      Stage0Halt();
     Stage0Jump(nrf_ota::kSlotA);
     return;
 #endif
   }
   if (tail.last_type == nrf_ota::kRecSwapped || tail.last_type == nrf_ota::kRecTrial) {
     uint16_t trial = (uint16_t)(tail.trial + 1);
-    if (trial >= nrf_ota::kMaxTrialBoots) {
+    if (trial > nrf_ota::kMaxTrialBoots) {
 #if defined(STAGE0_QSPI)
       // Automatic revert from the backup.
       spiInit();
-      appendFull(kStatusAddr, nrf_ota::kRecJob, 0, 0, 1, tail.size_old, tail.size_new,
-                 tail.sha_old, tail.sha_new);
-      copyQspiToInternal(nrf_ota::kQspiBackupOff, kAppBase, tail.size_old);
-      appendFull(kStatusAddr, nrf_ota::kRecConfirm, 0, 0, 0, tail.size_old, tail.size_new,
-                 tail.sha_old, tail.sha_new);
+      if (!appendFull(kStatusAddr, nrf_ota::kRecJob, 0, 0, 1, tail.size_old,
+                      tail.size_new, tail.sha_old, tail.sha_new))
+        Stage0Halt();
+      if (!copyQspiToInternal(nrf_ota::kQspiBackupOff, kAppBase, tail.size_old))
+        Stage0Halt();
+      if (!appendFull(kStatusAddr, nrf_ota::kRecConfirm, 0, 0, 0, tail.size_old,
+                      tail.size_new, tail.sha_old, tail.sha_new))
+        Stage0Halt();
 #else
-      appendFull(kStatusAddr, nrf_ota::kRecJob, 0, 0, 1, tail.size_old, tail.size_new,
-                 tail.sha_old, tail.sha_new);
+      // Automatic revert: swap back now, the same backup-page swap as a
+      // forward job with the roles already exchanged in the job record.
+      if (!appendFull(kStatusAddr, nrf_ota::kRecJob, 0, 0, 1, tail.size_old,
+                      tail.size_new, tail.sha_old, tail.sha_new))
+        Stage0Halt();
+      {
+        Tail j;
+        if (!scanJournal(kStatusAddr, j)) Stage0Halt();
+        const uint32_t maxSize =
+            j.size_new > j.size_old ? j.size_new : j.size_old;
+        const uint16_t numPages =
+            (uint16_t)((maxSize + nrf_ota::kPageSize - 1) / nrf_ota::kPageSize);
+        if (numPages == 0 || numPages > nrf_ota::kAppCapPages ||
+            j.size_new == 0 || j.size_new > nrf_ota::kAppCapSize ||
+            j.size_old == 0 || j.size_old > nrf_ota::kAppCapSize)
+          Stage0Halt();
+        // The job sits at progress 0, so every page still needs its backup.
+        for (uint16_t i = 0; i < numPages; i++) {
+          const uint32_t a = nrf_ota::kSlotA + (uint32_t)i * nrf_ota::kPageSize;
+          const uint32_t b = nrf_ota::kSlotB + (uint32_t)i * nrf_ota::kPageSize;
+          if (!copyPage(nrf_ota::kDualBackupAddr, a)) Stage0Halt();
+          if (!appendProgress(kStatusAddr, (uint16_t)(3 * i + 1))) Stage0Halt();
+          if (!copyPage(a, b)) Stage0Halt();
+          if (!appendProgress(kStatusAddr, (uint16_t)(3 * i + 2))) Stage0Halt();
+          if (!copyPage(b, nrf_ota::kDualBackupAddr)) Stage0Halt();
+          if (!appendProgress(kStatusAddr, (uint16_t)(3 * i + 3))) Stage0Halt();
+        }
+        if (!appendFull(kStatusAddr, nrf_ota::kRecConfirm, (uint16_t)(3 * numPages),
+                        0, 0, j.size_new, j.size_old, j.sha_new, j.sha_old))
+          Stage0Halt();
+      }
 #endif
     } else {
-      appendFull(kStatusAddr, nrf_ota::kRecTrial, tail.progress, trial, 0, tail.size_new,
-                 tail.size_old, tail.sha_new, tail.sha_old);
+      if (!appendFull(kStatusAddr, nrf_ota::kRecTrial, tail.progress, trial, 0,
+                      tail.size_new, tail.size_old, tail.sha_new, tail.sha_old))
+        Stage0Halt();
     }
     Stage0Jump(kAppBase);
     return;

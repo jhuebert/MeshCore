@@ -261,6 +261,9 @@ public:
 struct NrfStatusTail {
   bool empty = true;
   uint8_t last_type = 0;
+  uint8_t last_full_type = 0;
+  bool has_last_full = false;
+  uint8_t last_full_raw[nrf_ota::kFullLen] = {0};
   uint16_t last_seq = 0;
   uint32_t free_off = 0;
   uint16_t progress = 0;
@@ -307,6 +310,9 @@ static bool nrfScanStatus(uint32_t status_addr, NrfStatusTail& tail) {
       tail.size_old = nrf_ota::le32(page + off + nrf_ota::kFullSizeOldOff);
       memcpy(tail.sha_new, page + off + nrf_ota::kFullShaNewOff, 32);
       memcpy(tail.sha_old, page + off + nrf_ota::kFullShaOldOff, 32);
+      tail.last_full_type = type;
+      tail.has_last_full = true;
+      memcpy(tail.last_full_raw, page + off, nrf_ota::kFullLen);
     } else {
       break;
     }
@@ -327,11 +333,32 @@ static bool nrfAppendFull(uint32_t status_addr, uint8_t type, uint16_t progress,
   if (!nrfScanStatus(status_addr, tail)) return false;
   uint16_t seq = tail.empty ? 1 : (uint16_t)(tail.last_seq + 1);
   if (seq == 0) seq = 1;
+  uint8_t saved[nrf_ota::kFullLen];
+  bool has_saved = false;
   if (tail.free_off + nrf_ota::kFullLen > nrf_ota::kPageSize) {
+    if (tail.has_last_full) {
+      memcpy(saved, tail.last_full_raw, sizeof(saved));
+      has_saved = true;
+    }
     flash_nrf5x_flush();
     if (!flash_nrf5x_erase(status_addr)) return false;
     tail.free_off = 0;
-    seq = 1;
+    if (has_saved) {
+      uint8_t keep[sizeof(saved)];
+      memcpy(keep, saved, sizeof(keep));
+      nrf_ota::putLe16(keep + nrf_ota::kFullSeqOff, 1);
+      nrf_ota::putLe16(keep + nrf_ota::kFullProgressOff, tail.progress);
+      nrf_ota::sealFull(keep);
+      if (flash_nrf5x_write(status_addr, keep, (uint32_t)nrf_ota::kFullLen) !=
+          (int)nrf_ota::kFullLen) {
+        return false;
+      }
+      flash_nrf5x_flush();
+      tail.free_off = nrf_ota::kFullLen;
+      seq = 2;
+    } else {
+      seq = 1;
+    }
   }
   uint8_t rec[nrf_ota::kFullLen];
   memset(rec, 0, sizeof(rec));
@@ -383,29 +410,31 @@ class NrfSlotIo : public OtaSlotIo {
   }
 
 public:
-  uint32_t slotSize() const override { return nrf_ota::kSlotSize; }
-  uint32_t sourceSize() const override { return nrf_ota::kSlotSize; }
+  // The app is linked for 96 pages (0x60000). Page 96 of each slot is the
+  // Stage0 backup and must never be staged as image bytes.
+  uint32_t slotSize() const override { return nrf_ota::kAppCapSize; }
+  uint32_t sourceSize() const override { return nrf_ota::kAppCapSize; }
 
   bool beginWrite(uint32_t image_size) override {
-    if (image_size == 0 || image_size > nrf_ota::kSlotSize) return false;
+    if (image_size == 0 || image_size > nrf_ota::kAppCapSize) return false;
     _write_off = 0;
     _begun = true;
     return true;
   }
   bool append(const uint8_t* data, size_t len) override {
     if (!_begun || len == 0) return len == 0;
-    if ((uint64_t)_write_off + len > nrf_ota::kSlotSize) return false;
+    if ((uint64_t)_write_off + len > nrf_ota::kAppCapSize) return false;
     uint32_t addr = nrf_ota::kSlotB + _write_off;
     if (flash_nrf5x_write(addr, data, (uint32_t)len) != (int)len) return false;
     _write_off += (uint32_t)len;
     return true;
   }
   bool readSource(uint32_t off, uint8_t* out, size_t len) override {
-    if ((uint64_t)off + len > nrf_ota::kSlotSize) return false;
+    if ((uint64_t)off + len > nrf_ota::kAppCapSize) return false;
     return flash_nrf5x_read(out, nrf_ota::kSlotA + off, (uint32_t)len) == (int)len;
   }
   bool readStaged(uint32_t off, uint8_t* out, size_t len) override {
-    if ((uint64_t)off + len > nrf_ota::kSlotSize) return false;
+    if ((uint64_t)off + len > nrf_ota::kAppCapSize) return false;
     return flash_nrf5x_read(out, nrf_ota::kSlotB + off, (uint32_t)len) == (int)len;
   }
   bool endWrite() override {
@@ -468,6 +497,139 @@ public:
 
 #if defined(NRF52_OTA_QSPI)
 
+// Raw QSPI driver for the staged image. CustomLFS_QSPIFlash.begin() mounts and
+// can format a LittleFS disk over the whole chip, which would erase the OTA
+// backup area at 1 MB. The repeater uses InternalFS for its files and needs
+// raw access only, so this minimal driver inits the QSPI peripheral in SPI
+// mode and never mounts a filesystem. Same pin mapping and timing as
+// CustomLFS_QSPIFlash by design.
+static bool g_raw_qspi_init = false;
+static volatile bool g_raw_qspi_pending = false;
+static volatile bool g_raw_qspi_complete = false;
+static volatile nrfx_err_t g_raw_qspi_result = NRFX_SUCCESS;
+
+static void rawQspiEventHandler(nrfx_qspi_evt_t event, void* ctx) {
+  (void)ctx;
+  g_raw_qspi_pending = false;
+  g_raw_qspi_complete = true;
+  g_raw_qspi_result = (event == NRFX_QSPI_EVENT_DONE) ? NRFX_SUCCESS : NRFX_ERROR_INTERNAL;
+}
+
+static bool rawQspiWait(uint32_t timeout_ms) {
+  const uint32_t start = millis();
+  while (g_raw_qspi_pending && (uint32_t)(millis() - start) < timeout_ms) {
+    delay(1);
+    if (g_raw_qspi_complete) {
+      g_raw_qspi_pending = false;
+      return g_raw_qspi_result == NRFX_SUCCESS;
+    }
+  }
+  if (g_raw_qspi_complete) {
+    g_raw_qspi_pending = false;
+    return g_raw_qspi_result == NRFX_SUCCESS;
+  }
+  if (g_raw_qspi_pending) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_ERROR_TIMEOUT;
+    return false;
+  }
+  return g_raw_qspi_result == NRFX_SUCCESS;
+}
+
+static bool rawQspiWaitReady() {
+  const uint32_t timeout = millis() + 5000;
+  while (millis() < timeout) {
+    const uint32_t status = NRF_QSPI->STATUS;
+    if ((status & 0x08) == 0x08 && (status & 0x01000000) == 0) return true;
+    delay(1);
+  }
+  return false;
+}
+
+static bool rawQspiInit() {
+  if (g_raw_qspi_init) return true;
+#if defined(PIN_QSPI_SCK) && defined(PIN_QSPI_CS) && defined(PIN_QSPI_IO0) && defined(PIN_QSPI_IO1)
+  if (PIN_QSPI_SCK < 0 || PIN_QSPI_CS < 0 || PIN_QSPI_IO0 < 0 || PIN_QSPI_IO1 < 0)
+    return false;
+#else
+  return false;
+#endif
+  nrfx_qspi_config_t cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.pins.sck_pin = g_ADigitalPinMap[PIN_QSPI_SCK];
+  cfg.pins.csn_pin = g_ADigitalPinMap[PIN_QSPI_CS];
+  cfg.pins.io0_pin = g_ADigitalPinMap[PIN_QSPI_IO0];
+  cfg.pins.io1_pin = g_ADigitalPinMap[PIN_QSPI_IO1];
+#if defined(PIN_QSPI_IO2)
+  cfg.pins.io2_pin = g_ADigitalPinMap[PIN_QSPI_IO2];
+#else
+  cfg.pins.io2_pin = 0xFF;
+#endif
+#if defined(PIN_QSPI_IO3)
+  cfg.pins.io3_pin = g_ADigitalPinMap[PIN_QSPI_IO3];
+#else
+  cfg.pins.io3_pin = 0xFF;
+#endif
+  cfg.prot_if.readoc = NRF_QSPI_READOC_FASTREAD;
+  cfg.prot_if.writeoc = NRF_QSPI_WRITEOC_PP;
+  cfg.prot_if.addrmode = NRF_QSPI_ADDRMODE_24BIT;
+  cfg.prot_if.dpmconfig = false;
+  cfg.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV2;
+  cfg.phy_if.spi_mode = NRF_QSPI_MODE_0;
+  cfg.phy_if.dpmen = false;
+  if (nrfx_qspi_init(&cfg, rawQspiEventHandler, nullptr) != NRFX_SUCCESS) return false;
+  NVIC_SetPriority(QSPI_IRQn, 2);
+  NRF_QSPI->TASKS_ACTIVATE = 1;
+  if (!rawQspiWaitReady()) return false;
+  g_raw_qspi_init = true;
+  return true;
+}
+
+static bool rawQspiRead(uint32_t addr, void* buffer, uint32_t size) {
+  if (!rawQspiInit() || buffer == nullptr || size == 0 || g_raw_qspi_pending)
+    return false;
+  g_raw_qspi_pending = true;
+  g_raw_qspi_complete = false;
+  g_raw_qspi_result = NRFX_ERROR_BUSY;
+  if (nrfx_qspi_read(buffer, size, addr) != NRFX_SUCCESS) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_SUCCESS;
+    return false;
+  }
+  return rawQspiWait(5000);
+}
+
+static bool rawQspiWrite(uint32_t addr, const void* buffer, uint32_t size) {
+  if (!rawQspiInit() || buffer == nullptr || size == 0 || g_raw_qspi_pending)
+    return false;
+  g_raw_qspi_pending = true;
+  g_raw_qspi_complete = false;
+  g_raw_qspi_result = NRFX_ERROR_BUSY;
+  if (nrfx_qspi_write(buffer, size, addr) != NRFX_SUCCESS) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_SUCCESS;
+    return false;
+  }
+  return rawQspiWait(10000);
+}
+
+static bool rawQspiErase(uint32_t addr) {
+  if (!rawQspiInit() || g_raw_qspi_pending) return false;
+  g_raw_qspi_pending = true;
+  g_raw_qspi_complete = false;
+  g_raw_qspi_result = NRFX_ERROR_BUSY;
+  if (nrfx_qspi_erase(NRF_QSPI_ERASE_LEN_4KB, addr) != NRFX_SUCCESS) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_SUCCESS;
+    return false;
+  }
+  return rawQspiWait(30000);
+}
+
 // Staging in external QSPI flash. The running image lives in the single
 // internal slot at the app base; the staged image is streamed to the QSPI
 // staged area. At apply the app appends a copy job to the internal status
@@ -476,12 +638,13 @@ public:
 // is only needed here because the internal slot is single.
 class QspiSlotIo : public OtaSlotIo {
   uint32_t _write_off = 0;
+  uint32_t _erased_up_to = 0;
   bool _begun = false;
   bool _qspi_ready = false;
 
   bool qspiReady() {
     if (_qspi_ready) return true;
-    if (!QSPIFlash.begin()) return false;
+    if (!rawQspiInit()) return false;
     _qspi_ready = true;
     return true;
   }
@@ -504,19 +667,16 @@ public:
   // inward starting at __app_base with no bound, so an arm above this size
   // would overwrite the status page mid-copy.
   uint32_t slotSize() const override { return internalSize(); }
-  uint32_t sourceSize() const override {
-    uint32_t base = (uint32_t)&__app_base;
-    uint32_t size = nrf_ota::kQspiStatusAddr - base;
-    return size;
-  }
+  uint32_t sourceSize() const override { return internalSize(); }
 
   bool beginWrite(uint32_t image_size) override {
     if (image_size == 0 || image_size > internalSize()) return false;
     if (!qspiReady()) return false;
-    for (uint32_t off = 0; off < image_size; off += nrf_ota::kPageSize) {
-      if (!QSPIFlash.rawErase(nrf_ota::kQspiStagedOff + off)) return false;
-    }
+    // Erase lazily on append. Pre-erasing the whole image would block the
+    // mesh for tens of seconds, and an aborted session must not have
+    // already erased the backup.
     _write_off = 0;
+    _erased_up_to = 0;
     _begun = true;
     return true;
   }
@@ -525,7 +685,15 @@ public:
     if (len == 0) return true;
     if ((uint64_t)_write_off + len > internalSize()) return false;
     if (!qspiReady()) return false;
-    if (!QSPIFlash.rawWrite(nrf_ota::kQspiStagedOff + _write_off, data, (uint32_t)len)) {
+    const uint32_t need_end = _write_off + (uint32_t)len;
+    if (need_end > _erased_up_to) {
+      const uint32_t first = _erased_up_to & ~0xFFFu;
+      for (uint32_t s = first; s < need_end; s += nrf_ota::kPageSize) {
+        if (!rawQspiErase(nrf_ota::kQspiStagedOff + s)) return false;
+      }
+      _erased_up_to = (need_end + nrf_ota::kPageSize - 1) & ~0xFFFu;
+    }
+    if (!rawQspiWrite(nrf_ota::kQspiStagedOff + _write_off, data, (uint32_t)len)) {
       return false;
     }
     _write_off += (uint32_t)len;
@@ -538,7 +706,7 @@ public:
   bool readStaged(uint32_t off, uint8_t* out, size_t len) override {
     if ((uint64_t)off + len > internalSize()) return false;
     if (!qspiReady()) return false;
-    return QSPIFlash.rawRead(nrf_ota::kQspiStagedOff + off, out, (uint32_t)len);
+    return rawQspiRead(nrf_ota::kQspiStagedOff + off, out, (uint32_t)len);
   }
   bool endWrite() override {
     if (!_begun) return false;
@@ -547,6 +715,7 @@ public:
   }
   void abortWrite() override {
     _write_off = 0;
+    _erased_up_to = 0;
     _begun = false;
   }
   bool setInactiveAsBoot() override { return false; }
@@ -633,9 +802,10 @@ static uint32_t runningImageLength(OtaSlotIo* io) {
   uint32_t data_len = (uint32_t)&__data_end__ - (uint32_t)&__data_start__;
   uint32_t len = text_len + data_len;
 #if defined(NRF52_OTA)
-  if (len == 0 || len > nrf_ota::kSlotSize) return 0;
+  if (len == 0 || len > nrf_ota::kAppCapSize) return 0;
 #else
-  if (len == 0 || len > nrf_ota::kQspiMaxSize) return 0;
+  const uint32_t inner = nrf_ota::kQspiStatusAddr - (uint32_t)&__app_base;
+  if (len == 0 || len > inner) return 0;
 #endif
   return len;
 #else
@@ -747,6 +917,15 @@ void OtaUpdate::begin(FILESYSTEM* fs, BatteryGate* gate, mesh::MainBoard* board,
 bool OtaUpdate::adoptPendVerdict() {
   uint16_t nonce;
   if (!readPend(&nonce, nullptr)) return false;
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  // An orphan pend (power lost after the marker write but before the swap
+  // job landed) must not owe a verdict. If the loader expects no new image,
+  // clear it and stay on the old image.
+  if (_io != nullptr && !_io->expectedRunning(nullptr, nullptr)) {
+    deletePend();
+    return false;
+  }
+#endif
   _health_pending = true;
   _health_nonce = nonce;
   return true;
@@ -1708,14 +1887,13 @@ bool OtaUpdate::abortCommand(char* reply) {
 }
 
 bool OtaUpdate::rollbackCommand(char* reply) {
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
   // A swap job written mid staging would try to swap the running image with
-  // a partial image. Abort the staging first, as the online path requires.
-  if (_state == State::Staging) {
+  // a partial image. From Ready the staged slot holds the new image, so
+  // rollback there would promote it instead of reverting. Abort first.
+  if (_state == State::Staging || _state == State::Ready) {
     cliSay(reply, "Err - staging busy; abort first");
     return false;
   }
-#endif
   deletePend();                       // no health check pending on the other image
   if (!flipToPreviousAndReboot(_io, _board)) {
     cliSay(reply, "Err - could not set boot partition");

@@ -1,4 +1,4 @@
-// NrfOtaLayout.h — shared nRF52 OTA flash layout and status page record.
+// NrfOtaLayout.h - shared nRF52 OTA flash layout and status page record.
 //
 // This header is the single home for the fork's nRF52 OTA addresses and the
 // append journal record format. It is included by the app (OtaUpdate.cpp via
@@ -50,12 +50,19 @@ constexpr uint32_t kSlotPages = 98;
 constexpr uint32_t kSlotSize = kSlotPages * kPageSize;
 constexpr uint32_t kAppCapPages = 96;
 constexpr uint32_t kAppCapSize = kAppCapPages * kPageSize;
+// Dual slot swap uses one spare page beyond the app cap as a crash-safe
+// backup for the in-flight page. The app cap is 96 pages inside a 98 page
+// slot, so page 96 of Slot B is never image data.
+constexpr uint32_t kDualBackupAddr = kSlotB + kAppCapPages * kPageSize;
 // QSPI single slot track. The internal app base is the linker ORIGIN
-// (0x26000 or 0x27000), exported as __app_base so the running length is the
-// same on both SoftDevice versions. kQspiMaxSize is the staged region size
+// (0x27000 for S140 v6 or 0x28000 for v7), one page after Stage0,
+// exported as __app_base so the running length is the same on both
+// SoftDevice versions. kQspiMaxSize is the staged region size
 // in external flash; the usable staged size is the internal slot
 // (kQspiStatusAddr minus __app_base), which is smaller, so slotSize()
 // reports the internal slot and Stage0 never copies past the status page.
+// QSPI needs 2 MB of external flash (staged at 0 plus backup at 1 MB).
+// Boards with 1 MB flash (IS25LP080D) use dual slot instead.
 constexpr uint32_t kQspiStatusAddr = 0xEC000;
 constexpr uint32_t kQspiStagedOff = 0;
 constexpr uint32_t kQspiBackupOff = 1048576;
