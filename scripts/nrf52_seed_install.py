@@ -87,8 +87,8 @@ def bootstrap() -> None:
                 "install",
                 "--disable-pip-version-check",
                 "-q",
-                "pyserial",
-                "adafruit-nrfutil",
+                "pyserial==3.5",
+                "adafruit-nrfutil==0.5.3.post16",
             ]
         )
     env = dict(os.environ)
