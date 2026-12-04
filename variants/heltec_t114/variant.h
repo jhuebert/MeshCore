@@ -101,6 +101,14 @@
 
 #define EXTERNAL_FLASH_DEVICES MX25R1635F
 #define EXTERNAL_FLASH_USE_QSPI
+// QSPI flash pins from the Meshtastic T114 variant. The P1 pins map to
+// Arduino indices 44 to 47; P0.5 and P0.7 are the WP and HOLD lines.
+#define PIN_QSPI_SCK            46
+#define PIN_QSPI_CS             47
+#define PIN_QSPI_IO0            44
+#define PIN_QSPI_IO1            45
+#define PIN_QSPI_IO2            7
+#define PIN_QSPI_IO3            5
 
 ////////////////////////////////////////////////////////////////////////////////
 // Lora

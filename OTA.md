@@ -140,12 +140,12 @@ The app remains the normal way to run an update.
 
 ## nRF52 repeaters
 
-nRF52 repeaters split by storage. Boards with external QSPI flash (25 of 40
-variants, including the SenseCAP P1) keep the full feature set with a single
-internal app slot: the app stages the new image in QSPI and Stage0 copies it
-inward at the next boot. Boards without QSPI flash (13 variants plus two SPI
-flash boards that use the dual track) use a stripped dual slot: `-Oz`, no
-display, no GPS and no BSEC IAQ, so the image fits the 96 page cap. GPS clock
+nRF52 repeaters split by storage. Boards with external QSPI flash (the QSPI
+targets in `ota_targets.ini`, including the SenseCAP P1) keep the full feature
+set with a single internal app slot: the app stages the new image in QSPI and
+Stage0 copies it inward at the next boot. Boards without QSPI flash use a
+stripped dual slot: `-Oz`, no display, no GPS and no BSEC IAQ, so the image
+fits the 96 page cap. GPS clock
 setting is replaced by mesh clock sync, and raw BME680 telemetry stays
 available without BSEC. The phone side and the `ota` CLI are identical on
 both tracks, and the wire format does not change.

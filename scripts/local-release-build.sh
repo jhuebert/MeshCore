@@ -268,13 +268,18 @@ EOF
           qspi_cs=$(grep -oE 'PIN_QSPI_CS[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
           qspi_io0=$(grep -oE 'PIN_QSPI_IO0[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
           qspi_io1=$(grep -oE 'PIN_QSPI_IO1[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
+          qspi_io2=$(grep -oE 'PIN_QSPI_IO2[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
+          qspi_io3=$(grep -oE 'PIN_QSPI_IO3[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
           [[ $qspi_sck =~ ^[0-9]+$ && $qspi_cs =~ ^[0-9]+$ && $qspi_io0 =~ ^[0-9]+$ && $qspi_io1 =~ ^[0-9]+$ ]] \
             || die "no QSPI pins in $vardir/variant.h for $target"
+          extra=()
+          [[ $qspi_io2 =~ ^[0-9]+$ ]] && extra+=("$qspi_io2")
+          [[ $qspi_io3 =~ ^[0-9]+$ ]] && extra+=("$qspi_io3")
           # The app indexes the Arduino pin map; bare Stage0 needs physical GPIOs.
           elf=".pio/build/$target/firmware.elf"
           "$arm-nm" -S "$elf" > "$stage0dir/symbols"
-          "$arm-objcopy" -j .text -O binary "$elf" "$stage0dir/app-text.bin"
-          gpio=$(python3 - "$stage0dir" "$qspi_sck" "$qspi_cs" "$qspi_io0" "$qspi_io1" <<'PY'
+          "$arm-objcopy" -O binary "$elf" "$stage0dir/app-flash.bin"
+          gpio=$(python3 - "$stage0dir" "$qspi_sck" "$qspi_cs" "$qspi_io0" "$qspi_io1" "${extra[@]}" <<'PY'
 import struct
 import sys
 from pathlib import Path
@@ -285,18 +290,18 @@ symbols = {fields[-1]: fields for line in (directory / 'symbols').read_text().sp
 app_base = int(symbols['__app_base'][0], 16)
 address, size = (int(field, 16) for field in symbols['g_ADigitalPinMap'][:2])
 offset = address - app_base
-text = (directory / 'app-text.bin').read_bytes()
+flash = (directory / 'app-flash.bin').read_bytes()
 pins = [int(arg) for arg in sys.argv[2:]]
-if offset < 0 or offset + size > len(text) or any(pin * 4 >= size for pin in pins):
+if offset < 0 or offset + size > len(flash) or any(pin * 4 >= size for pin in pins):
     sys.exit('QSPI pin map does not fit in the app image')
-physical_pins = [struct.unpack_from('<I', text, offset + pin * 4)[0] for pin in pins]
-if len(set(physical_pins)) != 4 or any(pin > 47 for pin in physical_pins):
+physical_pins = [struct.unpack_from('<I', flash, offset + pin * 4)[0] for pin in pins]
+if len(set(physical_pins)) != len(pins) or any(pin > 47 for pin in physical_pins):
     sys.exit('invalid physical QSPI GPIOs')
 print(*physical_pins)
 PY
           ) || die "could not resolve Stage0 QSPI GPIOs for $target"
-          read -r qspi_sck qspi_cs qspi_io0 qspi_io1 <<< "$gpio"
-          make -C "$stage0dir" SD=$sd TRACK=qspi QSPI_SCK=$qspi_sck QSPI_CS=$qspi_cs QSPI_IO0=$qspi_io0 QSPI_IO1=$qspi_io1
+          read -r qspi_sck qspi_cs qspi_io0 qspi_io1 qspi_io2 qspi_io3 <<< "$gpio"
+          make -C "$stage0dir" SD=$sd TRACK=qspi QSPI_SCK=$qspi_sck QSPI_CS=$qspi_cs QSPI_IO0=$qspi_io0 QSPI_IO1=$qspi_io1 QSPI_IO2="$qspi_io2" QSPI_IO3="$qspi_io3"
         else
           make -C "$stage0dir" SD=$sd TRACK=dual
         fi

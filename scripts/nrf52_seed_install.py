@@ -49,6 +49,7 @@ def bootstrap() -> None:
         return
     try:
         import serial  # noqa: F401
+        import nordicsemi  # noqa: F401
         return
     except ImportError:
         pass

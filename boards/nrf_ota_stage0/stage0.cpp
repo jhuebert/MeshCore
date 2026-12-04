@@ -162,6 +162,12 @@ struct Stage0JournalFlash {
 #ifndef PIN_QSPI_IO1
 #define PIN_QSPI_IO1 24
 #endif
+#ifndef PIN_QSPI_IO2
+#define PIN_QSPI_IO2 0xFFFFFFFFu
+#endif
+#ifndef PIN_QSPI_IO3
+#define PIN_QSPI_IO3 0xFFFFFFFFu
+#endif
 
 // GPIO P0 registers per nrf52.h. The 321 word reserved block means the live
 // registers start at +0x504. P1 is +0x10000 from P0.
@@ -191,6 +197,15 @@ static void spiInit() {
   gpioReg(kGpioDirSet, PIN_QSPI_SCK) = 1u << (PIN_QSPI_SCK % 32);
   gpioReg(kGpioDirSet, PIN_QSPI_CS) = 1u << (PIN_QSPI_CS % 32);
   gpioReg(kGpioDirSet, PIN_QSPI_IO0) = 1u << (PIN_QSPI_IO0 % 32);
+#if PIN_QSPI_IO2 != 0xFFFFFFFFu
+  // WP must be high while programming, and HOLD must be high in SPI mode.
+  pinOut(PIN_QSPI_IO2, true);
+  gpioReg(kGpioDirSet, PIN_QSPI_IO2) = 1u << (PIN_QSPI_IO2 % 32);
+#endif
+#if PIN_QSPI_IO3 != 0xFFFFFFFFu
+  pinOut(PIN_QSPI_IO3, true);
+  gpioReg(kGpioDirSet, PIN_QSPI_IO3) = 1u << (PIN_QSPI_IO3 % 32);
+#endif
 }
 
 static uint8_t spiTransfer(uint8_t b) {
@@ -238,7 +253,7 @@ static bool qspiEraseSector(uint32_t addr) {
   return qspiWaitReady();
 }
 
-static void qspiRead(uint32_t addr, uint8_t* buf, size_t len) {
+static bool qspiRead(uint32_t addr, uint8_t* buf, size_t len) {
   pinOut(PIN_QSPI_CS, false);
   spiTransfer(0x03);
   spiTransfer((addr >> 16) & 0xFF);
@@ -246,6 +261,7 @@ static void qspiRead(uint32_t addr, uint8_t* buf, size_t len) {
   spiTransfer(addr & 0xFF);
   for (size_t i = 0; i < len; i++) buf[i] = spiTransfer(0xFF);
   pinOut(PIN_QSPI_CS, true);
+  return true;
 }
 
 static bool qspiProgram(uint32_t addr, const uint8_t* buf, size_t len) {
@@ -269,8 +285,9 @@ static bool copyQspiToInternal(uint32_t qspi_off, uint32_t internal_addr, uint32
     if (!nvmcErasePage(internal_page)) return false;
     for (uint32_t done = 0; done < page; done += 256) {
       size_t n = page - done < 256 ? page - done : 256;
-      qspiRead(qspi_off + off + done, buf, n);
+      if (!qspiRead(qspi_off + off + done, buf, n)) return false;
       if (!nvmcWrite(internal_addr + off + done, buf, n)) return false;
+      if (memcmp((const void*)(internal_addr + off + done), buf, n) != 0) return false;
     }
   }
   return true;
@@ -286,6 +303,8 @@ static bool copyInternalToQspi(uint32_t internal_addr, uint32_t qspi_off, uint32
       size_t n = page - done < 256 ? page - done : 256;
       memcpy(buf, (const void*)(internal_addr + off + done), n);
       if (!qspiProgram(qspi_off + off + done, buf, n)) return false;
+      if (!qspiRead(qspi_off + off + done, buf, n)) return false;
+      if (memcmp(buf, (const void*)(internal_addr + off + done), n) != 0) return false;
     }
   }
   return true;
