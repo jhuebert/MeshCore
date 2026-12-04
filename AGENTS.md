@@ -527,7 +527,7 @@ Fork-owned files (free to edit):
 - `FILTER.md`, `FLEET.md`, `BATTERY.md`, `MESHCLOCK.md`, `POWER.md`,
   `RADIO2.md`, `MQTT_OBSERVER.md`, `ONLINE_OTA.md`
 - `scripts/local-release-build.sh`, `scripts/rename-ota-assets.py`,
-  `scripts/tests/`
+  `scripts/nrf52_seed_install.py`, `scripts/tests/`
 - `.github/workflows/filter-release.yml`, `sync-upstream.yml`,
   `.github/workflows/promote-stable.yml`
 - `.github/actions/open-conflict-issue/` (`setup-build-environment/` next to

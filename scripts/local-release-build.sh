@@ -303,13 +303,26 @@ PY
         (( $(wc -c <"$stage0dir/stage0_${sd}_${track}.bin") <= 4096 )) \
           || die "Stage0 for $target exceeds one 4 KB page"
         "$HOME/.platformio/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi-objcopy" -O ihex "$stage0dir/stage0.elf" "$stage0dir/stage0.hex"
-        # uf2conv stops at the first hex EOF record, so strip both and add one
+        # Strip both hex EOF records and add one; the seed package reads the merged image.
         (grep -h -v ':00000001FF' "$stage0dir/stage0.hex" ".pio/build/$target/firmware.hex"; printf ':00000001FF\n') > "$stage0dir/merged.hex"
-        python3 bin/uf2conv/uf2conv.py "$stage0dir/merged.hex" -c -o ".pio/build/$target/firmware-merged.uf2" -f 0xADA52840 1>&2
-        cp ".pio/build/$target/firmware-merged.uf2" "out/${file_base}-merged.uf2"
+        # Remove older asset shapes for this version so a rerun cannot upload
+        # an app-only zip or a UF2 seed by accident.
+        rm -f "out/${file_base}.zip" "out/${file_base}.uf2" \
+              "out/${file_base}-merged.zip" "out/${file_base}-merged.uf2"
+        # Serial DFU seed package. The app-only firmware.zip is not a seed:
+        # flashing it would write the app at the DFU bank start without Stage0.
+        case $sd in
+          v6) sd_req=0x00B6 ;;
+          v7) sd_req=0x0123 ;;
+          *) die "no DFU SoftDevice id for $sd" ;;
+        esac
+        nrfutil_py="$HOME/.platformio/packages/tool-adafruit-nrfutil/adafruit-nrfutil.py"
+        [[ -f $nrfutil_py ]] || die "adafruit-nrfutil is missing for $target"
+        "$arm-objcopy" -I ihex -O binary --gap-fill 0xFF "$stage0dir/merged.hex" "$stage0dir/merged.bin"
+        python3 "$nrfutil_py" dfu genpkg --dev-type 0x0052 --sd-req "$sd_req" \
+          --application "$stage0dir/merged.bin" "out/${file_base}-seed.zip"
         rm -rf "$stage0dir"
         trap - EXIT
-        cp ".pio/build/$target/firmware.zip" "out/${file_base}.zip" 2>/dev/null || true
         "$arm-objcopy" -O binary ".pio/build/$target/firmware.elf" "out/${file_base}.bin"
       else
         python3 bin/uf2conv/uf2conv.py ".pio/build/$target/firmware.hex" -c -o ".pio/build/$target/firmware.uf2" -f 0xADA52840 1>&2
@@ -330,11 +343,8 @@ PY
   # a target that compiled but produced no artifact would otherwise upload
   # nothing and surface only as a confusing gh error later
   shopt -s nullglob
-  artifacts=(out/${file_base}.*)
+  artifacts=(out/${file_base}.* out/${file_base}-seed.*)
   shopt -u nullglob
-  if [[ -f out/${file_base}-merged.bin ]]; then
-    artifacts+=(out/${file_base}-merged.bin)
-  fi
   if ((${#artifacts[@]} == 0)); then
     echo "ERROR: no artifacts produced for $target" >&2
     exit 1
@@ -700,6 +710,11 @@ mins=$(( (SECONDS - start) / 60 ))
 info "built $n_ok/$total in ${mins}m; artifacts: $build_dir/out"
 resource_report
 if [[ $UPLOAD == 1 ]]; then
+  # One shared installer for every nRF52 OTA target, uploaded once.
+  gh release upload "$tag" --repo "$release_repo" --clobber \
+    "$build_dir/scripts/nrf52_seed_install.py" \
+    >>"$state_dir/logs/installer-upload.log" 2>&1 \
+    || info "installer upload failed (see $state_dir/logs/installer-upload.log)"
   info "uploaded $n_up to $tag ($n_upfail upload failures)"
   n_assets=$(gh release view "$tag" --repo "$release_repo" --json assets --jq '.assets | length')
   info "release now has $n_assets assets"

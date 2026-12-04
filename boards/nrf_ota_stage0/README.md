@@ -27,10 +27,12 @@ make -C boards/nrf_ota_stage0 SD=v6 TRACK=dual
 make -C boards/nrf_ota_stage0 SD=v7 TRACK=qspi QSPI_SCK=21 QSPI_CS=22 QSPI_IO0=23 QSPI_IO1=24
 ```
 
-Releases ship one `<Board>_repeater_ota-v<version>-merged.uf2` per board:
-Stage0 at the SoftDevice end plus the seed app at `0x29000` (dual) or
-one page after Stage0 (QSPI). Install it once over USB. Later LoRa OTA needs
-no further Stage0 install. The app never writes Stage0.
+Releases ship a `<Board>_repeater_ota-v<version>-seed.zip` serial DFU seed and
+the `.bin` OTA image. The seed contains Stage0
+at the SoftDevice end plus the app at `0x29000` (dual) or one page after
+Stage0 (QSPI). Install it once over USB serial DFU with
+`scripts/nrf52_seed_install.py`. Later LoRa OTA needs no further Stage0
+install. The app never writes Stage0.
 
 If a UF2 drag returns to DFU before Stage0 runs, the bootloader settings page
 still describes the previous image. A UF2 write does not refresh that page.
@@ -43,7 +45,7 @@ Open the app CDC port at 1200 baud, toggle DTR, and close it. The node
 re-enumerates in serial-only DFU. Then flash a seed:
 
 ```sh
-adafruit-nrfutil dfu serial -p /dev/ttyACM0 -b 115200 --singlebank -pkg seed.zip
+adafruit-nrfutil dfu serial -p /dev/ttyACM0 -b 115200 --singlebank -pkg <Board>_repeater_ota-v<version>-seed.zip
 ```
 
 Bench status: the dual-slot path is validated on the T1000-E for a full LoRa
