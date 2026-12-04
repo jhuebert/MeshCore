@@ -255,138 +255,20 @@ public:
 
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
 
-// Shared nRF52 status journal. Both slot backends append the same record
-// format from NrfOtaLayout.h; only the page address differs (0x28000 for
-// dual slot, 0xEC000 for QSPI single slot).
-struct NrfStatusTail {
-  bool empty = true;
-  uint8_t last_type = 0;
-  uint8_t last_full_type = 0;
-  bool has_last_full = false;
-  uint8_t last_full_raw[nrf_ota::kFullLen] = {0};
-  uint16_t last_seq = 0;
-  uint32_t free_off = 0;
-  uint16_t progress = 0;
-  uint16_t trial = 0;
-  uint8_t dir = 0;
-  uint32_t size_new = 0;
-  uint32_t size_old = 0;
-  uint8_t sha_new[32] = {0};
-  uint8_t sha_old[32] = {0};
-};
+struct NrfJournalFlash {
+  uint32_t addresses[2];
 
-static bool nrfScanStatus(uint32_t status_addr, NrfStatusTail& tail) {
-  tail = NrfStatusTail();
-  uint8_t* page = (uint8_t*)malloc(nrf_ota::kPageSize);
-  if (page == nullptr) return false;
-  if (flash_nrf5x_read(page, status_addr, nrf_ota::kPageSize) !=
-      (int)nrf_ota::kPageSize) {
-    free(page);
-    return false;
-  }
-  uint32_t off = 0;
-  while (off + 4 <= nrf_ota::kPageSize) {
-    if (page[off] == 0xFF && page[off + 1] == 0xFF && page[off + 2] == 0xFF &&
-        page[off + 3] == 0xFF) {
-      break;
-    }
-    if (page[off] != nrf_ota::kMagic0 || page[off + 1] != nrf_ota::kMagic1) break;
-    uint8_t type = page[off + 2];
-    size_t len = (type == nrf_ota::kRecProgress) ? nrf_ota::kProgressLen : nrf_ota::kFullLen;
-    if (off + len > nrf_ota::kPageSize) break;
-    bool ok = (type == nrf_ota::kRecProgress) ? nrf_ota::verifyProgress(page + off)
-                                              : nrf_ota::verifyFull(page + off);
-    if (!ok) break;
-    if (type == nrf_ota::kRecProgress) {
-      tail.last_seq = nrf_ota::le16(page + off + nrf_ota::kProgressSeqOff);
-      tail.progress = nrf_ota::le16(page + off + nrf_ota::kProgressPagesOff);
-    } else if (type == nrf_ota::kRecJob || type == nrf_ota::kRecSwapped ||
-               type == nrf_ota::kRecTrial || type == nrf_ota::kRecConfirm) {
-      tail.last_seq = nrf_ota::le16(page + off + nrf_ota::kFullSeqOff);
-      tail.progress = nrf_ota::le16(page + off + nrf_ota::kFullProgressOff);
-      tail.trial = nrf_ota::le16(page + off + nrf_ota::kFullTrialOff);
-      tail.dir = page[off + nrf_ota::kFullDirOff];
-      tail.size_new = nrf_ota::le32(page + off + nrf_ota::kFullSizeNewOff);
-      tail.size_old = nrf_ota::le32(page + off + nrf_ota::kFullSizeOldOff);
-      memcpy(tail.sha_new, page + off + nrf_ota::kFullShaNewOff, 32);
-      memcpy(tail.sha_old, page + off + nrf_ota::kFullShaOldOff, 32);
-      tail.last_full_type = type;
-      tail.has_last_full = true;
-      memcpy(tail.last_full_raw, page + off, nrf_ota::kFullLen);
-    } else {
-      break;
-    }
-    tail.empty = false;
-    tail.last_type = type;
-    off += (uint32_t)len;
-  }
-  tail.free_off = off;
-  free(page);
-  return true;
-}
-
-static bool nrfAppendFull(uint32_t status_addr, uint8_t type, uint16_t progress,
-                          uint16_t trial, uint8_t dir, uint32_t size_new,
-                          uint32_t size_old, const uint8_t sha_new[32],
-                          const uint8_t sha_old[32]) {
-  NrfStatusTail tail;
-  if (!nrfScanStatus(status_addr, tail)) return false;
-  uint16_t seq = tail.empty ? 1 : (uint16_t)(tail.last_seq + 1);
-  if (seq == 0) seq = 1;
-  uint8_t saved[nrf_ota::kFullLen];
-  bool has_saved = false;
-  if (tail.free_off + nrf_ota::kFullLen > nrf_ota::kPageSize) {
-    if (tail.has_last_full) {
-      memcpy(saved, tail.last_full_raw, sizeof(saved));
-      has_saved = true;
-    }
+  const uint8_t* page(unsigned index) const { return (const uint8_t*)addresses[index]; }
+  bool erase(unsigned index) {
     flash_nrf5x_flush();
-    if (!flash_nrf5x_erase(status_addr)) return false;
-    tail.free_off = 0;
-    if (has_saved) {
-      uint8_t keep[sizeof(saved)];
-      memcpy(keep, saved, sizeof(keep));
-      nrf_ota::putLe16(keep + nrf_ota::kFullSeqOff, 1);
-      nrf_ota::putLe16(keep + nrf_ota::kFullProgressOff, tail.progress);
-      nrf_ota::sealFull(keep);
-      if (flash_nrf5x_write(status_addr, keep, (uint32_t)nrf_ota::kFullLen) !=
-          (int)nrf_ota::kFullLen) {
-        return false;
-      }
-      flash_nrf5x_flush();
-      tail.free_off = nrf_ota::kFullLen;
-      seq = 2;
-    } else {
-      seq = 1;
-    }
+    return flash_nrf5x_erase(addresses[index]);
   }
-  uint8_t rec[nrf_ota::kFullLen];
-  memset(rec, 0, sizeof(rec));
-  rec[0] = nrf_ota::kMagic0;
-  rec[1] = nrf_ota::kMagic1;
-  rec[2] = type;
-  rec[3] = nrf_ota::kVersion;
-  nrf_ota::putLe16(rec + nrf_ota::kFullSeqOff, seq);
-  nrf_ota::putLe16(rec + nrf_ota::kFullProgressOff, progress);
-  nrf_ota::putLe16(rec + nrf_ota::kFullTrialOff, trial);
-  rec[nrf_ota::kFullDirOff] = dir;
-  rec[nrf_ota::kFullPadOff] = 0;
-  nrf_ota::putLe32(rec + nrf_ota::kFullSizeNewOff, size_new);
-  nrf_ota::putLe32(rec + nrf_ota::kFullSizeOldOff, size_old);
-  memcpy(rec + nrf_ota::kFullShaNewOff, sha_new, 32);
-  memcpy(rec + nrf_ota::kFullShaOldOff, sha_old, 32);
-  nrf_ota::sealFull(rec);
-  uint32_t addr = status_addr + tail.free_off;
-  if (flash_nrf5x_write(addr, rec, (uint32_t)nrf_ota::kFullLen) != (int)nrf_ota::kFullLen) {
-    return false;
+  bool write(unsigned index, size_t off, const uint8_t* rec, size_t len) {
+    if (flash_nrf5x_write(addresses[index] + off, rec, len) != (int)len) return false;
+    flash_nrf5x_flush();
+    return true;
   }
-  flash_nrf5x_flush();
-  uint8_t back[nrf_ota::kFullLen];
-  if (flash_nrf5x_read(back, addr, (uint32_t)nrf_ota::kFullLen) != (int)nrf_ota::kFullLen) {
-    return false;
-  }
-  return nrf_ota::verifyFull(back);
-}
+};
 
 #if defined(NRF52_OTA)
 
@@ -400,13 +282,14 @@ class NrfSlotIo : public OtaSlotIo {
   uint32_t _write_off = 0;
   bool _begun = false;
 
-  bool scanStatus(NrfStatusTail& tail) { return nrfScanStatus(nrf_ota::kStatusAddr, tail); }
+  nrf_ota::Journal<NrfJournalFlash> journal{NrfJournalFlash{
+      {nrf_ota::kStatusAddr, nrf_ota::kDualStatusSpareAddr}}};
 
   bool appendFull(uint8_t type, uint16_t progress, uint16_t trial, uint8_t dir,
                   uint32_t size_new, uint32_t size_old, const uint8_t sha_new[32],
                   const uint8_t sha_old[32]) {
-    return nrfAppendFull(nrf_ota::kStatusAddr, type, progress, trial, dir, size_new, size_old,
-                         sha_new, sha_old);
+    return journal.appendFull(type, progress, trial, dir, size_new, size_old, sha_new, sha_old,
+                              true);
   }
 
 public:
@@ -457,8 +340,8 @@ public:
     return appendFull(nrf_ota::kRecJob, 0, 0, 0, new_size, old_size, new_sha, old_sha);
   }
   bool requestBootPrevious() override {
-    NrfStatusTail tail;
-    if (!scanStatus(tail)) return false;
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
     if (tail.empty) return false;
     if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial &&
         tail.last_type != nrf_ota::kRecConfirm) {
@@ -470,8 +353,8 @@ public:
                       tail.sha_new);
   }
   bool confirmRunning() override {
-    NrfStatusTail tail;
-    if (!scanStatus(tail)) return false;
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
     if (tail.empty) return true;  // seed image: nothing owed to the loader
     if (tail.last_type == nrf_ota::kRecConfirm) return true;
     if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
@@ -481,8 +364,8 @@ public:
                       tail.size_old, tail.sha_new, tail.sha_old);
   }
   bool expectedRunning(uint32_t* size, uint8_t sha[32]) override {
-    NrfStatusTail tail;
-    if (!scanStatus(tail)) return false;
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
     if (tail.empty) return false;
     if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
       return false;
@@ -650,15 +533,16 @@ class QspiSlotIo : public OtaSlotIo {
   }
 
   uint32_t appBase() const { return (uint32_t)&__app_base; }
-  uint32_t internalSize() const { return nrf_ota::kQspiStatusAddr - appBase(); }
+  uint32_t internalSize() const { return nrf_ota::kQspiStatusSpareAddr - appBase(); }
 
-  bool scanStatus(NrfStatusTail& tail) { return nrfScanStatus(nrf_ota::kQspiStatusAddr, tail); }
+  nrf_ota::Journal<NrfJournalFlash> journal{NrfJournalFlash{
+      {nrf_ota::kQspiStatusAddr, nrf_ota::kQspiStatusSpareAddr}}};
 
   bool appendFull(uint8_t type, uint16_t progress, uint16_t trial, uint8_t dir,
                   uint32_t size_new, uint32_t size_old, const uint8_t sha_new[32],
                   const uint8_t sha_old[32]) {
-    return nrfAppendFull(nrf_ota::kQspiStatusAddr, type, progress, trial, dir, size_new,
-                         size_old, sha_new, sha_old);
+    return journal.appendFull(type, progress, trial, dir, size_new, size_old, sha_new, sha_old,
+                              true);
   }
 
 public:
@@ -725,8 +609,8 @@ public:
     return appendFull(nrf_ota::kRecJob, 0, 0, 0, new_size, old_size, new_sha, old_sha);
   }
   bool requestBootPrevious() override {
-    NrfStatusTail tail;
-    if (!scanStatus(tail)) return false;
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
     if (tail.empty) return false;
     if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial &&
         tail.last_type != nrf_ota::kRecConfirm) {
@@ -737,8 +621,8 @@ public:
                       tail.sha_new);
   }
   bool confirmRunning() override {
-    NrfStatusTail tail;
-    if (!scanStatus(tail)) return false;
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
     if (tail.empty) return true;
     if (tail.last_type == nrf_ota::kRecConfirm) return true;
     if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
@@ -748,8 +632,8 @@ public:
                       tail.size_old, tail.sha_new, tail.sha_old);
   }
   bool expectedRunning(uint32_t* size, uint8_t sha[32]) override {
-    NrfStatusTail tail;
-    if (!scanStatus(tail)) return false;
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
     if (tail.empty) return false;
     if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
       return false;
@@ -804,7 +688,7 @@ static uint32_t runningImageLength(OtaSlotIo* io) {
 #if defined(NRF52_OTA)
   if (len == 0 || len > nrf_ota::kAppCapSize) return 0;
 #else
-  const uint32_t inner = nrf_ota::kQspiStatusAddr - (uint32_t)&__app_base;
+  const uint32_t inner = nrf_ota::kQspiStatusSpareAddr - (uint32_t)&__app_base;
   if (len == 0 || len > inner) return 0;
 #endif
   return len;

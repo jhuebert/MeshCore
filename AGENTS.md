@@ -615,6 +615,9 @@ where an upstream sync is most likely to conflict. Resolutions are mechanical:
   log, prunes a failed target's build tree and retries the failed set once with
   two workers after the main pass, so runner-resource flakes do not leave
   assets missing; a deterministic failure simply fails again.
+- nRF52 Stage0 seeds go over serial DFU (`adafruit-nrfutil dfu serial
+  --singlebank`), not a UF2 drag. The Adafruit bootloader validates a stored
+  CRC that a UF2 write does not update; serial DFU refreshes it.
 - `RELEASE_NOTES.md` holds pending release notes and `filter-release.yml` uses
   it verbatim as the body of every dev release. A stable release collects the
   bodies of the dev releases since the previous stable one, so it needs no

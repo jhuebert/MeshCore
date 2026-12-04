@@ -12,17 +12,18 @@
 // Dual slot (no external flash boards, stripped builds):
 //   0x00000 SoftDevice S140 to 0x26000 (v6) or 0x27000 (v7)
 //   Stage0  1 page at SD end, never written by the app
-//   0x28000 status page (append journal, this file)
+//   0x28000 primary journal page
 //   0x29000 Slot A, 98 pages to 0x8B000, running app, linked here
-//   0x8B000 Slot B, 98 pages to 0xED000, staging, written as an op stream
+//   0x8B000 Slot B, 96 image pages, then swap scratch at 0xEB000
+//   0xEC000 secondary journal page
 //   0xED000 InternalFS 28 KB, bootloader above
 //   Stage0 swaps Slot A and Slot B page by page (same link address, so
 //   OP_COPY stays byte exact), journals each page, then jumps to Slot A.
 //
 // QSPI single slot (boards with external flash, full builds):
-//   App one page after Stage0 at the SoftDevice end (0x27000 or 0x28000) to
-//   0xEC000, linked there
-//   0xEC000 status page, 0xED000 InternalFS as above
+//   App one page after Stage0 at the SoftDevice end (0x27000 or 0x28000),
+//   ending at 0xEB000 and linked there
+//   0xEB000 secondary journal page, 0xEC000 primary, 0xED000 InternalFS
 //   QSPI staged image at offset 0, backup of the running image at 1 MB.
 //   The app stages into QSPI, appends a copy job, and resets. Stage0 backs
 //   up the running internal image to the QSPI backup area, copies the staged
@@ -38,6 +39,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 namespace nrf_ota {
 
@@ -54,16 +56,19 @@ constexpr uint32_t kAppCapSize = kAppCapPages * kPageSize;
 // backup for the in-flight page. The app cap is 96 pages inside a 98 page
 // slot, so page 96 of Slot B is never image data.
 constexpr uint32_t kDualBackupAddr = kSlotB + kAppCapPages * kPageSize;
+constexpr uint32_t kDualStatusSpareAddr = kDualBackupAddr + kPageSize;
 // QSPI single slot track. The internal app base is the linker ORIGIN
 // (0x27000 for S140 v6 or 0x28000 for v7), one page after Stage0,
 // exported as __app_base so the running length is the same on both
 // SoftDevice versions. kQspiMaxSize is the staged region size
 // in external flash; the usable staged size is the internal slot
-// (kQspiStatusAddr minus __app_base), which is smaller, so slotSize()
-// reports the internal slot and Stage0 never copies past the status page.
+// (kQspiStatusSpareAddr minus __app_base), which is smaller, so slotSize()
+// reports the internal slot and Stage0 never copies past the spare page.
 // QSPI needs 2 MB of external flash (staged at 0 plus backup at 1 MB).
 // Boards with 1 MB flash (IS25LP080D) use dual slot instead.
 constexpr uint32_t kQspiStatusAddr = 0xEC000;
+constexpr uint32_t kQspiStatusSpareAddr = kQspiStatusAddr - kPageSize;
+static_assert(kDualStatusSpareAddr + kPageSize == kSlotsEnd, "dual journal must fit");
 constexpr uint32_t kQspiStagedOff = 0;
 constexpr uint32_t kQspiBackupOff = 1048576;
 constexpr uint32_t kQspiMaxSize = 1048576;
@@ -162,6 +167,148 @@ inline bool verifyProgress(const uint8_t* rec) {
   if (rec[kProgressVerOff] != kVersion) return false;
   return crc16Ccitt(rec, kProgressCrcOff) == le16(rec + kProgressCrcOff);
 }
+
+struct JournalTail {
+  bool empty = true;
+  uint8_t last_type = 0;
+  uint8_t last_full_type = 0;
+  uint16_t last_seq = 0;
+  uint16_t free_off = 0;
+  uint16_t progress = 0;
+  uint16_t trial = 0;
+  uint8_t dir = 0;
+  uint32_t size_new = 0;
+  uint32_t size_old = 0;
+  uint8_t sha_new[32] = {};
+  uint8_t sha_old[32] = {};
+};
+
+inline uint16_t nextSeq(uint16_t seq) {
+  return seq == UINT16_MAX ? 1 : (uint16_t)(seq + 1);
+}
+
+inline bool erased(const uint8_t* bytes, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    if (bytes[i] != 0xFF) return false;
+  }
+  return true;
+}
+
+inline void scanJournalPage(const uint8_t* page, JournalTail& tail) {
+  tail = JournalTail();
+  size_t off = 0;
+  while (off + kProgressLen <= kPageSize) {
+    const uint8_t* rec = page + off;
+    const uint8_t type = rec[kFullTypeOff];
+    const bool progress = type == kRecProgress;
+    const size_t len = progress ? kProgressLen : kFullLen;
+    if (off + len > kPageSize) break;
+    if (progress) {
+      if (tail.last_full_type != kRecJob || !verifyProgress(rec)) break;
+    } else if ((type != kRecJob && type != kRecSwapped && type != kRecTrial &&
+                type != kRecConfirm) || !verifyFull(rec)) {
+      break;
+    }
+    const uint16_t seq = le16(rec + kFullSeqOff);
+    if (seq == 0 || (!tail.empty && seq != nextSeq(tail.last_seq))) break;
+    tail.empty = false;
+    tail.last_type = type;
+    tail.last_seq = seq;
+    tail.progress = le16(rec + kFullProgressOff);
+    if (!progress) {
+      tail.last_full_type = type;
+      tail.trial = le16(rec + kFullTrialOff);
+      tail.dir = rec[kFullDirOff];
+      tail.size_new = le32(rec + kFullSizeNewOff);
+      tail.size_old = le32(rec + kFullSizeOldOff);
+      memcpy(tail.sha_new, rec + kFullShaNewOff, 32);
+      memcpy(tail.sha_old, rec + kFullShaOldOff, 32);
+    }
+    off += len;
+  }
+  tail.free_off = off;
+}
+
+// Flash adapters expose two memory-mapped pages and page-relative erase/write.
+// Never erase the page holding the newest valid record. A rollover starts the
+// other page with a complete record, so either page alone can recover the job.
+template <typename Flash>
+class Journal {
+ public:
+  explicit Journal(Flash flash) : flash(flash) {}
+
+  unsigned scan(JournalTail& tail) const {
+    scanJournalPage(flash.page(0), tail);
+    JournalTail other;
+    scanJournalPage(flash.page(1), other);
+    // Live pages are at most one page of records apart, including at wrap.
+    const uint16_t distance = (uint16_t)(other.last_seq - tail.last_seq);
+    if (!other.empty && (tail.empty || (distance != 0 && distance < 0x8000u))) {
+      tail = other;
+      return 1;
+    }
+    return 0;
+  }
+
+  bool appendFull(uint8_t type, uint16_t progress, uint16_t trial, uint8_t dir,
+                  uint32_t size_new, uint32_t size_old, const uint8_t* sha_new,
+                  const uint8_t* sha_old, bool rotate = false) {
+    JournalTail tail;
+    const unsigned active = scan(tail);
+    return writeFull(active, tail, type, progress, trial, dir, size_new, size_old,
+                     sha_new, sha_old, rotate);
+  }
+
+  bool appendProgress(uint16_t progress) {
+    JournalTail tail;
+    const unsigned active = scan(tail);
+    if (tail.last_full_type != kRecJob) return false;
+    if (!space(active, tail.free_off, kProgressLen)) {
+      return writeFull(active, tail, kRecJob, progress, tail.trial, tail.dir,
+                       tail.size_new, tail.size_old, tail.sha_new, tail.sha_old, true);
+    }
+    uint8_t rec[kProgressLen] = {kMagic0, kMagic1, kRecProgress, kVersion};
+    putLe16(rec + kProgressSeqOff, nextSeq(tail.last_seq));
+    putLe16(rec + kProgressPagesOff, progress);
+    sealProgress(rec);
+    return write(active, tail.free_off, rec, sizeof(rec));
+  }
+
+ private:
+  Flash flash;
+
+  bool space(unsigned page, size_t off, size_t len) const {
+    return off + len <= kPageSize && erased(flash.page(page) + off, len);
+  }
+
+  bool write(unsigned page, size_t off, const uint8_t* rec, size_t len) {
+    return flash.write(page, off, rec, len) && memcmp(flash.page(page) + off, rec, len) == 0;
+  }
+
+  bool writeFull(unsigned page, const JournalTail& tail, uint8_t type, uint16_t progress,
+                 uint16_t trial, uint8_t dir, uint32_t size_new, uint32_t size_old,
+                 const uint8_t* sha_new, const uint8_t* sha_old, bool rotate) {
+    size_t off = tail.free_off;
+    if (rotate || !space(page, off, kFullLen)) {
+      if (!tail.empty) page ^= 1u;
+      // The app flash cache can erase the page it writes. Its full records
+      // always take this path, even when there is space on the current page.
+      if (!flash.erase(page) || !erased(flash.page(page), kPageSize)) return false;
+      off = 0;
+    }
+    uint8_t rec[kFullLen] = {kMagic0, kMagic1, type, kVersion};
+    putLe16(rec + kFullSeqOff, nextSeq(tail.last_seq));
+    putLe16(rec + kFullProgressOff, progress);
+    putLe16(rec + kFullTrialOff, trial);
+    rec[kFullDirOff] = dir;
+    putLe32(rec + kFullSizeNewOff, size_new);
+    putLe32(rec + kFullSizeOldOff, size_old);
+    memcpy(rec + kFullShaNewOff, sha_new, 32);
+    memcpy(rec + kFullShaOldOff, sha_old, 32);
+    sealFull(rec);
+    return write(page, off, rec, sizeof(rec));
+  }
+};
 
 }  // namespace nrf_ota
 

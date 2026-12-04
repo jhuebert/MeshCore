@@ -259,6 +259,7 @@ EOF
         rm -rf "$stage0dir"
         cp -r boards/nrf_ota_stage0 "$stage0dir"
         trap 'rm -rf "$stage0dir"' EXIT
+        arm="$HOME/.platformio/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi"
         if [[ $track == qspi ]]; then
           varini=$(grep -l "^\[env:${target%_ota}\]" variants/*/platformio.ini 2>/dev/null | head -1) || true
           [[ -n $varini ]] || die "no variant platformio.ini for $target"
@@ -269,6 +270,32 @@ EOF
           qspi_io1=$(grep -oE 'PIN_QSPI_IO1[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
           [[ $qspi_sck =~ ^[0-9]+$ && $qspi_cs =~ ^[0-9]+$ && $qspi_io0 =~ ^[0-9]+$ && $qspi_io1 =~ ^[0-9]+$ ]] \
             || die "no QSPI pins in $vardir/variant.h for $target"
+          # The app indexes the Arduino pin map; bare Stage0 needs physical GPIOs.
+          elf=".pio/build/$target/firmware.elf"
+          "$arm-nm" -S "$elf" > "$stage0dir/symbols"
+          "$arm-objcopy" -j .text -O binary "$elf" "$stage0dir/app-text.bin"
+          gpio=$(python3 - "$stage0dir" "$qspi_sck" "$qspi_cs" "$qspi_io0" "$qspi_io1" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+directory = Path(sys.argv[1])
+symbols = {fields[-1]: fields for line in (directory / 'symbols').read_text().splitlines()
+           if (fields := line.split())}
+app_base = int(symbols['__app_base'][0], 16)
+address, size = (int(field, 16) for field in symbols['g_ADigitalPinMap'][:2])
+offset = address - app_base
+text = (directory / 'app-text.bin').read_bytes()
+pins = [int(arg) for arg in sys.argv[2:]]
+if offset < 0 or offset + size > len(text) or any(pin * 4 >= size for pin in pins):
+    sys.exit('QSPI pin map does not fit in the app image')
+physical_pins = [struct.unpack_from('<I', text, offset + pin * 4)[0] for pin in pins]
+if len(set(physical_pins)) != 4 or any(pin > 47 for pin in physical_pins):
+    sys.exit('invalid physical QSPI GPIOs')
+print(*physical_pins)
+PY
+          ) || die "could not resolve Stage0 QSPI GPIOs for $target"
+          read -r qspi_sck qspi_cs qspi_io0 qspi_io1 <<< "$gpio"
           make -C "$stage0dir" SD=$sd TRACK=qspi QSPI_SCK=$qspi_sck QSPI_CS=$qspi_cs QSPI_IO0=$qspi_io0 QSPI_IO1=$qspi_io1
         else
           make -C "$stage0dir" SD=$sd TRACK=dual
@@ -283,6 +310,7 @@ EOF
         rm -rf "$stage0dir"
         trap - EXIT
         cp ".pio/build/$target/firmware.zip" "out/${file_base}.zip" 2>/dev/null || true
+        "$arm-objcopy" -O binary ".pio/build/$target/firmware.elf" "out/${file_base}.bin"
       else
         python3 bin/uf2conv/uf2conv.py ".pio/build/$target/firmware.hex" -c -o ".pio/build/$target/firmware.uf2" -f 0xADA52840 1>&2
         cp ".pio/build/$target/firmware.uf2" "out/${file_base}.uf2" 2>/dev/null || true

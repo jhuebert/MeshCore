@@ -155,6 +155,20 @@ onto the bootloader drive once. That file contains Stage0 at the
 SoftDevice end plus the seed firmware, so no build is needed. After the
 seed, update by LoRa and never touch Stage0 again.
 
+If the board already runs an experimental single-page-journal build, clear
+the journal pages listed in `examples/simple_repeater/NrfOtaLayout.h` with a
+debug probe and install the matching Stage0 and app together. A normal seed
+file does not clear the journal. The two-page journal uses an extra 4 KB of
+internal flash on QSPI boards. Do not use a LoRa update to switch journal
+layouts on a board with the earlier Stage0.
+
+The one-drag seed requires a bootloader that accepts the new UF2 image. Some
+Adafruit bootloader builds retain an application CRC across UF2 writes. If that
+CRC still describes the old image, the bootloader can return to DFU before
+Stage0 runs. Repeating the drag cannot clear that condition. A serial DFU seed
+package for the same board, containing both Stage0 and the app, uses the
+bootloader's application update path to refresh its settings.
+
 ## For implementers
 
 The node-side contract is in
