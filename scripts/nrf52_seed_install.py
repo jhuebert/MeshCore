@@ -25,8 +25,17 @@ import time
 import zipfile
 from pathlib import Path
 
-ADAFRUIT_VID = 0x239A
-PRODUCT_HINTS = ("t1000",)
+VENDOR_IDS = (0x239A, 0x2886)  # Adafruit and Seeed Studio
+PRODUCT_HINTS = (
+    "t1000",
+    "xiao",
+    "sensecap",
+    "ht-n5262",
+    "techo",
+    "thinknode",
+    "wio tracker",
+    "rak",
+)
 VENV_MARKER = "MESHCORE_SEED_VENV"
 
 
@@ -108,7 +117,7 @@ def matching_ports() -> list:
     ports = []
     for port in list_ports.comports():
         product = (port.product or "").lower()
-        if port.vid == ADAFRUIT_VID or any(hint in product for hint in PRODUCT_HINTS):
+        if port.vid in VENDOR_IDS or any(hint in product for hint in PRODUCT_HINTS):
             ports.append(port)
     return ports
 
