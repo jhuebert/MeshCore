@@ -18,6 +18,7 @@
 #include <Utils.h>        // mesh::Utils::sha256 for expected digests (mock)
 #include "OtaUpdate.h"
 #include "BatteryGate.h"
+#include "NrfOtaLayout.h"
 
 // --------------------------------------------------------------- fakes
 
@@ -1763,6 +1764,54 @@ TEST_F(OtaTest, OnlineErrorSetsTheFrozenStatusLineAndIsReArmable) {
   EXPECT_NE(statusLine().find("err=15"), std::string::npos);
   EXPECT_TRUE(beginLocal(ota, testImage(8)));
   EXPECT_EQ(ota.state(), OtaUpdate::State::Staging);
+}
+
+// ============================================================
+// NRF52 OTA layout (dual slot and QSPI single slot share records)
+// ============================================================
+
+TEST(NrfOtaLayout, DualSlotCoversTheAppArea) {
+  EXPECT_EQ(nrf_ota::kStatusAddr, 0x28000u);
+  EXPECT_EQ(nrf_ota::kSlotA, 0x29000u);
+  EXPECT_EQ(nrf_ota::kSlotB, 0x8B000u);
+  EXPECT_EQ(nrf_ota::kSlotsEnd, 0xED000u);
+  EXPECT_EQ(nrf_ota::kSlotSize, 98u * 4096u);
+  EXPECT_EQ(nrf_ota::kAppCapSize, 96u * 4096u);
+  EXPECT_EQ(nrf_ota::kSlotA + nrf_ota::kSlotSize, nrf_ota::kSlotB);
+  EXPECT_EQ(nrf_ota::kSlotB + nrf_ota::kSlotSize, nrf_ota::kSlotsEnd);
+}
+
+TEST(NrfOtaLayout, QspiSingleSlotKeepsTheStatusPageBeforeTheFs) {
+  EXPECT_EQ(nrf_ota::kQspiStatusAddr, 0xEC000u);
+  EXPECT_EQ(nrf_ota::kQspiStagedOff, 0u);
+  EXPECT_EQ(nrf_ota::kQspiBackupOff, 1048576u);
+  EXPECT_EQ(nrf_ota::kQspiMaxSize, 1048576u);
+}
+
+TEST(NrfOtaLayout, FullRecordSealVerifyRoundTrips) {
+  uint8_t rec[nrf_ota::kFullLen] = {};
+  rec[0] = nrf_ota::kMagic0;
+  rec[1] = nrf_ota::kMagic1;
+  rec[2] = nrf_ota::kRecJob;
+  rec[3] = nrf_ota::kVersion;
+  nrf_ota::putLe16(rec + nrf_ota::kFullSeqOff, 7);
+  nrf_ota::putLe32(rec + nrf_ota::kFullSizeNewOff, 12345);
+  nrf_ota::sealFull(rec);
+  EXPECT_TRUE(nrf_ota::verifyFull(rec));
+  rec[20] ^= 0x01;
+  EXPECT_FALSE(nrf_ota::verifyFull(rec));
+}
+
+TEST(NrfOtaLayout, ProgressRecordSealVerifyRoundTrips) {
+  uint8_t rec[nrf_ota::kProgressLen] = {};
+  rec[0] = nrf_ota::kMagic0;
+  rec[1] = nrf_ota::kMagic1;
+  rec[2] = nrf_ota::kRecProgress;
+  rec[3] = nrf_ota::kVersion;
+  nrf_ota::sealProgress(rec);
+  EXPECT_TRUE(nrf_ota::verifyProgress(rec));
+  rec[6] ^= 0x01;
+  EXPECT_FALSE(nrf_ota::verifyProgress(rec));
 }
 
 int main(int argc, char **argv) {
