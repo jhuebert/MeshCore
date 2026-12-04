@@ -20,10 +20,11 @@
 
 // Streaming raw-DEFLATE decompressor. ESP32 uses the miniz implementation in
 // ROM (zero flash cost); native tests use the host's zlib. Both consume the
-// same raw DEFLATE bytes produced by the app. nRF52 builds have no inflater
-// in Phase 1 (no ROM miniz, 32 KB scratch is too much next to the radio),
-// so they advertise no DEFLATE codec and refuse OP_LITERAL_Z. Other firmware
-// targets have no OTA slot, so their OTA ops are inert and need no decompressor.
+// same raw DEFLATE bytes produced by the app. nRF52 builds carry no inflater
+// by design (no ROM miniz, and a 32 KB dictionary is too much next to the
+// radio), so they advertise no DEFLATE codec and refuse OP_LITERAL_Z. Other
+// firmware targets have no OTA slot, so their OTA ops are inert and need no
+// decompressor.
 #if defined(ESP32)
 #define OTA_HAS_INFLATER
 #include <rom/miniz.h>
