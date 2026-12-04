@@ -51,7 +51,10 @@ constexpr uint32_t kAppCapPages = 96;
 constexpr uint32_t kAppCapSize = kAppCapPages * kPageSize;
 // QSPI single slot track. The internal app base is the linker ORIGIN
 // (0x26000 or 0x27000), exported as __app_base so the running length is the
-// same on both SoftDevice versions.
+// same on both SoftDevice versions. kQspiMaxSize is the staged region size
+// in external flash; the usable staged size is the internal slot
+// (kQspiStatusAddr minus __app_base), which is smaller, so slotSize()
+// reports the internal slot and Stage0 never copies past the status page.
 constexpr uint32_t kQspiStatusAddr = 0xEC000;
 constexpr uint32_t kQspiStagedOff = 0;
 constexpr uint32_t kQspiBackupOff = 1048576;

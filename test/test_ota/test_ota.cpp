@@ -1786,6 +1786,11 @@ TEST(NrfOtaLayout, QspiSingleSlotKeepsTheStatusPageBeforeTheFs) {
   EXPECT_EQ(nrf_ota::kQspiStagedOff, 0u);
   EXPECT_EQ(nrf_ota::kQspiBackupOff, 1048576u);
   EXPECT_EQ(nrf_ota::kQspiMaxSize, 1048576u);
+  // The staged region is wider than the single internal slot on both
+  // SoftDevice versions, so slotSize() must be the internal slot: an arm
+  // above it would let Stage0 copy past the status page.
+  EXPECT_LT(nrf_ota::kQspiStatusAddr - 0x26000u, nrf_ota::kQspiMaxSize);
+  EXPECT_LT(nrf_ota::kQspiStatusAddr - 0x27000u, nrf_ota::kQspiMaxSize);
 }
 
 TEST(NrfOtaLayout, FullRecordSealVerifyRoundTrips) {

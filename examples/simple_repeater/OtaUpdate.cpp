@@ -499,7 +499,11 @@ class QspiSlotIo : public OtaSlotIo {
   }
 
 public:
-  uint32_t slotSize() const override { return nrf_ota::kQspiMaxSize; }
+  // The staged region is wider (1 MB) than the single internal slot, so the
+  // usable staged size is the internal slot. Stage0 copies the staged image
+  // inward starting at __app_base with no bound, so an arm above this size
+  // would overwrite the status page mid-copy.
+  uint32_t slotSize() const override { return internalSize(); }
   uint32_t sourceSize() const override {
     uint32_t base = (uint32_t)&__app_base;
     uint32_t size = nrf_ota::kQspiStatusAddr - base;
@@ -507,7 +511,7 @@ public:
   }
 
   bool beginWrite(uint32_t image_size) override {
-    if (image_size == 0 || image_size > nrf_ota::kQspiMaxSize) return false;
+    if (image_size == 0 || image_size > internalSize()) return false;
     if (!qspiReady()) return false;
     for (uint32_t off = 0; off < image_size; off += nrf_ota::kPageSize) {
       if (!QSPIFlash.rawErase(nrf_ota::kQspiStagedOff + off)) return false;
@@ -519,7 +523,7 @@ public:
   bool append(const uint8_t* data, size_t len) override {
     if (!_begun) return len == 0;
     if (len == 0) return true;
-    if ((uint64_t)_write_off + len > nrf_ota::kQspiMaxSize) return false;
+    if ((uint64_t)_write_off + len > internalSize()) return false;
     if (!qspiReady()) return false;
     if (!QSPIFlash.rawWrite(nrf_ota::kQspiStagedOff + _write_off, data, (uint32_t)len)) {
       return false;
@@ -532,7 +536,7 @@ public:
     return flash_nrf5x_read(out, appBase() + off, (uint32_t)len) == (int)len;
   }
   bool readStaged(uint32_t off, uint8_t* out, size_t len) override {
-    if ((uint64_t)off + len > nrf_ota::kQspiMaxSize) return false;
+    if ((uint64_t)off + len > internalSize()) return false;
     if (!qspiReady()) return false;
     return QSPIFlash.rawRead(nrf_ota::kQspiStagedOff + off, out, (uint32_t)len);
   }
