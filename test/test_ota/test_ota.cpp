@@ -18,6 +18,7 @@
 #include <Utils.h>        // mesh::Utils::sha256 for expected digests (mock)
 #include "OtaUpdate.h"
 #include "BatteryGate.h"
+#include "NrfOtaLayout.h"
 
 // --------------------------------------------------------------- fakes
 
@@ -1763,6 +1764,171 @@ TEST_F(OtaTest, OnlineErrorSetsTheFrozenStatusLineAndIsReArmable) {
   EXPECT_NE(statusLine().find("err=15"), std::string::npos);
   EXPECT_TRUE(beginLocal(ota, testImage(8)));
   EXPECT_EQ(ota.state(), OtaUpdate::State::Staging);
+}
+
+// ============================================================
+// NRF52 OTA layout (dual slot and QSPI single slot share records)
+// ============================================================
+
+TEST(NrfOtaLayout, DualSlotCoversTheAppArea) {
+  EXPECT_EQ(nrf_ota::kStatusAddr, 0x28000u);
+  EXPECT_EQ(nrf_ota::kSlotA, 0x29000u);
+  EXPECT_EQ(nrf_ota::kSlotB, 0x8B000u);
+  EXPECT_EQ(nrf_ota::kSlotsEnd, 0xED000u);
+  EXPECT_EQ(nrf_ota::kSlotSize, 98u * 4096u);
+  EXPECT_EQ(nrf_ota::kAppCapSize, 96u * 4096u);
+  EXPECT_EQ(nrf_ota::kSlotA + nrf_ota::kSlotSize, nrf_ota::kSlotB);
+  EXPECT_EQ(nrf_ota::kSlotB + nrf_ota::kSlotSize, nrf_ota::kSlotsEnd);
+  // The swap backup sits one page beyond the app cap, inside Slot B.
+  EXPECT_EQ(nrf_ota::kDualBackupAddr, nrf_ota::kSlotB + nrf_ota::kAppCapSize);
+  EXPECT_EQ(nrf_ota::kDualBackupAddr + nrf_ota::kPageSize, nrf_ota::kDualStatusSpareAddr);
+  EXPECT_EQ(nrf_ota::kDualStatusSpareAddr + nrf_ota::kPageSize, nrf_ota::kSlotsEnd);
+}
+
+TEST(NrfOtaLayout, QspiSingleSlotKeepsTheStatusPageBeforeTheFs) {
+  EXPECT_EQ(nrf_ota::kQspiStatusAddr, 0xEC000u);
+  EXPECT_EQ(nrf_ota::kQspiStatusSpareAddr + nrf_ota::kPageSize, nrf_ota::kQspiStatusAddr);
+  EXPECT_EQ(nrf_ota::kQspiStagedOff, 0u);
+  EXPECT_EQ(nrf_ota::kQspiBackupOff, 1048576u);
+  EXPECT_EQ(nrf_ota::kQspiMaxSize, 1048576u);
+  // The staged region needs 2 MB of external flash for staged plus backup.
+  // The internal slot is smaller than the staged region on both SoftDevice
+  // versions, so slotSize() must be the internal slot: an arm above it
+  // would let Stage0 copy past the status page.
+  EXPECT_LT(nrf_ota::kQspiStatusSpareAddr - 0x27000u, nrf_ota::kQspiMaxSize);
+  EXPECT_LT(nrf_ota::kQspiStatusSpareAddr - 0x28000u, nrf_ota::kQspiMaxSize);
+}
+
+namespace {
+struct JournalTestFlash {
+  uint8_t (*pages)[nrf_ota::kPageSize];
+  size_t erase_limit = nrf_ota::kPageSize;
+  size_t write_limit = nrf_ota::kFullLen;
+
+  const uint8_t* page(unsigned index) const { return pages[index]; }
+  bool erase(unsigned index) {
+    memset(pages[index], 0xFF, erase_limit);
+    return erase_limit == nrf_ota::kPageSize;
+  }
+  bool write(unsigned index, size_t off, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len && i < write_limit; ++i) pages[index][off + i] &= data[i];
+    return len <= write_limit;
+  }
+};
+}  // namespace
+
+TEST(NrfOtaJournal, RolloverPreservesJobAcrossInterruptedEraseAndWrite) {
+  using namespace nrf_ota;
+  uint8_t full[2][kPageSize];
+  memset(full, 0xFF, sizeof(full));
+  Journal<JournalTestFlash> setup(JournalTestFlash{full});
+  const uint8_t new_sha[32] = {0x43};
+  const uint8_t old_sha[32] = {0x57};
+  ASSERT_TRUE(setup.appendFull(kRecConfirm, 0, 0, 0, 1, 2, old_sha, new_sha, true));
+  ASSERT_TRUE(setup.appendFull(kRecJob, 0, 0, 1, kAppCapSize, 2, new_sha, old_sha, true));
+  constexpr uint16_t last = (kPageSize - kFullLen) / kProgressLen;
+  for (uint16_t progress = 1; progress <= last; ++progress) {
+    ASSERT_TRUE(setup.appendProgress(progress));
+  }
+
+  uint8_t pages[2][kPageSize];
+  JournalTail tail;
+  for (size_t cut = 0; cut < kFullLen; ++cut) {
+    memcpy(pages, full, sizeof(pages));
+    Journal<JournalTestFlash> interrupted(JournalTestFlash{pages, kPageSize, cut});
+    EXPECT_FALSE(interrupted.appendProgress(last + 1));
+    EXPECT_EQ(interrupted.scan(tail), 1u) << cut;
+    EXPECT_EQ(tail.progress, last) << cut;
+  }
+  memcpy(pages, full, sizeof(pages));
+  Journal<JournalTestFlash> interruptedErase(JournalTestFlash{pages, 8, kFullLen});
+  EXPECT_FALSE(interruptedErase.appendProgress(last + 1));
+  EXPECT_EQ(interruptedErase.scan(tail), 1u);
+  EXPECT_EQ(tail.progress, last);
+
+  Journal<JournalTestFlash> retry(JournalTestFlash{pages});
+  ASSERT_TRUE(retry.appendProgress(last + 1));
+  EXPECT_EQ(retry.scan(tail), 0u);
+  EXPECT_EQ(tail.progress, last + 1);
+  EXPECT_EQ(tail.last_full_type, kRecJob);
+  EXPECT_EQ(tail.dir, 1);
+  EXPECT_EQ(tail.size_new, kAppCapSize);
+  EXPECT_EQ(memcmp(tail.sha_new, new_sha, 32), 0);
+  EXPECT_EQ(memcmp(tail.sha_old, old_sha, 32), 0);
+  for (uint16_t progress = last + 2; progress <= 3 * kAppCapPages; ++progress) {
+    ASSERT_TRUE(retry.appendProgress(progress));
+  }
+  EXPECT_EQ(retry.scan(tail), 0u);
+  EXPECT_EQ(tail.progress, 3 * kAppCapPages);
+}
+
+TEST(NrfOtaJournal, TornTailRotatesAndAppFullCommitSurvivesSequenceWrap) {
+  using namespace nrf_ota;
+  uint8_t pages[2][kPageSize];
+  memset(pages, 0xFF, sizeof(pages));
+  const uint8_t sha[32] = {};
+  Journal<JournalTestFlash> journal(JournalTestFlash{pages});
+  ASSERT_TRUE(journal.appendFull(kRecJob, 0, 0, 0, 1, 2, sha, sha));
+  putLe16(pages[0] + kFullSeqOff, UINT16_MAX);
+  sealFull(pages[0]);
+
+  Journal<JournalTestFlash> tornProgress(JournalTestFlash{pages, kPageSize, 4});
+  EXPECT_FALSE(tornProgress.appendProgress(1));
+  JournalTail tail;
+  EXPECT_EQ(journal.scan(tail), 0u);
+  EXPECT_EQ(tail.progress, 0);
+  ASSERT_TRUE(journal.appendProgress(1));
+  EXPECT_EQ(journal.scan(tail), 1u);
+  EXPECT_EQ(tail.last_seq, 1);
+  EXPECT_EQ(tail.progress, 1);
+
+  Journal<JournalTestFlash> tornConfirm(JournalTestFlash{pages, kPageSize, 12});
+  EXPECT_FALSE(tornConfirm.appendFull(kRecConfirm, 1, 0, 0, 1, 2, sha, sha, true));
+  EXPECT_EQ(journal.scan(tail), 1u);
+  EXPECT_EQ(tail.last_full_type, kRecJob);
+  ASSERT_TRUE(journal.appendFull(kRecConfirm, 1, 0, 0, 1, 2, sha, sha, true));
+  EXPECT_EQ(journal.scan(tail), 0u);
+  EXPECT_EQ(tail.last_type, kRecConfirm);
+  EXPECT_EQ(tail.last_seq, 2);
+}
+
+TEST_F(OtaTest, RollbackFromStagingAndReadyIsRefused) {
+  auto image = testImage(16);
+  arm(image);
+  ASSERT_EQ(ota.state(), OtaUpdate::State::Staging);
+  char reply[160];
+  EXPECT_FALSE(ota.rollbackCommand(reply));
+  sendLiteral(1, image);
+  sendEnd(2);
+  ASSERT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_FALSE(ota.rollbackCommand(reply));
+  EXPECT_EQ(board.reboots, 0);
+}
+
+TEST(NrfOtaLayout, FullRecordSealVerifyRoundTrips) {
+  uint8_t rec[nrf_ota::kFullLen] = {};
+  rec[0] = nrf_ota::kMagic0;
+  rec[1] = nrf_ota::kMagic1;
+  rec[2] = nrf_ota::kRecJob;
+  rec[3] = nrf_ota::kVersion;
+  nrf_ota::putLe16(rec + nrf_ota::kFullSeqOff, 7);
+  nrf_ota::putLe32(rec + nrf_ota::kFullSizeNewOff, 12345);
+  nrf_ota::sealFull(rec);
+  EXPECT_TRUE(nrf_ota::verifyFull(rec));
+  rec[20] ^= 0x01;
+  EXPECT_FALSE(nrf_ota::verifyFull(rec));
+}
+
+TEST(NrfOtaLayout, ProgressRecordSealVerifyRoundTrips) {
+  uint8_t rec[nrf_ota::kProgressLen] = {};
+  rec[0] = nrf_ota::kMagic0;
+  rec[1] = nrf_ota::kMagic1;
+  rec[2] = nrf_ota::kRecProgress;
+  rec[3] = nrf_ota::kVersion;
+  nrf_ota::sealProgress(rec);
+  EXPECT_TRUE(nrf_ota::verifyProgress(rec));
+  rec[6] ^= 0x01;
+  EXPECT_FALSE(nrf_ota::verifyProgress(rec));
 }
 
 int main(int argc, char **argv) {

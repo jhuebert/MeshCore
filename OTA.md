@@ -96,8 +96,13 @@ reflash with the backed-up `prv.key` before letting it rejoin the mesh.
 
 ## What you need
 
-- A repeater running an OTA-enabled build of this fork on an ESP32 board with a
-  dual app partition. Other boards report the feature as unsupported.
+- A repeater running an OTA-enabled build of this fork. ESP32 boards use a
+  dual app partition. nRF52 boards use one of two backends: external QSPI
+  staging on boards with external flash, or a stripped dual slot on boards
+  without it. nRF52 boards must install the one-time USB seed below before
+  the app can update them. The per-board `*_repeater_ota` build, its
+  `-seed.zip` seed, and the `.bin` OTA image ship with releases. Other boards
+  report the feature as unsupported.
 - A stock MeshCore companion the app can reach: Bluetooth on Android, macOS
   or Linux, or over the network (TCP) on any platform. The companion does not
   need custom firmware.
@@ -132,6 +137,109 @@ ota rollback    # flip back manually
 ```
 
 The app remains the normal way to run an update.
+
+## nRF52 repeaters
+
+nRF52 repeaters split by storage. Boards with external QSPI flash (the QSPI
+targets in `ota_targets.ini`, including the SenseCAP P1) keep the full feature
+set with a single internal app slot: the app stages the new image in QSPI and
+Stage0 copies it inward at the next boot. Boards without QSPI flash use a
+stripped dual slot: `-Oz`, no display, no GPS and no BSEC IAQ, so the image
+fits the 96 page cap. GPS clock
+setting is replaced by mesh clock sync, and raw BME680 telemetry stays
+available without BSEC. The phone side and the `ota` CLI are identical on
+both tracks, and the wire format does not change.
+
+### Installing the seed (USB, one time)
+
+nRF52 OTA needs a one-time seed per board. The seed contains Stage0 at the
+SoftDevice end plus the firmware. It is a different file from the LoRa OTA
+image:
+
+| File | Role |
+|---|---|
+| `<Board>_repeater_ota-v<version>-seed.zip` | One-time USB seed. Give this to the installer. |
+| `nrf52_seed_install.py` | Installer. Run this on your computer. |
+| `<Board>_repeater_ota-v<version>.bin` | LoRa OTA image. Leave it alone here; the app downloads it later. |
+
+You need:
+
+- the `-seed.zip` and `nrf52_seed_install.py` from the release page, in the
+  same folder;
+- a USB data cable, not a charge-only cable;
+- Python 3 on the computer;
+- internet access on the first run, so the installer can set up its DFU tools.
+
+The commands below use the T1000-E file name as an example. Use your board's
+`-seed.zip` name instead.
+
+#### Windows
+
+1. Download the `-seed.zip` and the installer into `Downloads`.
+2. Open PowerShell in `Downloads` (Shift + right-click the folder, then
+   "Open PowerShell window here").
+3. Connect the repeater by USB.
+4. Run:
+
+```powershell
+py -3 .\nrf52_seed_install.py .\t1000e_repeater_ota-v1.19.0-seed.zip
+```
+
+If `py` is not found, use `python` in place of `py -3`.
+
+#### macOS and Linux
+
+1. Download the `-seed.zip` and the installer into `Downloads`.
+2. Open a terminal and change to that folder.
+3. Connect the repeater by USB.
+4. Run:
+
+```sh
+cd ~/Downloads
+python3 nrf52_seed_install.py t1000e_repeater_ota-v1.19.0-seed.zip
+```
+
+On Linux, your user must be allowed to open the serial port. If the script
+reports a permission error, run `sudo usermod -aG dialout $USER`, then log out
+and back in. Debian and Ubuntu also need `sudo apt install python3-venv`.
+
+#### What success looks like
+
+The installer prints its progress, then:
+
+```text
+Node is running:
+ver
+  -> v1.19.0 (Build: ...)
+```
+
+The node is now seeded. Unplug USB. Use MeshCoreRepeaterManager over LoRa for
+all later updates; do not repeat this step.
+
+#### If it does not work
+
+- **No USB port found.** Use a data cable. If the board is in BOOT mode, the
+  port should still appear. If several ports exist, pass `--port` with the
+  repeater's port.
+- **Cannot enter DFU.** Put the board in BOOT mode (hold the button while
+  plugging in, or use the board's documented BOOT sequence), then run the same
+  command again.
+- **Python is missing or too old.** Install Python 3.8 or newer.
+- **Never drag the seed zip onto the drive.** It is not a UF2. A UF2 drag does
+  not update the bootloader settings page, so it can return to DFU instead of
+  starting the seed.
+- **Never flash the `.bin` by hand.** It is the LoRa OTA image, not the USB
+  seed.
+
+The installer uses serial DFU, which updates the bootloader settings page. A
+UF2 drag is not the supported first-install path.
+
+If the board already runs an experimental single-page-journal build, clear
+the journal pages listed in `examples/simple_repeater/NrfOtaLayout.h` with a
+debug probe and install the matching Stage0 and app together. A normal seed
+file does not clear the journal. The two-page journal uses an extra 4 KB of
+internal flash on QSPI boards. Do not use a LoRa update to switch journal
+layouts on a board with the earlier Stage0.
 
 ## For implementers
 

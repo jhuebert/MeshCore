@@ -62,6 +62,11 @@ void setup() {
   // identity store below mounts again (a second begin() is a no-op).
   SPIFFS.begin(true);
   the_mesh.otaEarlyBootCheck(&SPIFFS, &board);
+#elif defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  // Same verdict before radio_init for the swap loader: the marker lives in
+  // InternalFS, which the store below mounts again as a no-op.
+  InternalFS.begin();
+  the_mesh.otaEarlyBootCheck(&InternalFS, &board);
 #endif
 
   if (!radio_init()) {

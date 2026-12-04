@@ -1,6 +1,6 @@
-// OtaUpdate.h — LoRa OTA (over-the-air firmware update) for the ESP32
-// simple_repeater firmware. Personal fork feature; all fork-owned code lives
-// in this file pair plus minimal hook lines in MyMesh.{h,cpp} and the `ota`
+// OtaUpdate.h — LoRa OTA (over-the-air firmware update) for the ESP32 and
+// nRF52 simple_repeater firmware. Personal fork feature; all fork-owned code
+// lives in this file pair plus minimal hook lines in MyMesh.{h,cpp} and the `ota`
 // CLI branch in handleCommand().
 //
 // The repeater is dumb; the phone app is smart. The app picks the target,
@@ -154,6 +154,21 @@
 // the boot partition back to the previous slot and reboots. The marker is
 // deleted on rollback too, so the old image never re-triggers a flip.
 //
+// nRF52 builds come in two tracks with identical wire semantics. Dual slot
+// builds (boards without external flash, stripped to fit) stage into Slot B
+// (0x8B000) and apply by appending a swap job to the status page at 0x28000
+// and resetting. Stage0 at the SoftDevice end swaps Slot A (0x29000, running)
+// and Slot B page by page through a spare backup page, journals each page,
+// and jumps to Slot A. QSPI
+// builds (boards with external flash, full builds) keep the single internal
+// slot one page after Stage0 at the SoftDevice end, stage the new image in QSPI, and apply through
+// the status page at 0xEC000. Stage0 backs up the running image to the QSPI
+// backup area and copies the staged image inward. A fresh image gets 3 trial
+// boots without a confirm before the loader restores the backup or swaps back.
+// The app confirms by writing a confirm record after the health probe passes
+// and the running SHA matches the job. The wire format below is identical on
+// every platform; only the slot backend differs.
+//
 // CLI: "ota ..." commands, handled by otaCLI() (see OtaUpdate.cpp). `ota
 // status` is the app's progress feed; the line format is frozen:
 //
@@ -164,7 +179,8 @@
 // - size/off are the staged contract's size and the write offset
 // - err is one of the OTA_ERR_* codes (0 = OK); state=error sticks until
 //   `ota abort`, `ota stage` or a new OP_START
-// - state=unsupported on builds with no second app slot and on non-ESP32
+// - state=unsupported on builds with no second app slot (all non ESP32 and
+//   non OTA enabled nRF52 builds)
 
 #ifndef _OTA_UPDATE_H
 #define _OTA_UPDATE_H
@@ -325,8 +341,9 @@ static_assert(OTA_STATUS_BODY_FIXED == 98, "OP_STATUS_REPORT field order");
 
 
 // The staging slot engine's only view of flash, so the session machine is
-// host-testable. The ESP32 implementation wraps esp_ota_*; host tests inject
-// a RAM-backed fake.
+// host-testable. The ESP32 implementation wraps esp_ota_*; the nRF52
+// implementation stages into Slot B and swaps via the status page; host
+// tests inject a RAM-backed fake.
 class OtaSlotIo {
 public:
   virtual ~OtaSlotIo() {}
@@ -341,6 +358,30 @@ public:
   // Point the bootloader at the inactive slot (esp_ota_set_boot_partition()).
   // The engine calls this for apply (flip forward) and rollback (flip back).
   virtual bool setInactiveAsBoot() = 0;
+  // nRF52 swap direction. Defaults forward to setInactiveAsBoot for the ESP32
+  // flip; NrfSlotIo overrides both to append a swap job and reset. The staged
+  // direction carries the staged and running sizes and digests so the loader
+  // journal can prove what it swapped; the previous direction reads them from
+  // the journal instead.
+  virtual bool requestBootStaged(uint32_t new_size, const uint8_t new_sha[32],
+                                 uint32_t old_size, const uint8_t old_sha[32]) {
+    (void)new_size;
+    (void)new_sha;
+    (void)old_size;
+    (void)old_sha;
+    return setInactiveAsBoot();
+  }
+  virtual bool requestBootPrevious() { return setInactiveAsBoot(); }
+  // nRF52 trial handshake. Defaults are inert for ESP32, which tracks the
+  // verdict only through /ota_pend.
+  virtual bool confirmRunning() { return true; }
+  // Read the SHA the loader expects the running image to match, if the loader
+  // left an expectation. Returns false when no expectation is owed.
+  virtual bool expectedRunning(uint32_t* size, uint8_t sha[32]) {
+    (void)size;
+    (void)sha;
+    return false;
+  }
 };
 
 // Zero-hop transport for the boot health probe (PAYLOAD_TYPE_RAW_CUSTOM,

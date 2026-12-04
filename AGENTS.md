@@ -527,7 +527,7 @@ Fork-owned files (free to edit):
 - `FILTER.md`, `FLEET.md`, `BATTERY.md`, `MESHCLOCK.md`, `POWER.md`,
   `RADIO2.md`, `MQTT_OBSERVER.md`, `ONLINE_OTA.md`
 - `scripts/local-release-build.sh`, `scripts/rename-ota-assets.py`,
-  `scripts/tests/`
+  `scripts/nrf52_seed_install.py`, `scripts/qspi-pins.py`, `scripts/tests/`
 - `.github/workflows/filter-release.yml`, `sync-upstream.yml`,
   `.github/workflows/promote-stable.yml`
 - `.github/actions/open-conflict-issue/` (`setup-build-environment/` next to
@@ -615,6 +615,9 @@ where an upstream sync is most likely to conflict. Resolutions are mechanical:
   log, prunes a failed target's build tree and retries the failed set once with
   two workers after the main pass, so runner-resource flakes do not leave
   assets missing; a deterministic failure simply fails again.
+- nRF52 Stage0 seeds go over serial DFU (`adafruit-nrfutil dfu serial
+  --singlebank`), not a UF2 drag. The Adafruit bootloader validates a stored
+  CRC that a UF2 write does not update; serial DFU refreshes it.
 - `RELEASE_NOTES.md` holds pending release notes and `filter-release.yml` uses
   it verbatim as the body of every dev release. A stable release collects the
   bodies of the dev releases since the previous stable one, so it needs no

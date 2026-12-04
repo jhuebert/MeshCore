@@ -1,3 +1,7 @@
+- **nRF52 OTA has a one-command seed installer.** Releases ship a
+  `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
+  DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT
+  button. Later updates are LoRa only. See [OTA.md](./OTA.md).
 - **Radio2 deferred apply is bounded.** `radio2 off` used to wait for the outbound queue to drain before retuning to the primary preset. A reply the companion never acknowledged could keep that queue busy forever, leaving the node stuck on the secondary preset and unresponsive until a power cycle. The change now applies about ten seconds after the command even if a packet is still queued. See [RADIO2.md](./RADIO2.md).
 - **Online OTA follows redirects and tolerates long headers.** GitHub release downloads redirect to `objects.githubusercontent.com` and send a large `Content-Security-Policy` header. The fetch now follows the redirect and no longer overflows its line buffer on a long header.
 - **Release artifacts keep the `v` prefix.** The local release build and `build.sh` now produce `<env>-v<version>.<ext>` names that match the firmware's download URL. Existing dev.12 and dev.13 assets were renamed in place so published URLs work again.

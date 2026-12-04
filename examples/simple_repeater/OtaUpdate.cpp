@@ -1,6 +1,6 @@
-// OtaUpdate.cpp — the LoRa OTA engine for the ESP32 simple_repeater firmware.
-// See OtaUpdate.h for the wire format, the arm/token contract, and the
-// boot-health marker. Fork-owned. The ops ride inside an admin client's REQ
+// OtaUpdate.cpp — the LoRa OTA engine for the ESP32 and nRF52 simple_repeater
+// firmware. See OtaUpdate.h for the wire format, the arm/token contract, and
+// the boot-health marker. Fork-owned. The ops ride inside an admin client's REQ
 // and the OP_REPORT comes back inside the RESPONSE, so intermediate nodes
 // only ever see ordinary request/response traffic.
 
@@ -10,10 +10,21 @@
 #include <stdlib.h>
 #include <SHA256.h>
 
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+#include "NrfOtaLayout.h"
+#include "flash/flash_nrf5x.h"
+#endif
+#if defined(NRF52_OTA_QSPI)
+#include "CustomLFS_QSPIFlash.h"
+#endif
+
 // Streaming raw-DEFLATE decompressor. ESP32 uses the miniz implementation in
 // ROM (zero flash cost); native tests use the host's zlib. Both consume the
-// same raw DEFLATE bytes produced by the app. Other firmware targets have no
-// OTA slot, so their OTA ops are inert and need no decompressor.
+// same raw DEFLATE bytes produced by the app. nRF52 builds carry no inflater
+// by design (no ROM miniz, and a 32 KB dictionary is too much next to the
+// radio), so they advertise no DEFLATE codec and refuse OP_LITERAL_Z. Other
+// firmware targets have no OTA slot, so their OTA ops are inert and need no
+// decompressor.
 #if defined(ESP32)
 #define OTA_HAS_INFLATER
 #include <rom/miniz.h>
@@ -130,6 +141,16 @@ static void zFree(ZInflater* z) {
 #include <esp_ota_ops.h>
 #endif
 
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+// nRF52 build-time image length helpers for the running SHA. The app image is
+// contiguous flash from the app base to the end of initialized data (text plus
+// the data image it carries), which is exactly the .bin length the phone hashes.
+extern uint8_t __etext[];
+extern uint8_t __data_start__[];
+extern uint8_t __data_end__[];
+extern uint8_t __app_base[];
+#endif
+
 // All fixed CLI replies go through one snprintf call.
 static void cliSay(char* reply, const char* text) {
   // The online core passes nullptr: it only cares about success or failure.
@@ -232,6 +253,400 @@ public:
 
 #endif   // ESP32
 
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+
+struct NrfJournalFlash {
+  uint32_t addresses[2];
+
+  const uint8_t* page(unsigned index) const { return (const uint8_t*)addresses[index]; }
+  bool erase(unsigned index) {
+    flash_nrf5x_flush();
+    return flash_nrf5x_erase(addresses[index]);
+  }
+  bool write(unsigned index, size_t off, const uint8_t* rec, size_t len) {
+    if (flash_nrf5x_write(addresses[index] + off, rec, len) != (int)len) return false;
+    flash_nrf5x_flush();
+    return true;
+  }
+};
+
+#if defined(NRF52_OTA)
+
+// The only code in this file that knows the dual slot flash addresses.
+// Appends stream into Slot B through the platform flash cache, which erases
+// a page on flush and handles the SoftDevice async write behind the scenes.
+// Apply and rollback only append a swap job to the status page; the Stage0
+// loader does the page swap at the next boot, so the app never copies over
+// its own running slot.
+class NrfSlotIo : public OtaSlotIo {
+  uint32_t _write_off = 0;
+  bool _begun = false;
+
+  nrf_ota::Journal<NrfJournalFlash> journal{NrfJournalFlash{
+      {nrf_ota::kStatusAddr, nrf_ota::kDualStatusSpareAddr}}};
+
+  bool appendFull(uint8_t type, uint16_t progress, uint16_t trial, uint8_t dir,
+                  uint32_t size_new, uint32_t size_old, const uint8_t sha_new[32],
+                  const uint8_t sha_old[32]) {
+    return journal.appendFull(type, progress, trial, dir, size_new, size_old, sha_new, sha_old,
+                              true);
+  }
+
+public:
+  // The app is linked for 96 pages (0x60000). Page 96 of each slot is the
+  // Stage0 backup and must never be staged as image bytes.
+  uint32_t slotSize() const override { return nrf_ota::kAppCapSize; }
+  uint32_t sourceSize() const override { return nrf_ota::kAppCapSize; }
+
+  bool beginWrite(uint32_t image_size) override {
+    if (image_size == 0 || image_size > nrf_ota::kAppCapSize) return false;
+    _write_off = 0;
+    _begun = true;
+    return true;
+  }
+  bool append(const uint8_t* data, size_t len) override {
+    if (!_begun || len == 0) return len == 0;
+    if ((uint64_t)_write_off + len > nrf_ota::kAppCapSize) return false;
+    uint32_t addr = nrf_ota::kSlotB + _write_off;
+    if (flash_nrf5x_write(addr, data, (uint32_t)len) != (int)len) return false;
+    _write_off += (uint32_t)len;
+    return true;
+  }
+  bool readSource(uint32_t off, uint8_t* out, size_t len) override {
+    if ((uint64_t)off + len > nrf_ota::kAppCapSize) return false;
+    return flash_nrf5x_read(out, nrf_ota::kSlotA + off, (uint32_t)len) == (int)len;
+  }
+  bool readStaged(uint32_t off, uint8_t* out, size_t len) override {
+    if ((uint64_t)off + len > nrf_ota::kAppCapSize) return false;
+    return flash_nrf5x_read(out, nrf_ota::kSlotB + off, (uint32_t)len) == (int)len;
+  }
+  bool endWrite() override {
+    if (!_begun) return false;
+    flash_nrf5x_flush();
+    _begun = false;
+    return true;
+  }
+  void abortWrite() override {
+    _write_off = 0;
+    _begun = false;
+  }
+  bool setInactiveAsBoot() override {
+    // nRF52 applies through the swap job below, never through a partition flip.
+    return false;
+  }
+  bool requestBootStaged(uint32_t new_size, const uint8_t new_sha[32], uint32_t old_size,
+                         const uint8_t old_sha[32]) override {
+    flash_nrf5x_flush();
+    return appendFull(nrf_ota::kRecJob, 0, 0, 0, new_size, old_size, new_sha, old_sha);
+  }
+  bool requestBootPrevious() override {
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
+    if (tail.empty) return false;
+    if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial &&
+        tail.last_type != nrf_ota::kRecConfirm) {
+      return false;
+    }
+    flash_nrf5x_flush();
+    // After a swap the staged slot holds the previous image: swap the roles back.
+    return appendFull(nrf_ota::kRecJob, 0, 0, 1, tail.size_old, tail.size_new, tail.sha_old,
+                      tail.sha_new);
+  }
+  bool confirmRunning() override {
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
+    if (tail.empty) return true;  // seed image: nothing owed to the loader
+    if (tail.last_type == nrf_ota::kRecConfirm) return true;
+    if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
+      return true;
+    }
+    return appendFull(nrf_ota::kRecConfirm, tail.progress, tail.trial, 0, tail.size_new,
+                      tail.size_old, tail.sha_new, tail.sha_old);
+  }
+  bool expectedRunning(uint32_t* size, uint8_t sha[32]) override {
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
+    if (tail.empty) return false;
+    if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
+      return false;
+    }
+    if (size != nullptr) *size = tail.size_new;
+    if (sha != nullptr) memcpy(sha, tail.sha_new, 32);
+    return true;
+  }
+};
+
+#endif  // NRF52_OTA
+
+#if defined(NRF52_OTA_QSPI)
+
+// Raw QSPI driver for the staged image. CustomLFS_QSPIFlash.begin() mounts and
+// can format a LittleFS disk over the whole chip, which would erase the OTA
+// backup area at 1 MB. The repeater uses InternalFS for its files and needs
+// raw access only, so this minimal driver inits the QSPI peripheral in SPI
+// mode and never mounts a filesystem. Same pin mapping and timing as
+// CustomLFS_QSPIFlash by design.
+static bool g_raw_qspi_init = false;
+static volatile bool g_raw_qspi_pending = false;
+static volatile bool g_raw_qspi_complete = false;
+static volatile nrfx_err_t g_raw_qspi_result = NRFX_SUCCESS;
+
+static void rawQspiEventHandler(nrfx_qspi_evt_t event, void* ctx) {
+  (void)ctx;
+  g_raw_qspi_pending = false;
+  g_raw_qspi_complete = true;
+  g_raw_qspi_result = (event == NRFX_QSPI_EVENT_DONE) ? NRFX_SUCCESS : NRFX_ERROR_INTERNAL;
+}
+
+static bool rawQspiWait(uint32_t timeout_ms) {
+  const uint32_t start = millis();
+  while (g_raw_qspi_pending && (uint32_t)(millis() - start) < timeout_ms) {
+    delay(1);
+    if (g_raw_qspi_complete) {
+      g_raw_qspi_pending = false;
+      return g_raw_qspi_result == NRFX_SUCCESS;
+    }
+  }
+  if (g_raw_qspi_complete) {
+    g_raw_qspi_pending = false;
+    return g_raw_qspi_result == NRFX_SUCCESS;
+  }
+  if (g_raw_qspi_pending) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_ERROR_TIMEOUT;
+    return false;
+  }
+  return g_raw_qspi_result == NRFX_SUCCESS;
+}
+
+static bool rawQspiWaitReady() {
+  const uint32_t timeout = millis() + 5000;
+  while (millis() < timeout) {
+    const uint32_t status = NRF_QSPI->STATUS;
+    if ((status & 0x08) == 0x08 && (status & 0x01000000) == 0) return true;
+    delay(1);
+  }
+  return false;
+}
+
+static bool rawQspiInit() {
+  if (g_raw_qspi_init) return true;
+#if defined(PIN_QSPI_SCK) && defined(PIN_QSPI_CS) && defined(PIN_QSPI_IO0) && defined(PIN_QSPI_IO1)
+  if (PIN_QSPI_SCK < 0 || PIN_QSPI_CS < 0 || PIN_QSPI_IO0 < 0 || PIN_QSPI_IO1 < 0)
+    return false;
+#else
+  return false;
+#endif
+  nrfx_qspi_config_t cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.pins.sck_pin = g_ADigitalPinMap[PIN_QSPI_SCK];
+  cfg.pins.csn_pin = g_ADigitalPinMap[PIN_QSPI_CS];
+  cfg.pins.io0_pin = g_ADigitalPinMap[PIN_QSPI_IO0];
+  cfg.pins.io1_pin = g_ADigitalPinMap[PIN_QSPI_IO1];
+#if defined(PIN_QSPI_IO2)
+  cfg.pins.io2_pin = g_ADigitalPinMap[PIN_QSPI_IO2];
+#else
+  cfg.pins.io2_pin = 0xFF;
+#endif
+#if defined(PIN_QSPI_IO3)
+  cfg.pins.io3_pin = g_ADigitalPinMap[PIN_QSPI_IO3];
+#else
+  cfg.pins.io3_pin = 0xFF;
+#endif
+  cfg.prot_if.readoc = NRF_QSPI_READOC_FASTREAD;
+  cfg.prot_if.writeoc = NRF_QSPI_WRITEOC_PP;
+  cfg.prot_if.addrmode = NRF_QSPI_ADDRMODE_24BIT;
+  cfg.prot_if.dpmconfig = false;
+  cfg.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV2;
+  cfg.phy_if.spi_mode = NRF_QSPI_MODE_0;
+  cfg.phy_if.dpmen = false;
+  if (nrfx_qspi_init(&cfg, rawQspiEventHandler, nullptr) != NRFX_SUCCESS) return false;
+  NVIC_SetPriority(QSPI_IRQn, 2);
+  NRF_QSPI->TASKS_ACTIVATE = 1;
+  if (!rawQspiWaitReady()) return false;
+  g_raw_qspi_init = true;
+  return true;
+}
+
+static bool rawQspiRead(uint32_t addr, void* buffer, uint32_t size) {
+  if (!rawQspiInit() || buffer == nullptr || size == 0 || g_raw_qspi_pending)
+    return false;
+  g_raw_qspi_pending = true;
+  g_raw_qspi_complete = false;
+  g_raw_qspi_result = NRFX_ERROR_BUSY;
+  if (nrfx_qspi_read(buffer, size, addr) != NRFX_SUCCESS) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_SUCCESS;
+    return false;
+  }
+  return rawQspiWait(5000);
+}
+
+static bool rawQspiWrite(uint32_t addr, const void* buffer, uint32_t size) {
+  if (!rawQspiInit() || buffer == nullptr || size == 0 || g_raw_qspi_pending)
+    return false;
+  g_raw_qspi_pending = true;
+  g_raw_qspi_complete = false;
+  g_raw_qspi_result = NRFX_ERROR_BUSY;
+  if (nrfx_qspi_write(buffer, size, addr) != NRFX_SUCCESS) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_SUCCESS;
+    return false;
+  }
+  return rawQspiWait(10000);
+}
+
+static bool rawQspiErase(uint32_t addr) {
+  if (!rawQspiInit() || g_raw_qspi_pending) return false;
+  g_raw_qspi_pending = true;
+  g_raw_qspi_complete = false;
+  g_raw_qspi_result = NRFX_ERROR_BUSY;
+  if (nrfx_qspi_erase(NRF_QSPI_ERASE_LEN_4KB, addr) != NRFX_SUCCESS) {
+    g_raw_qspi_pending = false;
+    g_raw_qspi_complete = false;
+    g_raw_qspi_result = NRFX_SUCCESS;
+    return false;
+  }
+  return rawQspiWait(30000);
+}
+
+// Staging in external QSPI flash. The running image lives in the single
+// internal slot at the app base; the staged image is streamed to the QSPI
+// staged area. At apply the app appends a copy job to the internal status
+// page and resets. Stage0 copies the staged image inward over the running
+// image after backing the running image up to the QSPI backup area. Backup
+// is only needed here because the internal slot is single.
+class QspiSlotIo : public OtaSlotIo {
+  uint32_t _write_off = 0;
+  uint32_t _erased_up_to = 0;
+  bool _begun = false;
+  bool _qspi_ready = false;
+
+  bool qspiReady() {
+    if (_qspi_ready) return true;
+    if (!rawQspiInit()) return false;
+    _qspi_ready = true;
+    return true;
+  }
+
+  uint32_t appBase() const { return (uint32_t)&__app_base; }
+  uint32_t internalSize() const { return nrf_ota::kQspiStatusSpareAddr - appBase(); }
+
+  nrf_ota::Journal<NrfJournalFlash> journal{NrfJournalFlash{
+      {nrf_ota::kQspiStatusAddr, nrf_ota::kQspiStatusSpareAddr}}};
+
+  bool appendFull(uint8_t type, uint16_t progress, uint16_t trial, uint8_t dir,
+                  uint32_t size_new, uint32_t size_old, const uint8_t sha_new[32],
+                  const uint8_t sha_old[32]) {
+    return journal.appendFull(type, progress, trial, dir, size_new, size_old, sha_new, sha_old,
+                              true);
+  }
+
+public:
+  // The staged region is wider (1 MB) than the single internal slot, so the
+  // usable staged size is the internal slot. Stage0 copies the staged image
+  // inward starting at __app_base with no bound, so an arm above this size
+  // would overwrite the status page mid-copy.
+  uint32_t slotSize() const override { return internalSize(); }
+  uint32_t sourceSize() const override { return internalSize(); }
+
+  bool beginWrite(uint32_t image_size) override {
+    if (image_size == 0 || image_size > internalSize()) return false;
+    if (!qspiReady()) return false;
+    // Erase lazily on append. Pre-erasing the whole image would block the
+    // mesh for tens of seconds, and an aborted session must not have
+    // already erased the backup.
+    _write_off = 0;
+    _erased_up_to = 0;
+    _begun = true;
+    return true;
+  }
+  bool append(const uint8_t* data, size_t len) override {
+    if (!_begun) return len == 0;
+    if (len == 0) return true;
+    if ((uint64_t)_write_off + len > internalSize()) return false;
+    if (!qspiReady()) return false;
+    const uint32_t need_end = _write_off + (uint32_t)len;
+    if (need_end > _erased_up_to) {
+      const uint32_t first = _erased_up_to & ~0xFFFu;
+      for (uint32_t s = first; s < need_end; s += nrf_ota::kPageSize) {
+        if (!rawQspiErase(nrf_ota::kQspiStagedOff + s)) return false;
+      }
+      _erased_up_to = (need_end + nrf_ota::kPageSize - 1) & ~0xFFFu;
+    }
+    if (!rawQspiWrite(nrf_ota::kQspiStagedOff + _write_off, data, (uint32_t)len)) {
+      return false;
+    }
+    _write_off += (uint32_t)len;
+    return true;
+  }
+  bool readSource(uint32_t off, uint8_t* out, size_t len) override {
+    if ((uint64_t)off + len > sourceSize()) return false;
+    return flash_nrf5x_read(out, appBase() + off, (uint32_t)len) == (int)len;
+  }
+  bool readStaged(uint32_t off, uint8_t* out, size_t len) override {
+    if ((uint64_t)off + len > internalSize()) return false;
+    if (!qspiReady()) return false;
+    return rawQspiRead(nrf_ota::kQspiStagedOff + off, out, (uint32_t)len);
+  }
+  bool endWrite() override {
+    if (!_begun) return false;
+    _begun = false;
+    return true;
+  }
+  void abortWrite() override {
+    _write_off = 0;
+    _erased_up_to = 0;
+    _begun = false;
+  }
+  bool setInactiveAsBoot() override { return false; }
+  bool requestBootStaged(uint32_t new_size, const uint8_t new_sha[32], uint32_t old_size,
+                         const uint8_t old_sha[32]) override {
+    flash_nrf5x_flush();
+    return appendFull(nrf_ota::kRecJob, 0, 0, 0, new_size, old_size, new_sha, old_sha);
+  }
+  bool requestBootPrevious() override {
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
+    if (tail.empty) return false;
+    if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial &&
+        tail.last_type != nrf_ota::kRecConfirm) {
+      return false;
+    }
+    flash_nrf5x_flush();
+    return appendFull(nrf_ota::kRecJob, 0, 0, 1, tail.size_old, tail.size_new, tail.sha_old,
+                      tail.sha_new);
+  }
+  bool confirmRunning() override {
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
+    if (tail.empty) return true;
+    if (tail.last_type == nrf_ota::kRecConfirm) return true;
+    if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
+      return true;
+    }
+    return appendFull(nrf_ota::kRecConfirm, tail.progress, tail.trial, 0, tail.size_new,
+                      tail.size_old, tail.sha_new, tail.sha_old);
+  }
+  bool expectedRunning(uint32_t* size, uint8_t sha[32]) override {
+    nrf_ota::JournalTail tail;
+    journal.scan(tail);
+    if (tail.empty) return false;
+    if (tail.last_type != nrf_ota::kRecSwapped && tail.last_type != nrf_ota::kRecTrial) {
+      return false;
+    }
+    if (size != nullptr) *size = tail.size_new;
+    if (sha != nullptr) memcpy(sha, tail.sha_new, 32);
+    return true;
+  }
+};
+
+#endif  // NRF52_OTA_QSPI
+#endif  // NRF52 shared helpers
+
 // SHA-256 over `size` bytes of one slot, read in 1 KB slices. Shared by the
 // OP_END verification (staged) and hashRunningImage() (running).
 static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, uint8_t out[32]) {
@@ -260,6 +675,24 @@ static bool slotRead(OtaSlotIo* io, bool staged, uint32_t off, uint8_t* out, siz
 // exactly what an update wrote — the .bin length — not the erase-filled
 // partition. Returns 0 when the bytes are not an ESP app image.
 static uint32_t runningImageLength(OtaSlotIo* io) {
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  (void)io;
+  // The nRF52 image is contiguous flash from the app base to the end of
+  // initialized data: text plus the data image it carries. This is the .bin
+  // length the phone hashes, so the running SHA matches byte for byte.
+  // __app_base is Slot A on dual slot builds and one page after Stage0 at
+  // the SoftDevice end on QSPI builds, both exported by the OTA linkers.
+  uint32_t text_len = (uint32_t)&__etext - (uint32_t)&__app_base;
+  uint32_t data_len = (uint32_t)&__data_end__ - (uint32_t)&__data_start__;
+  uint32_t len = text_len + data_len;
+#if defined(NRF52_OTA)
+  if (len == 0 || len > nrf_ota::kAppCapSize) return 0;
+#else
+  const uint32_t inner = nrf_ota::kQspiStatusSpareAddr - (uint32_t)&__app_base;
+  if (len == 0 || len > inner) return 0;
+#endif
+  return len;
+#else
   uint8_t h[24];
   if (!slotRead(io, false, 0, h, sizeof(h))) return 0;
   if (h[0] != 0xE9 || h[1] < 1 || h[1] > 16) return 0;   // magic, segment count
@@ -277,14 +710,23 @@ static uint32_t runningImageLength(OtaSlotIo* io) {
   }
   off += 1;                                              // trailing checksum byte
   return (off + 15) & ~15u;                              // images are padded to 16
+#endif
 }
 
 // SHA-256 of the running app image, over exactly the bytes the update wrote.
 // esptool appends a SHA-256 of the image to every .bin by default; it is
 // included when it verifies against the computed hash, so this equals the hash
 // the app computes over its own image file (the delta base match). Returns
-// false when the slot does not hold a recognisable image.
+// false when the slot does not hold a recognisable image. nRF52 images carry
+// no appended digest, so the hash is just the image bytes.
 static bool hashRunningImage(OtaSlotIo* io, uint8_t out[32], uint32_t* hashed_len = nullptr) {
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  const uint32_t len = runningImageLength(io);
+  if (len == 0) return false;
+  if (!hashSlot(io, /*staged=*/false, 0, len, out)) return false;
+  if (hashed_len != nullptr) *hashed_len = len;
+  return true;
+#else
   const uint32_t len = runningImageLength(io);
   if (len == 0) return false;
   if (!hashSlot(io, /*staged=*/false, 0, len, out)) return false;
@@ -296,13 +738,27 @@ static bool hashRunningImage(OtaSlotIo* io, uint8_t out[32], uint32_t* hashed_le
   }
   if (hashed_len != nullptr) *hashed_len = len;
   return true;
+#endif
 }
 
-// Flip the boot partition to the inactive slot and reboot. Returns false when
-// the partition cannot be selected (the node keeps running the current
-// firmware); on-device reboot() does not return.
-static bool flipAndReboot(OtaSlotIo* io, mesh::MainBoard* board) {
-  if (io == nullptr || !io->setInactiveAsBoot()) return false;
+// Flip to the staged image and reboot. On ESP32 this points the bootloader at
+// the inactive slot; on nRF52 it appends a swap job carrying the staged and
+// running sizes and digests. Returns false when the node cannot be pointed at
+// the new image (it keeps running the current firmware); on-device reboot()
+// does not return.
+static bool flipToStagedAndReboot(OtaSlotIo* io, mesh::MainBoard* board, uint32_t new_size,
+                                  const uint8_t new_sha[32], uint32_t old_size,
+                                  const uint8_t old_sha[32]) {
+  if (io == nullptr || !io->requestBootStaged(new_size, new_sha, old_size, old_sha)) return false;
+  if (board != nullptr) board->reboot();   // does not return on-device
+  return true;
+}
+
+// Flip back to the previous image and reboot. On ESP32 this is the same
+// partition flip; on nRF52 it appends a revert swap job that the loader
+// resolves from the journal.
+static bool flipToPreviousAndReboot(OtaSlotIo* io, mesh::MainBoard* board) {
+  if (io == nullptr || !io->requestBootPrevious()) return false;
   if (board != nullptr) board->reboot();   // does not return on-device
   return true;
 }
@@ -330,6 +786,10 @@ void OtaUpdate::begin(FILESYSTEM* fs, BatteryGate* gate, mesh::MainBoard* board,
 
 #if defined(ESP32)
   if (_io == nullptr) _io = new Esp32SlotIo();   // lives for the board's lifetime
+#elif defined(NRF52_OTA_QSPI)
+  if (_io == nullptr) _io = new QspiSlotIo();   // lives for the board's lifetime
+#elif defined(NRF52_OTA)
+  if (_io == nullptr) _io = new NrfSlotIo();   // lives for the board's lifetime
 #endif
 
   adoptPendVerdict();
@@ -341,6 +801,15 @@ void OtaUpdate::begin(FILESYSTEM* fs, BatteryGate* gate, mesh::MainBoard* board,
 bool OtaUpdate::adoptPendVerdict() {
   uint16_t nonce;
   if (!readPend(&nonce, nullptr)) return false;
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  // An orphan pend (power lost after the marker write but before the swap
+  // job landed) must not owe a verdict. If the loader expects no new image,
+  // clear it and stay on the old image.
+  if (_io != nullptr && !_io->expectedRunning(nullptr, nullptr)) {
+    deletePend();
+    return false;
+  }
+#endif
   _health_pending = true;
   _health_nonce = nonce;
   return true;
@@ -374,6 +843,21 @@ void OtaUpdate::onTxResult(const mesh::Packet* pkt, bool ok) {
   }
   if (le16(pkt->payload + 3) != _health_nonce) return;
   if (ok) {
+    // The loader expects the running bytes to match the job it swapped. A
+    // mismatch means the swap itself corrupted flash, so revert instead of
+    // confirming a suspect image.
+    if (_io != nullptr) {
+      uint32_t exp_size = 0;
+      uint8_t exp_sha[32] = {0};
+      if (_io->expectedRunning(&exp_size, exp_sha)) {
+        ensureRunningSha();
+        if (exp_size != _running_len || memcmp(exp_sha, _running_sha, 32) != 0) {
+          rollbackToPrevious("running hash mismatch");
+          return;
+        }
+      }
+      _io->confirmRunning();
+    }
     deletePend();
     _health_pending = false;
   } else {
@@ -478,7 +962,12 @@ size_t OtaUpdate::buildStatusReport(uint8_t* out) {
   putLe32(p + OTA_STATUS_SIZE_OFF, _size);
   putLe32(p + OTA_STATUS_WRITTEN_OFF, _written);
   putLe16(p + OTA_STATUS_EXPECT_OFF, _expect);
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  // No inflater on nRF52: OP_LITERAL_Z is refused, so do not advertise it.
+  p[OTA_STATUS_CODECS_OFF] = 0;
+#else
   p[OTA_STATUS_CODECS_OFF] = _io == nullptr ? 0 : OTA_CODEC_DEFLATE;
+#endif
   putLe16(p + OTA_STATUS_EXT_LEN_OFF, 0);
   return finishReport(out, OTA_OP_STATUS_REPORT, OTA_STATUS_BODY_FIXED);
 }
@@ -1029,6 +1518,10 @@ void OtaUpdate::earlyBootCheck(FILESYSTEM* fs, mesh::MainBoard* board) {
   _board = board;
 #if defined(ESP32)
   if (_io == nullptr) _io = new Esp32SlotIo();
+#elif defined(NRF52_OTA_QSPI)
+  if (_io == nullptr) _io = new QspiSlotIo();
+#elif defined(NRF52_OTA)
+  if (_io == nullptr) _io = new NrfSlotIo();
 #endif
   uint8_t attempts = bumpPendAttempts();
   if (attempts == 0) return;                     // nothing owed
@@ -1070,7 +1563,7 @@ void OtaUpdate::rollbackToPrevious(const char* why) {
   }
   deletePend();                       // old image must not re-trigger a flip
   _health_pending = false;
-  if (!flipAndReboot(_io, _board)) otaLog("OTA rollback: partition flip failed");
+  if (!flipToPreviousAndReboot(_io, _board)) otaLog("OTA rollback: boot flip failed");
 }
 
 // --------------------------------------------------------------------- CLI
@@ -1259,7 +1752,8 @@ bool OtaUpdate::applyCommand(char* reply) {
     cliSay(reply, "Err - could not arm boot health marker");
     return false;
   }
-  if (!flipAndReboot(_io, _board)) {
+  ensureRunningSha();
+  if (!flipToStagedAndReboot(_io, _board, _size, _expected_sha, _running_len, _running_sha)) {
     deletePend();   // nothing booted: the marker would only owe a phantom verdict
     cliSay(reply, "Err - could not set boot partition");
     return false;
@@ -1277,8 +1771,15 @@ bool OtaUpdate::abortCommand(char* reply) {
 }
 
 bool OtaUpdate::rollbackCommand(char* reply) {
+  // A swap job written mid staging would try to swap the running image with
+  // a partial image. From Ready the staged slot holds the new image, so
+  // rollback there would promote it instead of reverting. Abort first.
+  if (_state == State::Staging || _state == State::Ready) {
+    cliSay(reply, "Err - staging busy; abort first");
+    return false;
+  }
   deletePend();                       // no health check pending on the other image
-  if (!flipAndReboot(_io, _board)) {
+  if (!flipToPreviousAndReboot(_io, _board)) {
     cliSay(reply, "Err - could not set boot partition");
     return false;
   }
