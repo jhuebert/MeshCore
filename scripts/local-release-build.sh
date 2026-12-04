@@ -241,9 +241,53 @@ EOF
       cp ".pio/build/$target/firmware-merged.bin" "out/${file_base}-merged.bin" 2>/dev/null || true
       ;;
     NRF52_PLATFORM)
-      python3 bin/uf2conv/uf2conv.py ".pio/build/$target/firmware.hex" -c -o ".pio/build/$target/firmware.uf2" -f 0xADA52840 1>&2
-      cp ".pio/build/$target/firmware.uf2" "out/${file_base}.uf2" 2>/dev/null || true
-      cp ".pio/build/$target/firmware.zip" "out/${file_base}.zip" 2>/dev/null || true
+      # nRF52 OTA targets also ship a merged seed UF2 (Stage0 + seed app) so
+      # the one-time seed is one drag, not a rebuild. SoftDevice version,
+      # track and QSPI pins come from the target's own config.
+      ota_ld=$(awk -v t="[env:$target]" '$0 == t { f=1; next } f && /board_build\.ldscript/ { print $3; exit }' ota_targets.ini)
+      if [[ $ota_ld == boards/nrf52840_s140_v*_ota.ld || $ota_ld == boards/nrf52840_s140_v*_qspi.ld ]]; then
+        case $ota_ld in
+          *v6_ota.ld)   sd=v6; track=dual ;;
+          *v7_ota.ld)   sd=v7; track=dual ;;
+          *v6_qspi.ld)  sd=v6; track=qspi ;;
+          *v7_qspi.ld)  sd=v7; track=qspi ;;
+          *) die "cannot derive SoftDevice/track from $ota_ld for $target" ;;
+        esac
+        # per-worker private copy: all workers share this worktree, so the
+        # Stage0 build dir must be unique per worker
+        stage0dir="boards/.stage0-$$"
+        rm -rf "$stage0dir"
+        cp -r boards/nrf_ota_stage0 "$stage0dir"
+        trap 'rm -rf "$stage0dir"' EXIT
+        if [[ $track == qspi ]]; then
+          varini=$(grep -l "^\[env:${target%_ota}\]" variants/*/platformio.ini 2>/dev/null | head -1) || true
+          [[ -n $varini ]] || die "no variant platformio.ini for $target"
+          vardir="${varini%/platformio.ini}"
+          qspi_sck=$(grep -oE 'PIN_QSPI_SCK[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
+          qspi_cs=$(grep -oE 'PIN_QSPI_CS[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
+          qspi_io0=$(grep -oE 'PIN_QSPI_IO0[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
+          qspi_io1=$(grep -oE 'PIN_QSPI_IO1[[:space:]]+\(?[0-9]+' "$vardir/variant.h" 2>/dev/null | grep -oE '[0-9]+$' | head -1) || true
+          [[ $qspi_sck =~ ^[0-9]+$ && $qspi_cs =~ ^[0-9]+$ && $qspi_io0 =~ ^[0-9]+$ && $qspi_io1 =~ ^[0-9]+$ ]] \
+            || die "no QSPI pins in $vardir/variant.h for $target"
+          make -C "$stage0dir" SD=$sd TRACK=qspi QSPI_SCK=$qspi_sck QSPI_CS=$qspi_cs QSPI_IO0=$qspi_io0 QSPI_IO1=$qspi_io1
+        else
+          make -C "$stage0dir" SD=$sd TRACK=dual
+        fi
+        (( $(wc -c <"$stage0dir/stage0_${sd}_${track}.bin") <= 4096 )) \
+          || die "Stage0 for $target exceeds one 4 KB page"
+        "$HOME/.platformio/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi-objcopy" -O ihex "$stage0dir/stage0.elf" "$stage0dir/stage0.hex"
+        # uf2conv stops at the first hex EOF record, so strip both and add one
+        (grep -h -v ':00000001FF' "$stage0dir/stage0.hex" ".pio/build/$target/firmware.hex"; printf ':00000001FF\n') > "$stage0dir/merged.hex"
+        python3 bin/uf2conv/uf2conv.py "$stage0dir/merged.hex" -c -o ".pio/build/$target/firmware-merged.uf2" -f 0xADA52840 1>&2
+        cp ".pio/build/$target/firmware-merged.uf2" "out/${file_base}-merged.uf2"
+        rm -rf "$stage0dir"
+        trap - EXIT
+        cp ".pio/build/$target/firmware.zip" "out/${file_base}.zip" 2>/dev/null || true
+      else
+        python3 bin/uf2conv/uf2conv.py ".pio/build/$target/firmware.hex" -c -o ".pio/build/$target/firmware.uf2" -f 0xADA52840 1>&2
+        cp ".pio/build/$target/firmware.uf2" "out/${file_base}.uf2" 2>/dev/null || true
+        cp ".pio/build/$target/firmware.zip" "out/${file_base}.zip" 2>/dev/null || true
+      fi
       ;;
     STM32_PLATFORM)
       cp ".pio/build/$target/firmware.bin" "out/${file_base}.bin" 2>/dev/null || true

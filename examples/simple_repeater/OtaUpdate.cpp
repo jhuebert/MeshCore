@@ -627,8 +627,8 @@ static uint32_t runningImageLength(OtaSlotIo* io) {
   // The nRF52 image is contiguous flash from the app base to the end of
   // initialized data: text plus the data image it carries. This is the .bin
   // length the phone hashes, so the running SHA matches byte for byte.
-  // __app_base is Slot A on dual slot builds and the SoftDevice end on QSPI
-  // builds, both exported by the OTA linkers.
+  // __app_base is Slot A on dual slot builds and one page after Stage0 at
+  // the SoftDevice end on QSPI builds, both exported by the OTA linkers.
   uint32_t text_len = (uint32_t)&__etext - (uint32_t)&__app_base;
   uint32_t data_len = (uint32_t)&__data_end__ - (uint32_t)&__data_start__;
   uint32_t len = text_len + data_len;

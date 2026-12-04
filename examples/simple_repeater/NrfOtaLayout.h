@@ -20,7 +20,8 @@
 //   OP_COPY stays byte exact), journals each page, then jumps to Slot A.
 //
 // QSPI single slot (boards with external flash, full builds):
-//   App at the SoftDevice end (0x26000 or 0x27000) to 0xEC000, linked there
+//   App one page after Stage0 at the SoftDevice end (0x27000 or 0x28000) to
+//   0xEC000, linked there
 //   0xEC000 status page, 0xED000 InternalFS as above
 //   QSPI staged image at offset 0, backup of the running image at 1 MB.
 //   The app stages into QSPI, appends a copy job, and resets. Stage0 backs

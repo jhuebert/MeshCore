@@ -35,7 +35,7 @@ extern "C" void* memcpy(void* dst, const void* src, size_t n) {
 
 extern "C" void Reset_Handler();
 extern "C" void DefaultHandler();
-extern "C" uint32_t __app_base_stage0;
+extern "C" uint8_t __app_base_stage0[];  // address of the QSPI app vector table
 
 // Cortex-M4 vector table at the flash start. The app's own table takes over
 // at jump time, so only the stack and Reset entry matter here.
@@ -467,5 +467,3 @@ extern "C" void Reset_Handler() {
   }
   Stage0Jump(kAppBase);
 }
-
-uint32_t __app_base_stage0 = 0;

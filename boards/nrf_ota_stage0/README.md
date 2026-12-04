@@ -12,16 +12,20 @@ copy job from the status journal in `NrfOtaLayout.h`.
 * A fresh image gets 3 trial boots without a confirm record before Stage0
   restores the backup or swaps back.
 
-Build one per SoftDevice version, and for QSPI builds pass the board QSPI pins:
+Build the seed by hand (releases ship the merged file, so this is for
+development): one build per SoftDevice version, and for QSPI builds pass
+the board QSPI pins from `variants/<board>/variant.h`:
 
 ```
-make -C examples/simple_repeater/nrf_ota_stage0 SD=v6 TRACK=dual
-make -C examples/simple_repeater/nrf_ota_stage0 SD=v7 TRACK=qspi QSPI_SCK=21 QSPI_CS=22 QSPI_IO0=23 QSPI_IO1=24
+make -C boards/nrf_ota_stage0 SD=v6 TRACK=dual
+make -C boards/nrf_ota_stage0 SD=v7 TRACK=qspi QSPI_SCK=21 QSPI_CS=22 QSPI_IO0=23 QSPI_IO1=24
 ```
 
-Install once per board with UF2 or BLE DFU together with the seed app image
-linked at `0x29000` (dual) or at the SoftDevice end (QSPI). Later LoRa OTA
-needs no further Stage0 install. The app never writes Stage0.
+Releases ship one `<Board>_repeater_ota-v<version>-merged.uf2` per board:
+Stage0 at the SoftDevice end plus the seed app at `0x29000` (dual) or
+one page after Stage0 (QSPI). Install it once over USB (UF2 drag and
+drop) or BLE DFU. Later LoRa OTA needs no further Stage0 install. The
+app never writes Stage0.
 
 This code has not been bench validated on hardware yet. The swap and copy
 paths need power loss injection before remote deployment.

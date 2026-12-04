@@ -24,3 +24,7 @@ SECTIONS
   PROVIDE(__StackTop = ORIGIN(RAM) + LENGTH(RAM));
   PROVIDE(__stack = __StackTop);
 }
+
+/* QSPI app entry: one page after Stage0. Dual builds ignore this (they jump
+ * to Slot A). */
+__app_base_stage0 = 0x27000;

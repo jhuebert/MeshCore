@@ -99,8 +99,9 @@ reflash with the backed-up `prv.key` before letting it rejoin the mesh.
 - A repeater running an OTA-enabled build of this fork. ESP32 boards use a
   dual app partition. nRF52 boards use one of two backends: external QSPI
   staging on boards with external flash, or a stripped dual slot on boards
-  without it. Build with a `*_repeater_ota` env from `ota_targets.ini`. Other
-  boards report the feature as unsupported.
+  without it. The per-board `*_repeater_ota` build and its `-merged.uf2`
+  seed file ship with releases. Other boards report the feature as
+  unsupported.
 - A stock MeshCore companion the app can reach: Bluetooth on Android, macOS
   or Linux, or over the network (TCP) on any platform. The companion does not
   need custom firmware.
@@ -148,9 +149,11 @@ setting is replaced by mesh clock sync, and raw BME680 telemetry stays
 available without BSEC. The phone side and the `ota` CLI are identical on
 both tracks, and the wire format does not change.
 
-nRF52 OTA needs a one time seed per board. Build Stage0 for the board's
-SoftDevice version, flash it once with the seed app image over USB or BLE DFU,
-then update by LoRa. See `boards/nrf_ota_stage0/README.md`.
+nRF52 OTA needs a one time seed per board: download the board's
+`<Board>_repeater_ota-v<version>-merged.uf2` from the release and drag it
+onto the bootloader drive once. That file contains Stage0 at the
+SoftDevice end plus the seed firmware, so no build is needed. After the
+seed, update by LoRa and never touch Stage0 again.
 
 ## For implementers
 
