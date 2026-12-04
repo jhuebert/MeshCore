@@ -55,6 +55,10 @@ class CustomLR1110 : public LR1110 {
     
     float getFreqMHz() const { return freqMHz; }
 
+    RadioLibTime_t getLoRaTimeOnAir(size_t len) {
+      return getToA(len, RADIOLIB_MODEM_LORA);
+    }
+
     // PowerSaving variant
     // The sleep -> RX transition RadioLib subtracts from a duty-cycle sleep.
     // Protected in the RadioLib base, so the RXPS layer reads it through here.

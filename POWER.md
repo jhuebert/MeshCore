@@ -113,12 +113,12 @@ level scale has a ladder per profile and the preset commands assume the
 worst case (16). `max preamble 32` and `level <N> preamble <32>` pick the
 longer, cheaper profile when the whole network is on it.
 
-While RXPS is armed the driver re-arms the cycle after every packet, before
-transmit, and after a radio reconfiguration. With RXPS enabled the noise floor
-is sampled during a short continuous-RX calibration instead of in passing, so
-`stats-radio` keeps reporting a meaningful floor. In-passing samples skip the
-first 20 ms after each continuous-RX start, because the radio's RSSI reading is
-not settled yet.
+The driver stops the duty cycle to read packets, transmit, or reconfigure the
+radio, and re-arms it when receive resumes. While armed, airtime estimates use
+the active LoRa settings without waking the radio. With RXPS enabled, a short
+continuous-RX calibration keeps the `stats-radio` noise floor meaningful.
+In-passing samples skip the first 20 ms after each continuous-RX start to let
+the RSSI reading settle.
 
 `radio.rxps off` returns the radio to continuous RX immediately. Changing the
 radio parameters (`set radio …`) re-normalises the periods for the new spreading

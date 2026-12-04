@@ -58,6 +58,11 @@ public:
     return ((CustomSX1262 *)_radio)->getRSSI(false);
   }
 
+  uint32_t getEstAirtimeFor(int len_bytes) override {
+    auto* radio = static_cast<CustomSX1262*>(_radio);
+    return rxPowerSavingAirtimeMillis(*radio, len_bytes, _rx_ps_armed);
+  }
+
   float packetScore(float snr, int packet_len) override {
     int sf = ((CustomSX1262 *)_radio)->spreadingFactor;
     return packetScoreInt(snr, sf, packet_len);

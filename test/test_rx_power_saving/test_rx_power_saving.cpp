@@ -82,6 +82,28 @@ TEST(RxPowerSaving, BaseControlRejectsEnableAndAcceptsContinuousRx) {
   EXPECT_EQ(status.effective_sleep_us, 0U);
 }
 
+TEST(RxPowerSaving, AirtimeAvoidsModemQueryWhileArmed) {
+  struct Radio {
+    bool asleep = false;
+    int modem_queries = 0;
+
+    uint32_t getTimeOnAir(size_t len) {
+      ++modem_queries;
+      // RadioLib returns WRONG_MODEM (-20) in an unsigned time value.
+      return asleep ? static_cast<uint32_t>(-20) : getLoRaTimeOnAir(len);
+    }
+    uint32_t getLoRaTimeOnAir(size_t len) { return 5000 + len * 1000; }
+  } radio;
+
+  radio.asleep = true;
+  EXPECT_EQ(rxPowerSavingAirtimeMillis(radio, 45, true), 50U);
+  EXPECT_EQ(radio.modem_queries, 0);
+
+  radio.asleep = false;
+  EXPECT_EQ(rxPowerSavingAirtimeMillis(radio, 60, false), 65U);
+  EXPECT_EQ(radio.modem_queries, 1);
+}
+
 TEST(RxPowerSaving, ArmRetryStopsAfterThreeFailuresAndSuccessResetsIt) {
   RxPowerSavingArmRetryState retry;
 
