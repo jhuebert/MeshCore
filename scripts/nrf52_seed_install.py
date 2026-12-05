@@ -144,9 +144,34 @@ def choose_port(explicit: str | None) -> str:
     return ports[0].device
 
 
+def port_access_hint(port: str) -> str | None:
+    """Return a Linux-specific fix message when the port is not openable."""
+    if not sys.platform.startswith("linux") or not os.path.exists(port):
+        return None
+    if os.access(port, os.R_OK | os.W_OK):
+        return None
+    group = None
+    try:
+        import grp
+
+        group = grp.getgrgid(os.stat(port).st_gid).gr_name
+    except (ImportError, KeyError, OSError):
+        pass
+    lines = [f"No permission to open {port}."]
+    if group:
+        lines.append(f"Add your user to the group that owns it: sudo usermod -aG {group} $USER")
+    else:
+        lines.append("Add your user to the group that owns the port.")
+    lines.append("Then log out and back in, so the new group membership applies.")
+    return "\n".join(lines)
+
+
 def enter_serial_dfu(port: str) -> str:
     import serial
 
+    hint = port_access_hint(port)
+    if hint:
+        sys.exit(hint)
     print(f"Requesting serial DFU on {port}.")
     try:
         with serial.Serial(port, 1200, timeout=0.2, write_timeout=0.5) as device:
