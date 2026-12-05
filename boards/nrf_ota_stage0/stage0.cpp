@@ -285,6 +285,7 @@ static bool copyQspiToInternal(uint32_t qspi_off, uint32_t internal_addr, uint32
     if (!nvmcErasePage(internal_page)) return false;
     for (uint32_t done = 0; done < page; done += 256) {
       size_t n = page - done < 256 ? page - done : 256;
+      nrf_ota::wdtFeed();
       if (!qspiRead(qspi_off + off + done, buf, n)) return false;
       if (!nvmcWrite(internal_addr + off + done, buf, n)) return false;
       if (memcmp((const void*)(internal_addr + off + done), buf, n) != 0) return false;
@@ -301,6 +302,7 @@ static bool copyInternalToQspi(uint32_t internal_addr, uint32_t qspi_off, uint32
     if (off + page > size) page = size - off;
     for (uint32_t done = 0; done < page; done += 256) {
       size_t n = page - done < 256 ? page - done : 256;
+      nrf_ota::wdtFeed();
       memcpy(buf, (const void*)(internal_addr + off + done), n);
       if (!qspiProgram(qspi_off + off + done, buf, n)) return false;
       if (!qspiRead(qspi_off + off + done, buf, n)) return false;
@@ -319,6 +321,7 @@ static uint8_t g_pageBuf[nrf_ota::kPageSize];
 
 // Copy one internal page src to dst with erase, write and read verify.
 static bool copyPage(uint32_t dst, uint32_t src) {
+  nrf_ota::wdtFeed();
   memcpy(g_pageBuf, (const void*)src, nrf_ota::kPageSize);
   if (!nvmcErasePage(dst)) return false;
   if (!nvmcWrite(dst, g_pageBuf, nrf_ota::kPageSize)) return false;
@@ -365,6 +368,7 @@ extern "C" void Reset_Handler() {
       if (!journal.appendFull(nrf_ota::kRecTrial, tail.progress, trial, 0, tail.size_new,
                               tail.size_old, tail.sha_new, tail.sha_old))
         Stage0Halt();
+      nrf_ota::wdtStart();  // unconfirmed image: a hang must reset and count
       Stage0Jump(kAppBase);
     }
     // A rollback uses the same job whether power is lost or not.
@@ -399,6 +403,7 @@ extern "C" void Reset_Handler() {
       if (!journal.appendFull(nrf_ota::kRecSwapped, 2, 0, 0, tail.size_new,
                       tail.size_old, tail.sha_new, tail.sha_old))
         Stage0Halt();
+      nrf_ota::wdtStart();  // first boot of the new image
     } else {
       // Revert: backup holds the previous image.
       if (tail.size_new == 0 || tail.size_new > internalSize) Stage0Halt();
@@ -455,6 +460,7 @@ extern "C" void Reset_Handler() {
     if (!journal.appendFull(outcome, (uint16_t)(3 * numPages), 0, 0, tail.size_new,
                             tail.size_old, tail.sha_new, tail.sha_old))
       Stage0Halt();
+    if (outcome == nrf_ota::kRecSwapped) nrf_ota::wdtStart();  // first boot of the new image
     Stage0Jump(nrf_ota::kSlotA);
     return;
 #endif
