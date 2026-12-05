@@ -144,9 +144,11 @@ constexpr size_t kProgressCrcOff = 14;
 
 constexpr uint32_t kMaxTrialBoots = 3;
 
-// Hardware watchdog (WDT at 0x40010000), shared by Stage0 and the app. It
-// pauses while the CPU sleeps, so event-driven sleep cannot trip it, and
-// catches a spinning hang. Once started only a reset stops it.
+// Hardware watchdog (WDT at 0x40010000). Stage0 starts it for a copy job and
+// for the trial boot that follows, and the app feeds it from loop(). It pauses
+// while the CPU sleeps, so event-driven sleep cannot trip it, and catches a
+// spinning hang. A soft reset leaves it running; a power-on, brownout, pin or
+// watchdog reset clears it.
 constexpr uint32_t kWdtBase = 0x40010000;
 constexpr uint32_t kWdtTimeoutS = 60;
 inline volatile uint32_t& wdtReg(uint32_t off) { return *(volatile uint32_t*)(kWdtBase + off); }

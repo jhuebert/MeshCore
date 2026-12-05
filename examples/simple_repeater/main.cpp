@@ -34,9 +34,6 @@ static unsigned long userBtnDownAt = 0;
 #endif
 
 void setup() {
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-  nrf_ota::wdtStart();  // first thing: a hang anywhere after this resets the node
-#endif
   Serial.begin(115200);
   delay(1000);
 
@@ -143,6 +140,9 @@ void setup() {
 
 void loop() {
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  // Stage0 starts the watchdog for a job or trial boot; it stays running after
+  // the jump and survives a soft reset. A cold boot with no OTA work has none,
+  // so this is a no-op there.
   nrf_ota::wdtFeed();
 #endif
   // Handle Serial CLI
