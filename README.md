@@ -90,7 +90,12 @@ adverts it hears. When enabled (`clock mesh on`), it waits for a batch of distin
 sources to agree on the median before stepping the RTC; it is off by default.
 Advert timestamps earlier than the firmware build timestamp are rejected and
 never enter the batch. Public adverts are not a root of trust, so this is for
-plausible time on clockless nodes, not authoritative timekeeping.
+plausible time on clockless nodes, not authoritative timekeeping. Operators who
+run GPS or NTP-backed nodes can instead pin up to 3 of their public keys
+(`clock mesh trusted add`, `clock mesh mode trusted|auto`) and take time from
+those adverts as truth, like selecting an NTP server: `auto` uses trusted time
+while it is heard and falls back to the mesh median after a configurable timeout
+in hours, with `clock mesh stats` showing the last mesh batch for diagnosis.
 
 → Full guide: **[MESHCLOCK.md](./MESHCLOCK.md)**
 

@@ -942,7 +942,7 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   // the call site so a disabled feature costs nothing on the receive path
   // (the getCurrentTime() call in particular).
   if (meshClock.isEnabled()) {
-    meshClock.onAdvert(timestamp, id.pub_key, getRTCClock()->getCurrentTime());
+    meshClock.onAdvert(timestamp, id.pub_key, getRTCClock()->getCurrentTime(), millis());
   }
 
   // if this a zero hop advert (and not via 'Share'), add it to neighbours
@@ -2003,7 +2003,7 @@ void MyMesh::loop() {
 #endif
 
   // lazy dirty-flag save for the mesh clock sync config
-  meshClock.loop(_fs);
+  meshClock.loop(_fs, millis());
 
   // fleet config save + script drain (one per pass, after mesh::Mesh::loop()
   // and outside the receive bracket that produced it — never while the filter

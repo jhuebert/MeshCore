@@ -37,7 +37,7 @@ static void makeKey(uint8_t* key, int id) {
 static void feed(MeshClockSync& c, int id, uint32_t advert_ts, uint32_t local_now) {
   uint8_t key[PUB_KEY_SIZE];
   makeKey(key, id);
-  c.onAdvert(advert_ts, key, local_now);
+  c.onAdvert(advert_ts, key, local_now, g_mock_millis);
 }
 
 // Hand-craft a v1 /meshclock record (enabled flag only, as the shipped
@@ -74,7 +74,7 @@ struct ClockTest : public ::testing::Test {
   // LAZY_SAVE_DELAY_MS has passed
   void flushSave() {
     g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
-    clock.loop(&fs);
+    clock.loop(&fs, g_mock_millis);
   }
 };
 
@@ -116,7 +116,7 @@ TEST_F(ClockTest, EnableRoundTrips) {
 
   loaded.setEnabled(false);
   g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
-  loaded.loop(&fs);
+  loaded.loop(&fs, g_mock_millis);
 
   MeshClockSync reloaded;
   reloaded.begin(&fs);
@@ -131,7 +131,7 @@ TEST_F(ClockTest, SameValueSetIsNoOp) {
 
 TEST_F(ClockTest, SaveOnlyWhenDirtyAndDue) {
   clock.setEnabled(true);
-  clock.loop(&fs);   // dirty but not due yet
+  clock.loop(&fs, g_mock_millis);   // dirty but not due yet
   EXPECT_FALSE(fs.exists(MESHCLOCK_CFG_FILE));
   flushSave();
   EXPECT_TRUE(fs.exists(MESHCLOCK_CFG_FILE));
@@ -140,7 +140,7 @@ TEST_F(ClockTest, SaveOnlyWhenDirtyAndDue) {
 TEST_F(ClockTest, CorruptedCrcRejected) {
   clock.setEnabled(true);
   flushSave();
-  fs.files[MESHCLOCK_CFG_FILE][9] ^= 0x01;   // CRC high byte
+  fs.files[MESHCLOCK_CFG_FILE][109] ^= 0x01;   // CRC high byte
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());
@@ -163,7 +163,7 @@ TEST_F(ClockTest, BadEnabledFlagRejected) {
   std::vector<uint8_t>& rec = fs.files[MESHCLOCK_CFG_FILE];
   rec[1] = 2;
   uint16_t crc = crc16_ccitt(rec.data(), offsetof(MeshClockCfg, crc));
-  memcpy(&rec[8], &crc, 2);
+  memcpy(&rec[108], &crc, 2);
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());
@@ -172,7 +172,7 @@ TEST_F(ClockTest, BadEnabledFlagRejected) {
 TEST_F(ClockTest, TruncatedFileRejected) {
   clock.setEnabled(true);
   flushSave();
-  fs.files[MESHCLOCK_CFG_FILE].resize(2);   // short of the 10-byte record
+  fs.files[MESHCLOCK_CFG_FILE].resize(2);   // short of the record
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());
@@ -181,7 +181,7 @@ TEST_F(ClockTest, TruncatedFileRejected) {
 TEST_F(ClockTest, OverlongFileRejected) {
   clock.setEnabled(true);
   flushSave();
-  fs.files[MESHCLOCK_CFG_FILE].push_back(0);   // record must be exactly 10 bytes
+  fs.files[MESHCLOCK_CFG_FILE].push_back(0);   // record must be exactly the record size
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());
@@ -199,10 +199,10 @@ TEST_F(ClockTest, BackupRecoveredAndRepaired) {
   EXPECT_TRUE(loaded.isEnabled());   // recovered from the backup
 
   std::vector<uint8_t> before = fs.files[MESHCLOCK_CFG_FILE];
-  loaded.loop(&fs);
+  loaded.loop(&fs, g_mock_millis);
   EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE], before) << "repair save must wait out the lazy delay";
   g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
-  loaded.loop(&fs);
+  loaded.loop(&fs, g_mock_millis);
   ASSERT_NE(fs.files[MESHCLOCK_CFG_FILE], before);
 
   MeshClockSync reloaded;
@@ -237,8 +237,8 @@ TEST_F(ClockTest, OneVotePerSource) {
   clock.setEnabled(true);
   uint8_t key[PUB_KEY_SIZE];
   makeKey(key, 5);
-  clock.onAdvert(TRUE_NOW, key, WRONG_NOW);
-  clock.onAdvert(TRUE_NOW + 10, key, WRONG_NOW);   // same source: dropped
+  clock.onAdvert(TRUE_NOW, key, WRONG_NOW, g_mock_millis);
+  clock.onAdvert(TRUE_NOW + 10, key, WRONG_NOW, g_mock_millis);   // same source: dropped
   EXPECT_EQ(clock.getSampleCount(), 1);
 }
 
@@ -357,20 +357,20 @@ TEST_F(ClockTest, CliSurface) {
   char reply[CLI_REPLY_MAX];
 
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "off slots=33/22 tol=60/60 now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "off mode=mesh src=none trusted=0 slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 
   meshClockCLI(clock, NOW_TEXT, "on", reply);
   EXPECT_STREQ(reply, "OK - mesh clock sync on");
   EXPECT_TRUE(clock.isEnabled());
 
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "on samples=0/33 last=idle slots=33/22 tol=60/60 now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "on mode=mesh src=mesh trusted=0 samples=0/33 last=idle slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 
   meshClockCLI(clock, NOW_TEXT, "bogus", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
 
   meshClockCLI(clock, NOW_TEXT, "on extra", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   EXPECT_TRUE(clock.isEnabled());   // a refused command changed nothing
 
   meshClockCLI(clock, NOW_TEXT, "off", reply);
@@ -383,7 +383,7 @@ TEST_F(ClockTest, CliStatusShowsLastResult) {
   for (int i = 0; i < MESHCLOCK_SLOTS; i++) feed(clock, i, TRUE_NOW, WRONG_NOW);
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "on samples=0/33 last=set(+100000000s) slots=33/22 tol=60/60 now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "on mode=mesh src=mesh trusted=0 samples=0/33 last=set(+100000000s) slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 }
 
 // ---------------------------------------------------- runtime tuning knobs
@@ -510,7 +510,7 @@ TEST_F(ClockTest, V1ConfigMigrates) {
   EXPECT_EQ(clock.getMinDiffSecs(), MESHCLOCK_MIN_DIFF_SECS);
 
   flushSave();   // the migration save writes v2
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
   EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE][0], MESHCLOCK_CFG_VERSION);
 
   MeshClockSync loaded;
@@ -523,13 +523,13 @@ TEST_F(ClockTest, V1DisabledFlagCarries) {
   clock.begin(&fs);
   EXPECT_FALSE(clock.isEnabled());
   flushSave();
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
   EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE][1], 0);
 }
 
 TEST_F(ClockTest, CorruptV1CanonicalFallsBackToV1Backup) {
   // the v1 path on its own: canonical v1 fails the CRC check, the backup is a
-  // good v1 — same recovery the v2 path gets, through the same machinery
+  // good v1, same recovery the v2 path gets, through the same machinery
   std::vector<uint8_t> bad = { 1, 1, 0, 0 };
   uint16_t crc = crc16_ccitt(bad.data(), 2);
   memcpy(&bad[2], &crc, 2);
@@ -546,30 +546,30 @@ TEST_F(ClockTest, CorruptV2FallsBackToV1Backup) {
   writeV1File(fs, /*enabled=*/1, MESHCLOCK_CFG_FILE);
   clock.begin(&fs);   // loads v1, marks dirty for the migration save
   flushSave();        // v2 canonical promoted; the v1 bytes move to the backup
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
 
   // corrupt the canonical with a CRC-valid but impossible knob pair
   std::vector<uint8_t>& rec = fs.files[MESHCLOCK_CFG_FILE];
-  rec[2] = 5;   // slots
-  rec[3] = 9;   // min_agree > slots
-  uint16_t crc = crc16_ccitt(rec.data(), 8);
-  memcpy(&rec[8], &crc, 2);
+  rec[3] = 5;   // slots
+  rec[4] = 9;   // min_agree > slots
+  uint16_t crc = crc16_ccitt(rec.data(), 108);
+  memcpy(&rec[108], &crc, 2);
 
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_TRUE(loaded.isEnabled());   // recovered from the v1 backup
 }
 
-TEST_F(ClockTest, InvalidV2RecordRejected) {
+TEST_F(ClockTest, InvalidV3RecordRejected) {
   clock.setEnabled(true);
   clock.setSlots(5, 3);
   flushSave();   // no backup existed before this first save
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
 
   std::vector<uint8_t>& rec = fs.files[MESHCLOCK_CFG_FILE];
-  rec[3] = 9;   // min_agree 9 > slots 5, with a matching CRC
-  uint16_t crc = crc16_ccitt(rec.data(), 8);
-  memcpy(&rec[8], &crc, 2);
+  rec[4] = 9;   // min_agree 9 > slots 5, with a matching CRC
+  uint16_t crc = crc16_ccitt(rec.data(), 108);
+  memcpy(&rec[108], &crc, 2);
 
   MeshClockSync loaded;
   loaded.begin(&fs);
@@ -595,17 +595,17 @@ TEST_F(ClockTest, CliSlotsSetsAndPersists) {
   // the status line shows the configured pair
   meshClockCLI(loaded, NOW_TEXT, "on", reply);
   meshClockCLI(loaded, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "on samples=0/15 last=idle slots=15/10 tol=60/60 now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "on mode=mesh src=mesh trusted=0 samples=0/15 last=idle slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 }
 
 TEST_F(ClockTest, CliSlotsValidation) {
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "slots", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   meshClockCLI(clock, NOW_TEXT, "slots 15", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   meshClockCLI(clock, NOW_TEXT, "slots 15 10 3", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   meshClockCLI(clock, NOW_TEXT, "slots 2 2", reply);
   EXPECT_STREQ(reply, "Err - slots must be 3..33");
   meshClockCLI(clock, NOW_TEXT, "slots 34 22", reply);
@@ -615,9 +615,9 @@ TEST_F(ClockTest, CliSlotsValidation) {
   meshClockCLI(clock, NOW_TEXT, "slots 15 1", reply);
   EXPECT_STREQ(reply, "Err - min-agree must be 2..15");
   meshClockCLI(clock, NOW_TEXT, "slots banana 10", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   meshClockCLI(clock, NOW_TEXT, "slots 15 banana", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   EXPECT_EQ(clock.getSlots(), MESHCLOCK_SLOTS);   // nothing was applied
 }
 
@@ -638,9 +638,9 @@ TEST_F(ClockTest, CliToleranceSetsAndPersists) {
 TEST_F(ClockTest, CliToleranceValidation) {
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "tolerance", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   meshClockCLI(clock, NOW_TEXT, "tolerance 300", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   meshClockCLI(clock, NOW_TEXT, "tolerance 0 60", reply);
   EXPECT_STREQ(reply, "Err - tolerance must be 1..65535 seconds");
   meshClockCLI(clock, NOW_TEXT, "tolerance 65536 60", reply);
@@ -648,9 +648,9 @@ TEST_F(ClockTest, CliToleranceValidation) {
   meshClockCLI(clock, NOW_TEXT, "tolerance 60 65536", reply);
   EXPECT_STREQ(reply, "Err - min-diff must be 0..65535 seconds");
   meshClockCLI(clock, NOW_TEXT, "tolerance 300 300 1", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   meshClockCLI(clock, NOW_TEXT, "tolerance banana 300", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance");
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   EXPECT_EQ(clock.getToleranceSecs(), MESHCLOCK_TOLERANCE_SECS);   // untouched
 }
 
@@ -658,7 +658,425 @@ TEST_F(ClockTest, CliStatusShowsKnobsWhenOff) {
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "slots 15 10", reply);
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "off slots=15/10 tol=60/60 now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "off mode=mesh src=none trusted=0 slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+}
+
+// ------------------------------------------------------------- trusted mode
+
+// Trusted helpers: a trusted key is the full makeKey() key, and feedAt()
+// drives the monotonic clock explicitly for timeout tests.
+static void feedAt(MeshClockSync& c, int id, uint32_t advert_ts, uint32_t local_now, uint32_t mono) {
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, id);
+  c.onAdvert(advert_ts, key, local_now, mono);
+}
+
+static void addTrusted(MeshClockSync& c, int id) {
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, id);
+  c.addTrustedKey(key);
+}
+
+static const uint32_t MONO0 = 1000000UL;
+static const uint32_t TIMEOUT_MS = (uint32_t)MESHCLOCK_TIMEOUT_HOURS * 3600UL * 1000UL;
+
+TEST_F(ClockTest, TrustedSingleStepsAlone) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
+  EXPECT_EQ(set_calls, 1u);
+  EXPECT_EQ(set_epoch, TRUE_NOW);
+  EXPECT_EQ(clock.getLastResult(), MeshClockSync::SET_CLOCK);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  EXPECT_EQ(clock.getActiveTrustedCount(), 1);   // single-key trust stays visible after the step
+  EXPECT_EQ(clock.getSampleCount(), 0);          // mesh batch never collects in trusted mode
+}
+
+TEST_F(ClockTest, TrustedIgnoresNonTrusted) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  feedAt(clock, 2, TRUE_NOW, WRONG_NOW, MONO0);   // a different full key
+  EXPECT_EQ(set_calls, 0u);
+  EXPECT_EQ(clock.getSampleCount(), 0);
+  EXPECT_EQ(clock.getActiveTrustedCount(), 0);
+}
+
+TEST_F(ClockTest, TrustedFingerprintCollisionDoesNotCount) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  // Same fingerprint bytes as key 1, different elsewhere: not the pinned key.
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, 1);
+  key[0] = 0xAA;
+  clock.onAdvert(TRUE_NOW, key, WRONG_NOW, MONO0);
+  EXPECT_EQ(set_calls, 0u);
+  EXPECT_EQ(clock.getActiveTrustedCount(), 0);
+}
+
+TEST_F(ClockTest, TrustedTwoAgreeingStepToLater) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  addTrusted(clock, 2);
+  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
+  EXPECT_EQ(set_calls, 0u) << "the first of two must wait for the second";
+  feedAt(clock, 2, TRUE_NOW + 30, WRONG_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 1u);
+  EXPECT_EQ(set_epoch, TRUE_NOW + 30);   // the later of the two agreeing times
+}
+
+TEST_F(ClockTest, TrustedTwoDisagreeingDoNotStep) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  addTrusted(clock, 2);
+  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
+  feedAt(clock, 2, TRUE_NOW + 100000, WRONG_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 0u);
+  EXPECT_EQ(clock.getLastResult(), MeshClockSync::NO_CONSENSUS);
+}
+
+TEST_F(ClockTest, TrustedThreeWithOneOutlierStepsToMedian) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  addTrusted(clock, 2);
+  addTrusted(clock, 3);
+  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
+  feedAt(clock, 2, TRUE_NOW + 10, WRONG_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 1u) << "two agreeing are already a majority of three";
+  EXPECT_EQ(set_epoch, TRUE_NOW + 10);   // median of the two active
+  // The outlier cannot drag a later decision: re-hear all three disagreeing
+  // only in the outlier, now in sync should not step.
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW + 10, MONO0 + 2000);
+  feedAt(clock, 2, TRUE_NOW + 10, TRUE_NOW + 10, MONO0 + 3000);
+  feedAt(clock, 3, TRUE_NOW + 100000, TRUE_NOW + 10, MONO0 + 4000);
+  EXPECT_EQ(set_calls, 1u);
+}
+
+TEST_F(ClockTest, TrustedDeadbandDoesNotStepOrClearMesh) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  // The trusted median is within min_diff of local: in-sync, no step, and a
+  // mesh sample collected under the current clock stays valid.
+  feedAt(clock, 9, TRUE_NOW + 10, TRUE_NOW, MONO0);   // mesh source 9 collects
+  ASSERT_EQ(clock.getSampleCount(), 1);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 0u);
+  EXPECT_EQ(clock.getLastResult(), MeshClockSync::IN_SYNC);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+}
+
+TEST_F(ClockTest, TrustedReplayIgnored) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
+  ASSERT_EQ(set_calls, 1u);
+  // A flood repeat of the same advert (same timestamp) must not re-step.
+  feedAt(clock, 1, TRUE_NOW, TRUE_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 1u);
+  // An older captured advert must not roll the clock back.
+  feedAt(clock, 1, TRUE_NOW - 1000, TRUE_NOW, MONO0 + 2000);
+  EXPECT_EQ(set_calls, 1u);
+}
+
+TEST_F(ClockTest, TrustedStepClearsBothStores) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  feedAt(clock, 9, TRUE_NOW, WRONG_NOW, MONO0);   // mesh sample in flight
+  ASSERT_EQ(clock.getSampleCount(), 1);
+  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 1u);
+  EXPECT_EQ(clock.getSampleCount(), 0);   // mesh samples gathered under the old clock are gone
+}
+
+TEST_F(ClockTest, AutoBootUsesMeshUntilTrustedHeard) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  clock.setSlots(3, 2);
+  // No trusted advert yet: the mesh median may step, as before.
+  for (int i = 0; i < 3; i++) feedAt(clock, 10 + i, TRUE_NOW, WRONG_NOW, MONO0 + i);
+  EXPECT_EQ(set_calls, 1u);
+  EXPECT_EQ(set_epoch, TRUE_NOW);
+}
+
+TEST_F(ClockTest, AutoSilentMeshDoesNotStepButRecordsStats) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  clock.setSlots(3, 2);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);   // trusted in-sync: claims the clock
+  ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  // This mesh batch would step if it were allowed; while trusted is primary
+  // it fills, records stats, and clears without stepping.
+  for (int i = 0; i < 3; i++) feedAt(clock, 10 + i, TRUE_NOW + 1000, TRUE_NOW, MONO0 + 1000 + i);
+  EXPECT_EQ(set_calls, 0u);
+  EXPECT_TRUE(clock.hasMeshStats());
+  EXPECT_EQ(clock.getMeshMedianDelta(), 1000);
+  EXPECT_EQ(clock.getMeshInliers(), 3);
+  char reply[CLI_REPLY_MAX];
+  meshClockCLI(clock, NOW_TEXT, "stats", reply);
+  EXPECT_STREQ(reply, "median=+1000s range=+1000s/+1000s inliers=3");
+}
+
+TEST_F(ClockTest, AutoTimeoutFailsOverToMesh) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  clock.setSlots(3, 2);
+  clock.setTimeoutHours(1);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);   // trusted claims the clock
+  ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  // Just under the timeout: still trusted, mesh stays silent.
+  clock.loop(&fs, MONO0 + 3600UL * 1000UL - 1);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  // Past the timeout with all pinned keys silent: fallback, mesh may step.
+  clock.loop(&fs, MONO0 + 3600UL * 1000UL + 1);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_FALLBACK);
+  for (int i = 0; i < 3; i++) feedAt(clock, 10 + i, TRUE_NOW + 5000, TRUE_NOW, MONO0 + 3600UL * 1000UL + 100 + i);
+  EXPECT_EQ(set_calls, 1u);
+  EXPECT_EQ(set_epoch, TRUE_NOW + 5000);
+}
+
+TEST_F(ClockTest, AutoOneTrustedGoingSilentDoesNotFailOver) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  addTrusted(clock, 2);
+  clock.setTimeoutHours(1);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);
+  feedAt(clock, 2, TRUE_NOW + 10, TRUE_NOW, MONO0 + 1000);   // both claim the clock
+  ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  // Only key 1 keeps advertising; key 2 goes silent indefinitely. The node
+  // must stay on trusted (degrading to single) and never fail over while
+  // key 1 is heard.
+  for (int round = 0; round < 5; round++) {
+    const uint32_t mono = MONO0 + 1000 + (uint32_t)round * 3600UL * 1000UL;
+    clock.loop(&fs, mono);
+    EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+    const uint32_t local = TRUE_NOW + (uint32_t)round * 3600UL;
+    feedAt(clock, 1, local + 10, local, mono + 500);   // newer advert each round (replay guard)
+    EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  }
+  EXPECT_EQ(clock.getActiveTrustedCount(), 1);   // degraded to single-key trust
+  EXPECT_EQ(set_calls, 0u);   // always in sync, never stepped
+}
+
+TEST_F(ClockTest, DegradeToSingleAfterTrustedTimeout) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  addTrusted(clock, 2);
+  clock.setTimeoutHours(1);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);
+  feedAt(clock, 2, TRUE_NOW + 10, TRUE_NOW, MONO0 + 1000);   // both heard, in sync
+  ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  // Key 2 goes silent past the timeout; key 1 steps alone on its next advert.
+  const uint32_t mono = MONO0 + 1000 + 3600UL * 1000UL + 1;
+  feedAt(clock, 1, TRUE_NOW + 5000, TRUE_NOW, mono);
+  EXPECT_EQ(set_calls, 1u);
+  EXPECT_EQ(set_epoch, TRUE_NOW + 5000);
+  EXPECT_EQ(clock.getActiveTrustedCount(), 1);
+}
+
+TEST_F(ClockTest, StatsRecordedOnNoConsensus) {
+  clock.setEnabled(true);
+  clock.setSlots(3, 2);
+  // All three disagree: no consensus, but the stats describe this batch.
+  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
+  feedAt(clock, 2, TRUE_NOW + 100000, WRONG_NOW, MONO0 + 1);
+  feedAt(clock, 3, TRUE_NOW + 200000, WRONG_NOW, MONO0 + 2);
+  EXPECT_EQ(clock.getLastResult(), MeshClockSync::NO_CONSENSUS);
+  EXPECT_TRUE(clock.hasMeshStats());
+  EXPECT_EQ(clock.getMeshMedianDelta(), (int32_t)(TRUE_NOW + 100000 - WRONG_NOW));
+  EXPECT_EQ(clock.getMeshMinDelta(), (int32_t)(TRUE_NOW - WRONG_NOW));
+  EXPECT_EQ(clock.getMeshMaxDelta(), (int32_t)(TRUE_NOW + 200000 - WRONG_NOW));
+  EXPECT_EQ(clock.getMeshInliers(), 1);   // only the median itself
+  char reply[CLI_REPLY_MAX];
+  meshClockCLI(clock, NOW_TEXT, "stats", reply);
+  EXPECT_STREQ(reply, "median=+100100000s range=+100000000s/+100200000s inliers=1");
+}
+
+TEST_F(ClockTest, StatsNoneBeforeAnyBatch) {
+  char reply[CLI_REPLY_MAX];
+  meshClockCLI(clock, NOW_TEXT, "stats", reply);
+  EXPECT_STREQ(reply, "none");
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_TRUSTED);
+  addTrusted(clock, 1);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);   // trusted only, no mesh batch
+  meshClockCLI(clock, NOW_TEXT, "stats", reply);
+  EXPECT_STREQ(reply, "none");
+}
+
+TEST_F(ClockTest, MetaConfigChangesClearTrustedAndResetSource) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);
+  ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  // Removing the key must stop it deciding and drop back to mesh state.
+  clock.delTrustedKey(0);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_MESH);
+  EXPECT_EQ(clock.getActiveTrustedCount(), 0);
+  feedAt(clock, 1, TRUE_NOW + 5000, TRUE_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 0u) << "a removed key must never decide as trusted";
+  EXPECT_EQ(clock.getSampleCount(), 1);   // it is just a mesh sample now
+  // Changing the timeout also resets the source state.
+  addTrusted(clock, 1);
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0 + 2000);
+  ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  clock.setTimeoutHours(48);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_MESH);
+}
+
+TEST_F(ClockTest, TrustedRoundTrips) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  clock.setTimeoutHours(36);
+  addTrusted(clock, 1);
+  addTrusted(clock, 2);
+  flushSave();
+  MeshClockSync loaded;
+  loaded.begin(&fs);
+  EXPECT_EQ(loaded.getMode(), MeshClockSync::MODE_AUTO);
+  EXPECT_EQ(loaded.getTimeoutHours(), 36);
+  ASSERT_EQ(loaded.getTrustedCount(), 2);
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, 1);
+  EXPECT_EQ(memcmp(loaded.getTrustedKey(0), key, PUB_KEY_SIZE), 0);
+  makeKey(key, 2);
+  EXPECT_EQ(memcmp(loaded.getTrustedKey(1), key, PUB_KEY_SIZE), 0);
+}
+
+TEST_F(ClockTest, V2ConfigMigratesToMeshDefaults) {
+  // Hand-craft a v2 record (enabled plus knobs, no mode/timeout/list).
+  std::vector<uint8_t> rec = { 2, 1, 15, 10, 0, 0, 0, 0, 0, 0 };
+  // tolerance 300 (0x012c LE), min_diff 200 (0xc8) at offsets 4..7
+  rec[4] = 0x2C; rec[5] = 0x01; rec[6] = 0xC8; rec[7] = 0x00;
+  uint16_t crc = crc16_ccitt(rec.data(), 8);
+  memcpy(&rec[8], &crc, 2);
+  fs.files[MESHCLOCK_CFG_FILE] = rec;
+  clock.begin(&fs);
+  EXPECT_TRUE(clock.isEnabled());
+  EXPECT_EQ(clock.getSlots(), 15);
+  EXPECT_EQ(clock.getMinAgree(), 10);
+  EXPECT_EQ(clock.getToleranceSecs(), 300);
+  EXPECT_EQ(clock.getMinDiffSecs(), 200);
+  EXPECT_EQ(clock.getMode(), MeshClockSync::MODE_MESH);
+  EXPECT_EQ(clock.getTimeoutHours(), MESHCLOCK_TIMEOUT_HOURS);
+  EXPECT_EQ(clock.getTrustedCount(), 0);
+  flushSave();   // the migration save writes v3
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
+  EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE][0], MESHCLOCK_CFG_VERSION);
+  MeshClockSync loaded;
+  loaded.begin(&fs);
+  EXPECT_EQ(loaded.getSlots(), 15);
+  EXPECT_EQ(loaded.getMode(), MeshClockSync::MODE_MESH);
+}
+
+TEST_F(ClockTest, CliModeAndTimeout) {
+  char reply[CLI_REPLY_MAX];
+  meshClockCLI(clock, NOW_TEXT, "mode trusted", reply);
+  EXPECT_STREQ(reply, "OK - mesh clock mode trusted");
+  EXPECT_EQ(clock.getMode(), MeshClockSync::MODE_TRUSTED);
+  meshClockCLI(clock, NOW_TEXT, "mode banana", reply);
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  meshClockCLI(clock, NOW_TEXT, "timeout 36", reply);
+  EXPECT_STREQ(reply, "OK - mesh clock timeout 36h");
+  EXPECT_EQ(clock.getTimeoutHours(), 36);
+  meshClockCLI(clock, NOW_TEXT, "timeout 0", reply);
+  EXPECT_STREQ(reply, "Err - timeout must be 1..168 hours");
+  meshClockCLI(clock, NOW_TEXT, "timeout 169", reply);
+  EXPECT_STREQ(reply, "Err - timeout must be 1..168 hours");
+  meshClockCLI(clock, NOW_TEXT, "timeout banana", reply);
+  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_EQ(clock.getTimeoutHours(), 36);   // nothing applied on a bad value
+  meshClockCLI(clock, NOW_TEXT, "", reply);
+  EXPECT_STREQ(reply, "off mode=trusted src=none trusted=0 slots=22/33 tol=60/60 timeout=36h now=2026-11-01T14:05:00Z");
+}
+
+TEST_F(ClockTest, CliTrustedListAddDelClear) {
+  char reply[CLI_REPLY_MAX];
+  meshClockCLI(clock, NOW_TEXT, "trusted list", reply);
+  EXPECT_STREQ(reply, "no trusted keys");
+  uint8_t key[PUB_KEY_SIZE];
+  char hex[65];
+  for (int id = 1; id <= 3; id++) {
+    makeKey(key, id);
+    for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex + b * 2, 3, "%02x", key[b]);
+    char cmd[96];
+    snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
+    meshClockCLI(clock, NOW_TEXT, cmd, reply);
+    EXPECT_STREQ(reply, "OK - mesh clock trusted added");
+  }
+  EXPECT_EQ(clock.getTrustedCount(), 3);
+  // Duplicate and full list are refused whole.
+  makeKey(key, 1);
+  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex + b * 2, 3, "%02x", key[b]);
+  char cmd[96];
+  snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
+  meshClockCLI(clock, NOW_TEXT, cmd, reply);
+  EXPECT_STREQ(reply, "Err - trusted key already present");
+  makeKey(key, 4);
+  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex + b * 2, 3, "%02x", key[b]);
+  snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
+  meshClockCLI(clock, NOW_TEXT, cmd, reply);
+  EXPECT_STREQ(reply, "Err - trusted list is full");
+  // Bad hex.
+  meshClockCLI(clock, NOW_TEXT, "trusted add xyz", reply);
+  EXPECT_STREQ(reply, "Err - pubkey must be 64 hex chars");
+  // List paginates: 66 chars per entry, only two fit one reply.
+  meshClockCLI(clock, NOW_TEXT, "trusted list", reply);
+  EXPECT_NE(strstr(reply, "; next=2"), nullptr) << reply;
+  EXPECT_LT(strlen(reply), (size_t)CLI_REPLY_MAX);
+  char expected[160];
+  makeKey(key, 1);
+  char hex1[65];
+  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex1 + b * 2, 3, "%02x", key[b]);
+  makeKey(key, 2);
+  char hex2[65];
+  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex2 + b * 2, 3, "%02x", key[b]);
+  snprintf(expected, sizeof(expected), "0:%s 1:%s; next=2", hex1, hex2);
+  EXPECT_STREQ(reply, expected);
+  meshClockCLI(clock, NOW_TEXT, "trusted list 2", reply);
+  makeKey(key, 3);
+  char hex3[65];
+  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex3 + b * 2, 3, "%02x", key[b]);
+  snprintf(expected, sizeof(expected), "2:%s", hex3);
+  EXPECT_STREQ(reply, expected);
+  meshClockCLI(clock, NOW_TEXT, "trusted list 3", reply);
+  EXPECT_STREQ(reply, "Err - start index 3 is past the last trusted key (2)");
+  // Delete shifts, clear empties.
+  meshClockCLI(clock, NOW_TEXT, "trusted del 0", reply);
+  EXPECT_STREQ(reply, "OK - mesh clock trusted deleted 0");
+  EXPECT_EQ(clock.getTrustedCount(), 2);
+  makeKey(key, 2);
+  EXPECT_EQ(memcmp(clock.getTrustedKey(0), key, PUB_KEY_SIZE), 0);
+  meshClockCLI(clock, NOW_TEXT, "trusted del 9", reply);
+  EXPECT_STREQ(reply, "Err - trusted index must be 0..1");
+  meshClockCLI(clock, NOW_TEXT, "trusted clear", reply);
+  EXPECT_STREQ(reply, "OK - mesh clock trusted cleared");
+  EXPECT_EQ(clock.getTrustedCount(), 0);
+  meshClockCLI(clock, NOW_TEXT, "trusted list", reply);
+  EXPECT_STREQ(reply, "no trusted keys");
+}
+
+TEST_F(ClockTest, CliStatusTrustedExample) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  addTrusted(clock, 1);
+  feedAt(clock, 1, TRUE_NOW + 4, TRUE_NOW, MONO0);   // in-sync trusted advert
+  char reply[CLI_REPLY_MAX];
+  meshClockCLI(clock, NOW_TEXT, "", reply);
+  EXPECT_STREQ(reply, "on mode=auto src=trusted trusted=1 samples=0/33 last=in-sync(4s) slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 }
 
 int main(int argc, char **argv) {
