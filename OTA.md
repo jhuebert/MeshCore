@@ -199,9 +199,11 @@ cd ~/Downloads
 python3 nrf52_seed_install.py t1000e_repeater_ota-v1.19.0-seed.zip
 ```
 
-On Linux, your user must be allowed to open the serial port. If the script
-reports a permission error, run `sudo usermod -aG dialout $USER`, then log out
-and back in. Debian and Ubuntu also need `sudo apt install python3-venv`.
+On Linux, your user must be allowed to open the serial port. The group that
+owns the port differs by distribution: `dialout` on Debian, Ubuntu and Fedora,
+`uucp` on Arch. Check it with `ls -l /dev/ttyACM0`, then run
+`sudo usermod -aG <group> $USER` and log out and back in. Debian and Ubuntu
+also need `sudo apt install python3-venv`.
 
 #### What success looks like
 
