@@ -107,11 +107,11 @@ should not need to explore beyond them before making a change.
   decoupling from the filter, credit to NebraskaMesh/MeshCore-Ham, and the
   operator's responsibility for power levels and identification. First stop for
   any ham-mode question.
-- LoRa OTA: over-the-air firmware update for repeaters, branch `lora-ota`, not
-  merged into `repeater-filter` yet. The user manual, Android/Linux app and
-  hardware bench live in `MeshCoreRepeaterManager`; `OtaUpdate.h` is the
-  authoritative wire spec. The frozen contract is in *Compatibility & frozen
-  contracts*.
+- LoRa OTA: over-the-air firmware update for repeaters (`OtaUpdate.*`,
+  `NrfOtaLayout.h`, `QspiStaging.h`, `boards/nrf_ota_stage0/`). The user
+  manual, Android/Linux app and hardware bench live in
+  `MeshCoreRepeaterManager`; `OtaUpdate.h` is the authoritative wire spec. The
+  frozen contract is in *Compatibility & frozen contracts*.
 - `ONLINE_OTA.md`: online OTA over WiFi for repeater observer builds: the
   `ota fetch ver`/`ota fetch sha`/`ota fetch start` commands, `ota net`
   progress, the frozen `ota status` line, digest syntax, errors and limits,
@@ -170,16 +170,18 @@ documentation, not optional docs.
   `/ham_cfg` record (magic `HAMC`, CRC-16). Uses `CliUtil.h` and
   `PersistUtil.h`; the one upstream hook is `Dispatcher::onBeforeTransmit()`.
   Fully decoupled from the filter.
-- `OtaUpdate.h/.cpp`: LoRa OTA engine: the `ota` CLI (`stage`, `status`, `apply`,
-  `abort`, `rollback`), the `/ota_pend` boot-health marker and attempt counter,
-  the boot-time verdict (`earlyBootCheck`) that rolls back a freshly applied
-  image after bad boots, ESP32 partition glue (`Esp32SlotIo`), and the
-  all-state `OP_INFO` handshake. Ops ride inside admin REQ/RESPONSE datagrams
-  (`REQ_TYPE_OTA`, dispatched by `handleRequest`); the boot-health probe is the
-  one zero-hop RAW_CUSTOM `OP_NOP`. Also exposes the local staging API
-  (`beginLocalStage`/`appendLocalStage`/`finishLocalStage`/`cancelLocalStage`)
+- `OtaUpdate.h/.cpp`, `QspiStaging.h`: LoRa OTA engine: the `ota` CLI (`stage`,
+  `status`, `apply`, `abort`, `rollback`), the `/ota_pend` boot-health marker
+  and attempt counter, the boot-time verdict (`earlyBootCheck`) that rolls back
+  a freshly applied image after bad boots, ESP32 partition glue (`Esp32SlotIo`),
+  and the all-state `OP_INFO` handshake. Ops ride inside admin REQ/RESPONSE
+  datagrams (`REQ_TYPE_OTA`, dispatched by `handleRequest`); the boot-health
+  probe is the one zero-hop RAW_CUSTOM `OP_NOP`. Also exposes the local staging
+  API (`beginLocalStage`/`appendLocalStage`/`finishLocalStage`/`cancelLocalStage`)
   used by the online download and the appended `0x40` feature bit. Frozen
-  replies and report layouts are unchanged.
+  replies and report layouts are unchanged. `QspiStaging.h` holds the pure QSPI
+  staging arithmetic (word alignment, lazy page erase, unflushed tail),
+  host-tested separately from the `QspiSlotIo` nrfx adapter.
 - `OnlineOtaPolicy.h`: pure, Arduino-free version normalization, SHA-256 token
   parsing and release URL construction. The release tag prefix macro is here.
 - `OnlineOtaCore.h/.cpp`: RAM-only async download state machine (wifi, clock,
@@ -266,18 +268,19 @@ CLI report), `test/test_radio2/` (profile metadata, outbound peek, policy
 matrix, timing bounds, scheduler states, deferred apply, persistence, CLI) and
 `test/test_mqtt_observer/` (config/record framing, URI/topic builders, CLI and
 slot parsing, JWT renewal, connect gates, queue/retry, liveness probe, JSON
-schema), `test/test_online_ota/` (version and digest parsing, URL construction,
-every core phase and error with a fake network, CLI replies and local staging).
+schema), `test/test_ota/` (session state machine, frozen status line, hash
+reports, local staging, QSPI staging arithmetic), `test/test_online_ota/`
+(version and digest parsing, URL construction, every core phase and error with
+a fake network, CLI replies and local staging).
 Test-only shims: `NativeShim.h`, `NativeTestStubs.cpp`, `RegionMapStub.cpp`,
 `FilterTestHelpers.h`, `CliReplyHelper.h`.
 
 ## Current state & next milestone
 
 The integration branch is `repeater-filter` (dev); `repeater-filter-stable` is
-the stable channel. LoRa OTA is carried on `lora-ota` and is not merged into
-`repeater-filter` yet; `OtaUpdate.h` is the authoritative spec and the app side
-lives in `MeshCoreRepeaterManager`. Current build and release state lives in
-`RELEASE_NOTES.md` and the workflows; do not duplicate it here.
+the stable channel. `OtaUpdate.h` is the authoritative spec for LoRa OTA and
+the app side lives in `MeshCoreRepeaterManager`. Current build and release
+state lives in `RELEASE_NOTES.md` and the workflows; do not duplicate it here.
 
 Some repeater targets fail on the upstream tree too and are deliberately left
 failing. They are upstream's to fix; do not patch them as part of a fork fix and
@@ -514,6 +517,8 @@ Fork-owned files (free to edit):
 - `examples/simple_repeater/MeshClockSync.h/.cpp`, `MeshClockSyncConfig.h`,
   `BuildEpoch.h`
 - `examples/simple_repeater/Radio2.h/.cpp`, `Radio2Config.h`
+- `examples/simple_repeater/OtaUpdate.h/.cpp`, `NrfOtaLayout.h`,
+  `QspiStaging.h`, `boards/nrf_ota_stage0/`, `ota_targets.ini`
 - `examples/simple_repeater/OnlineOtaPolicy.h`, `OnlineOtaCore.h/.cpp`,
   `OnlineOtaNet.h/.cpp`
 - `src/helpers/PowerProfile.h/.cpp`,
@@ -522,7 +527,7 @@ Fork-owned files (free to edit):
   `src/helpers/radiolib/RadioProfileControl.h`
 - `test/test_packet_filter/`, `test/test_fleet/`, `test/test_battery_gate/`,
   `test/test_mesh_clock/`, `test/test_rx_power_saving/`, `test/test_radio2/`,
-  `test/test_mqtt_observer/`, `test/test_online_ota/`
+  `test/test_mqtt_observer/`, `test/test_ota/`, `test/test_online_ota/`
 - `examples/mqtt_observer/`, `observer_targets.ini`
 - `FILTER.md`, `FLEET.md`, `BATTERY.md`, `MESHCLOCK.md`, `POWER.md`,
   `RADIO2.md`, `MQTT_OBSERVER.md`, `ONLINE_OTA.md`
@@ -538,7 +543,7 @@ handful of lines, not a fork interleaved into upstream code. Those files are
 `examples/simple_repeater/MyMesh.h/.cpp` (the hooks the features call),
 `build.sh` (observer commands and `build_observer_firmwares`), `platformio.ini`
 (the fork's native and sanitizer environments and the `observer_targets.ini`
-include), small patches in `examples/companion_radio/` and
+and `ota_targets.ini` includes), small patches in `examples/companion_radio/` and
 `test/mocks/SHA256.h`, plus `README.md`, which is the fork's own. Everything
 else is upstream; apply the change discipline even more strictly there and
 match the existing style (`.clang-format`: 2-space indent, `camelCase`

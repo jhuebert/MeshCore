@@ -16,6 +16,7 @@
 #endif
 #if defined(NRF52_OTA_QSPI)
 #include "CustomLFS_QSPIFlash.h"
+#include "QspiStaging.h"
 #endif
 
 // Streaming raw-DEFLATE decompressor. ESP32 uses the miniz implementation in
@@ -520,15 +521,21 @@ static bool rawQspiErase(uint32_t addr) {
 // image after backing the running image up to the QSPI backup area. Backup
 // is only needed here because the internal slot is single.
 class QspiSlotIo : public OtaSlotIo {
-  // QSPI needs word-aligned buffers and lengths, so transfers go through
-  // _bounce and leftover bytes wait in _tail.
-  static constexpr uint32_t kBounce = 256;
-  alignas(4) uint8_t _bounce[kBounce];
-  uint8_t _tail[4];
-  uint8_t _tail_len = 0;
-  uint32_t _flushed = 0;  // bytes written to QSPI; always a multiple of 4
-  uint32_t _erased_up_to = 0;
-  bool _begun = false;
+  // The QSPI rules (word-aligned buffers and lengths, lazy page erase, the
+  // unflushed tail) live in QspiStaging.h so the host tests can drive them.
+  // This adapter only adds the staged-region base and the nrfx transfers.
+  struct Device {
+    bool erasePage(uint32_t off) { return rawQspiErase(nrf_ota::kQspiStagedOff + off); }
+    bool write(uint32_t off, const uint8_t* buf, uint32_t len) {
+      return rawQspiWrite(nrf_ota::kQspiStagedOff + off, buf, len);
+    }
+    bool read(uint32_t off, uint8_t* buf, uint32_t len) {
+      return rawQspiRead(nrf_ota::kQspiStagedOff + off, buf, len);
+    }
+  };
+
+  Device _device;
+  nrf_ota::QspiStaging<Device> _staging{_device, internalSize()};
   bool _qspi_ready = false;
 
   bool qspiReady() {
@@ -538,39 +545,8 @@ class QspiSlotIo : public OtaSlotIo {
     return true;
   }
 
-  uint32_t appBase() const { return (uint32_t)&__app_base; }
-  uint32_t internalSize() const { return nrf_ota::kQspiStatusSpareAddr - appBase(); }
-
-  bool eraseTo(uint32_t end) {
-    if (end <= _erased_up_to) return true;
-    for (uint32_t s = _erased_up_to & ~0xFFFu; s < end; s += nrf_ota::kPageSize) {
-      if (!rawQspiErase(nrf_ota::kQspiStagedOff + s)) return false;
-    }
-    _erased_up_to = (end + nrf_ota::kPageSize - 1) & ~0xFFFu;
-    return true;
-  }
-
-  bool writeWords(uint32_t off, uint32_t len) {
-    if (!eraseTo(off + len)) return false;
-    return rawQspiWrite(nrf_ota::kQspiStagedOff + off, _bounce, len);
-  }
-
-  bool readAligned(uint32_t off, uint8_t* out, size_t len) {
-    while (len > 0) {
-      const uint32_t a = off & ~3u;
-      const uint32_t skip = off - a;
-      uint32_t n = (uint32_t)len + skip;
-      if (n > kBounce) n = kBounce;
-      const uint32_t rd = (n + 3) & ~3u;
-      if (!rawQspiRead(nrf_ota::kQspiStagedOff + a, _bounce, rd)) return false;
-      const uint32_t take = n - skip;
-      memcpy(out, _bounce + skip, take);
-      out += take;
-      off += take;
-      len -= take;
-    }
-    return true;
-  }
+  static uint32_t appBase() { return (uint32_t)&__app_base; }
+  static uint32_t internalSize() { return nrf_ota::kQspiStatusSpareAddr - appBase(); }
 
   nrf_ota::Journal<NrfJournalFlash> journal{NrfJournalFlash{
       {nrf_ota::kQspiStatusAddr, nrf_ota::kQspiStatusSpareAddr}}};
@@ -591,83 +567,21 @@ public:
   uint32_t sourceSize() const override { return internalSize(); }
 
   bool beginWrite(uint32_t image_size) override {
+    // Keep the original order: reject an invalid arm before touching QSPI.
     if (image_size == 0 || image_size > internalSize()) return false;
     if (!qspiReady()) return false;
-    // Erase lazily on append. Pre-erasing the whole image would block the
-    // mesh for tens of seconds, and an aborted session must not have
-    // already erased the backup.
-    _flushed = 0;
-    _tail_len = 0;
-    _erased_up_to = 0;
-    _begun = true;
-    return true;
+    return _staging.begin(image_size);
   }
-  bool append(const uint8_t* data, size_t len) override {
-    if (!_begun) return len == 0;
-    if (len == 0) return true;
-    if ((uint64_t)_flushed + _tail_len + len > internalSize()) return false;
-    if (!qspiReady()) return false;
-    if (_tail_len > 0) {
-      while (_tail_len < 4 && len > 0) { _tail[_tail_len++] = *data++; len--; }
-      if (_tail_len < 4) return true;
-      memcpy(_bounce, _tail, 4);
-      if (!writeWords(_flushed, 4)) { _tail_len = 0; return false; }
-      _flushed += 4;
-      _tail_len = 0;
-    }
-    while (len >= 4) {
-      uint32_t n = len < kBounce ? (uint32_t)len : kBounce;
-      n &= ~3u;
-      memcpy(_bounce, data, n);
-      if (!writeWords(_flushed, n)) return false;
-      _flushed += n;
-      data += n;
-      len -= n;
-    }
-    while (len > 0) { _tail[_tail_len++] = *data++; len--; }
-    return true;
-  }
+  bool append(const uint8_t* data, size_t len) override { return _staging.append(data, len); }
   bool readSource(uint32_t off, uint8_t* out, size_t len) override {
     if ((uint64_t)off + len > sourceSize()) return false;
     return flash_nrf5x_read(out, appBase() + off, (uint32_t)len) == (int)len;
   }
   bool readStaged(uint32_t off, uint8_t* out, size_t len) override {
-    if ((uint64_t)off + len > internalSize()) return false;
-    if (!qspiReady()) return false;
-    // Unflushed bytes are still in _tail.
-    if (_begun && _tail_len > 0 && off + len > _flushed) {
-      const uint32_t end = _flushed + _tail_len;
-      if (off + len > end) return false;
-      if (off < _flushed) {
-        const size_t head = _flushed - off;
-        if (!readAligned(off, out, head)) return false;
-        out += head;
-        len -= head;
-        off = _flushed;
-      }
-      memcpy(out, _tail + (off - _flushed), len);
-      return true;
-    }
-    return readAligned(off, out, len);
+    return _staging.read(off, out, len);
   }
-  bool endWrite() override {
-    if (!_begun) return false;
-    if (_tail_len > 0) {
-      memset(_bounce, 0xFF, 4);
-      memcpy(_bounce, _tail, _tail_len);
-      if (!writeWords(_flushed, 4)) return false;
-      _flushed += 4;
-      _tail_len = 0;
-    }
-    _begun = false;
-    return true;
-  }
-  void abortWrite() override {
-    _flushed = 0;
-    _tail_len = 0;
-    _erased_up_to = 0;
-    _begun = false;
-  }
+  bool endWrite() override { return _staging.end(); }
+  void abortWrite() override { _staging.abort(); }
   bool setInactiveAsBoot() override { return false; }
   bool requestBootStaged(uint32_t new_size, const uint8_t new_sha[32], uint32_t old_size,
                          const uint8_t old_sha[32]) override {
