@@ -73,7 +73,9 @@ extern "C" void DefaultHandler() {
 }
 
 // Halt instead of jumping to a known partial image. Recovery is a USB DFU.
-// No watchdog runs here, so a halted node stays halted until power cycle.
+// If a watchdog is running (started for a job, or left running by a soft
+// reset) it resets this halt and the copy is retried; otherwise the node
+// stays halted until a power cycle.
 [[noreturn]] static void Stage0Halt() {
   __asm__ volatile("cpsid i");
   while (1) { __asm__ volatile("nop"); }
@@ -383,6 +385,9 @@ extern "C" void Reset_Handler() {
                      (tail.last_type == nrf_ota::kRecProgress &&
                       tail.last_full_type == nrf_ota::kRecJob);
   if (isJob) {
+    // Start the watchdog before the copy so the per-chunk feeds protect a cold
+    // boot too, and leave it running through the jump to the new image.
+    nrf_ota::wdtStart();
 #if defined(STAGE0_QSPI)
     spiInit();
     if (tail.dir == 0) {
@@ -403,7 +408,6 @@ extern "C" void Reset_Handler() {
       if (!journal.appendFull(nrf_ota::kRecSwapped, 2, 0, 0, tail.size_new,
                       tail.size_old, tail.sha_new, tail.sha_old))
         Stage0Halt();
-      nrf_ota::wdtStart();  // first boot of the new image
     } else {
       // Revert: backup holds the previous image.
       if (tail.size_new == 0 || tail.size_new > internalSize) Stage0Halt();
@@ -460,7 +464,6 @@ extern "C" void Reset_Handler() {
     if (!journal.appendFull(outcome, (uint16_t)(3 * numPages), 0, 0, tail.size_new,
                             tail.size_old, tail.sha_new, tail.sha_old))
       Stage0Halt();
-    if (outcome == nrf_ota::kRecSwapped) nrf_ota::wdtStart();  // first boot of the new image
     Stage0Jump(nrf_ota::kSlotA);
     return;
 #endif

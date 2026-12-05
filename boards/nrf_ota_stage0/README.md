@@ -11,6 +11,10 @@ copy job from the status journal in `NrfOtaLayout.h`.
   is minimal SPI mode bit bang, slow but small, with no nrfx dependency.
 * A fresh image gets 3 trial boots without a confirm record before Stage0
   restores the backup or swaps back.
+* A 60 s hardware watchdog guards a copy job and the trial boots that follow
+  it: it starts before the copy, is fed through the page loop, and stays
+  running across the jump, so a hung copy or a hung new image resets the node
+  and the trial counter advances. A boot with no OTA job or trial has none.
 * Both tracks alternate between two journal pages. Rollover writes a complete
   next record to the other page while retaining the latest valid record.
   QSPI builds reserve `0xEB000` for the second page, reducing capacity by 4 KB.

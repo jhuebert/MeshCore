@@ -182,6 +182,9 @@ documentation, not optional docs.
   replies and report layouts are unchanged. `QspiStaging.h` holds the pure QSPI
   staging arithmetic (word alignment, lazy page erase, unflushed tail),
   host-tested separately from the `QspiSlotIo` nrfx adapter.
+  `boards/nrf_ota_stage0/` starts a 60 s hardware watchdog for a copy job and
+  the trial boot that follows, fed by the app's `loop()`; a boot with no OTA
+  work has none.
 - `OnlineOtaPolicy.h`: pure, Arduino-free version normalization, SHA-256 token
   parsing and release URL construction. The release tag prefix macro is here.
 - `OnlineOtaCore.h/.cpp`: RAM-only async download state machine (wifi, clock,
