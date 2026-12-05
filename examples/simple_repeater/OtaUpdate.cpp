@@ -520,7 +520,13 @@ static bool rawQspiErase(uint32_t addr) {
 // image after backing the running image up to the QSPI backup area. Backup
 // is only needed here because the internal slot is single.
 class QspiSlotIo : public OtaSlotIo {
-  uint32_t _write_off = 0;
+  // QSPI needs word-aligned buffers and lengths, so transfers go through
+  // _bounce and leftover bytes wait in _tail.
+  static constexpr uint32_t kBounce = 256;
+  alignas(4) uint8_t _bounce[kBounce];
+  uint8_t _tail[4];
+  uint8_t _tail_len = 0;
+  uint32_t _flushed = 0;  // bytes written to QSPI; always a multiple of 4
   uint32_t _erased_up_to = 0;
   bool _begun = false;
   bool _qspi_ready = false;
@@ -534,6 +540,37 @@ class QspiSlotIo : public OtaSlotIo {
 
   uint32_t appBase() const { return (uint32_t)&__app_base; }
   uint32_t internalSize() const { return nrf_ota::kQspiStatusSpareAddr - appBase(); }
+
+  bool eraseTo(uint32_t end) {
+    if (end <= _erased_up_to) return true;
+    for (uint32_t s = _erased_up_to & ~0xFFFu; s < end; s += nrf_ota::kPageSize) {
+      if (!rawQspiErase(nrf_ota::kQspiStagedOff + s)) return false;
+    }
+    _erased_up_to = (end + nrf_ota::kPageSize - 1) & ~0xFFFu;
+    return true;
+  }
+
+  bool writeWords(uint32_t off, uint32_t len) {
+    if (!eraseTo(off + len)) return false;
+    return rawQspiWrite(nrf_ota::kQspiStagedOff + off, _bounce, len);
+  }
+
+  bool readAligned(uint32_t off, uint8_t* out, size_t len) {
+    while (len > 0) {
+      const uint32_t a = off & ~3u;
+      const uint32_t skip = off - a;
+      uint32_t n = (uint32_t)len + skip;
+      if (n > kBounce) n = kBounce;
+      const uint32_t rd = (n + 3) & ~3u;
+      if (!rawQspiRead(nrf_ota::kQspiStagedOff + a, _bounce, rd)) return false;
+      const uint32_t take = n - skip;
+      memcpy(out, _bounce + skip, take);
+      out += take;
+      off += take;
+      len -= take;
+    }
+    return true;
+  }
 
   nrf_ota::Journal<NrfJournalFlash> journal{NrfJournalFlash{
       {nrf_ota::kQspiStatusAddr, nrf_ota::kQspiStatusSpareAddr}}};
@@ -559,7 +596,8 @@ public:
     // Erase lazily on append. Pre-erasing the whole image would block the
     // mesh for tens of seconds, and an aborted session must not have
     // already erased the backup.
-    _write_off = 0;
+    _flushed = 0;
+    _tail_len = 0;
     _erased_up_to = 0;
     _begun = true;
     return true;
@@ -567,20 +605,26 @@ public:
   bool append(const uint8_t* data, size_t len) override {
     if (!_begun) return len == 0;
     if (len == 0) return true;
-    if ((uint64_t)_write_off + len > internalSize()) return false;
+    if ((uint64_t)_flushed + _tail_len + len > internalSize()) return false;
     if (!qspiReady()) return false;
-    const uint32_t need_end = _write_off + (uint32_t)len;
-    if (need_end > _erased_up_to) {
-      const uint32_t first = _erased_up_to & ~0xFFFu;
-      for (uint32_t s = first; s < need_end; s += nrf_ota::kPageSize) {
-        if (!rawQspiErase(nrf_ota::kQspiStagedOff + s)) return false;
-      }
-      _erased_up_to = (need_end + nrf_ota::kPageSize - 1) & ~0xFFFu;
+    if (_tail_len > 0) {
+      while (_tail_len < 4 && len > 0) { _tail[_tail_len++] = *data++; len--; }
+      if (_tail_len < 4) return true;
+      memcpy(_bounce, _tail, 4);
+      if (!writeWords(_flushed, 4)) { _tail_len = 0; return false; }
+      _flushed += 4;
+      _tail_len = 0;
     }
-    if (!rawQspiWrite(nrf_ota::kQspiStagedOff + _write_off, data, (uint32_t)len)) {
-      return false;
+    while (len >= 4) {
+      uint32_t n = len < kBounce ? (uint32_t)len : kBounce;
+      n &= ~3u;
+      memcpy(_bounce, data, n);
+      if (!writeWords(_flushed, n)) return false;
+      _flushed += n;
+      data += n;
+      len -= n;
     }
-    _write_off += (uint32_t)len;
+    while (len > 0) { _tail[_tail_len++] = *data++; len--; }
     return true;
   }
   bool readSource(uint32_t off, uint8_t* out, size_t len) override {
@@ -590,15 +634,37 @@ public:
   bool readStaged(uint32_t off, uint8_t* out, size_t len) override {
     if ((uint64_t)off + len > internalSize()) return false;
     if (!qspiReady()) return false;
-    return rawQspiRead(nrf_ota::kQspiStagedOff + off, out, (uint32_t)len);
+    // Unflushed bytes are still in _tail.
+    if (_begun && _tail_len > 0 && off + len > _flushed) {
+      const uint32_t end = _flushed + _tail_len;
+      if (off + len > end) return false;
+      if (off < _flushed) {
+        const size_t head = _flushed - off;
+        if (!readAligned(off, out, head)) return false;
+        out += head;
+        len -= head;
+        off = _flushed;
+      }
+      memcpy(out, _tail + (off - _flushed), len);
+      return true;
+    }
+    return readAligned(off, out, len);
   }
   bool endWrite() override {
     if (!_begun) return false;
+    if (_tail_len > 0) {
+      memset(_bounce, 0xFF, 4);
+      memcpy(_bounce, _tail, _tail_len);
+      if (!writeWords(_flushed, 4)) return false;
+      _flushed += 4;
+      _tail_len = 0;
+    }
     _begun = false;
     return true;
   }
   void abortWrite() override {
-    _write_off = 0;
+    _flushed = 0;
+    _tail_len = 0;
     _erased_up_to = 0;
     _begun = false;
   }
