@@ -144,6 +144,24 @@ constexpr size_t kProgressCrcOff = 14;
 
 constexpr uint32_t kMaxTrialBoots = 3;
 
+// Hardware watchdog (WDT at 0x40010000), shared by Stage0 and the app. It
+// pauses while the CPU sleeps, so event-driven sleep cannot trip it, and
+// catches a spinning hang. Once started only a reset stops it.
+constexpr uint32_t kWdtBase = 0x40010000;
+constexpr uint32_t kWdtTimeoutS = 60;
+inline volatile uint32_t& wdtReg(uint32_t off) { return *(volatile uint32_t*)(kWdtBase + off); }
+inline bool wdtRunning() { return (wdtReg(0x400) & 1u) != 0; }
+inline void wdtStart() {
+  if (wdtRunning()) return;
+  wdtReg(0x50C) = 0;                          // CONFIG: pause in sleep and debug halt
+  wdtReg(0x504) = kWdtTimeoutS * 32768u - 1;  // CRV, 32.768 kHz ticks
+  wdtReg(0x508) = 1;                          // RREN: RR[0]
+  wdtReg(0x000) = 1;                          // TASKS_START
+}
+inline void wdtFeed() {
+  if (wdtRunning()) wdtReg(0x600) = 0x6E524635u;
+}
+
 inline bool sealFull(uint8_t* rec) {
   uint16_t crc = crc16Ccitt(rec, kFullCrcOff);
   putLe16(rec + kFullCrcOff, crc);

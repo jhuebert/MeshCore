@@ -2,6 +2,9 @@
 #include <Mesh.h>
 
 #include "MyMesh.h"
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+#include "NrfOtaLayout.h"
+#endif
 
 #ifdef ETHERNET_ENABLED
   #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
@@ -31,6 +34,9 @@ static unsigned long userBtnDownAt = 0;
 #endif
 
 void setup() {
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  nrf_ota::wdtStart();  // first thing: a hang anywhere after this resets the node
+#endif
   Serial.begin(115200);
   delay(1000);
 
@@ -136,6 +142,9 @@ void setup() {
 }
 
 void loop() {
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  nrf_ota::wdtFeed();
+#endif
   // Handle Serial CLI
   int len = strlen(command);
   // `command` must stay NUL-terminated within its bounds. If it ever isn't,
