@@ -44,6 +44,7 @@
 #include "MeshClockSync.h"
 #include "Radio2.h"
 #include "HamMode.h"
+#include "ForkConfig.h"
 #include "OtaUpdate.h"
 #ifdef WITH_MQTT_OBSERVER
 #include "../mqtt_observer/MQTTObserver.h"
@@ -132,10 +133,11 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FleetManager fleet;
   ChatBot bot;
   MeshClockSync meshClock;
-  OtaUpdate ota;
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;
+  ForkConfig fork;
+  OtaUpdate ota;
   HamAdvertName hamAdvertName() const {
     return HamAdvertName(_prefs.node_name, _prefs.advert_loc_policy != ADVERT_LOC_NONE);
   }

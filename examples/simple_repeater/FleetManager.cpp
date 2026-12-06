@@ -44,7 +44,7 @@ void FleetManager::begin(FILESYSTEM* fs) {
 }
 
 void FleetManager::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 void FleetManager::setEnabled(bool on) {

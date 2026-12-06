@@ -65,7 +65,7 @@ void MeshClockSync::begin(FILESYSTEM* fs) {
 }
 
 void MeshClockSync::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 void MeshClockSync::setClockFn(void (*fn)(void* ctx, uint32_t epoch), void* ctx) {

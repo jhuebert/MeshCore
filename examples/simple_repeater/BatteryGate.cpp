@@ -108,7 +108,7 @@ void BatteryGate::loop(FILESYSTEM* fs, mesh::MainBoard& board) {
       sample(board);
     }
   }
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 // --- staged save callbacks -------------------------------------------------

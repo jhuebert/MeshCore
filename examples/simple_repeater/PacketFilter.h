@@ -240,6 +240,7 @@ class FilterRules {
   } content_verdict;
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
+  bool fork_managed = false;
 
 public:
   FilterRules();
@@ -327,6 +328,10 @@ public:
   // under the old rules must not be honoured afterwards. markDirty() is the one
   // place every mutation already passes through.
   void markDirty() { clearContentVerdict(); save_flag.markDirty(); }
+  bool isDirty() const { return save_flag.isDirty(); }
+  void clearForkDirty() { save_flag.reset(); }
+  void setForkManaged(bool m) { fork_managed = m; }
+  bool isForkManaged() const { return fork_managed; }
   uint32_t getLimiterDrops() const { return limiter.getDrops(); }
   uint32_t getBudgetAborts() const { return budget_aborts; }
   uint64_t getAirSavedMs() const { return air_saved_ms; }   // airtime not relayed (drops)

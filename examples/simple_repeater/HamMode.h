@@ -96,6 +96,10 @@ public:
   bool addTag(const char* name);     // false on duplicate or a full list
   bool removeTag(const char* name);  // false when the name is not listed
   void markDirty() { save_flag.markDirty(); }
+  bool isDirty() const { return save_flag.isDirty(); }
+  void clearForkDirty() { save_flag.reset(); }
+  void setForkManaged(bool m) { fork_managed = m; }
+  bool isForkManaged() const { return fork_managed; }
 
   // Used only by the staged-save callbacks in HamMode.cpp.
   const HamCfgRecord& getRecord() const { return cfg; }
@@ -126,6 +130,7 @@ private:
   bool was_active;
 
   LazySave save_flag;
+  bool fork_managed = false;
 
   void resetToDefaults();
   int8_t activePower(const mesh::Packet* pkt, int8_t normal);

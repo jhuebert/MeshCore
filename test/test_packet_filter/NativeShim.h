@@ -19,12 +19,15 @@
 #include <string>
 #include <vector>
 
+#include "Stream.h"
+
 char* ltoa(long value, char* str, int base);   // Arduino libc extra; defined in NativeTestStubs.cpp
 
 // In-memory stand-in for the Arduino File class (only the operations
 // FilterRules::load()/save() use). Writes go straight to the owning NativeFS
 // entry so saved data is visible to later exists()/open() calls.
-class NativeFile {
+// Also a Stream so ConfigSerializer (loadSerial/saveSerial) can use it on host.
+class NativeFile : public Stream {
 public:
   std::vector<uint8_t>* backing = nullptr;
   size_t pos = 0;
@@ -35,9 +38,6 @@ public:
   operator bool() const { return valid; }
 
   size_t read(uint8_t* buf, size_t len) {
-    // a zero-length or past-EOF read must not form a data pointer: an empty
-    // backing store has data() == nullptr, and memcpy() from it is UB even for
-    // n == 0
     if (backing == nullptr || pos >= backing->size() || len == 0) return 0;
     size_t n = len < (backing->size() - pos) ? len : (backing->size() - pos);
     memcpy(buf, backing->data() + pos, n);
@@ -45,17 +45,55 @@ public:
     return n;
   }
 
-  size_t write(const uint8_t* buf, size_t len) {
+  size_t write(const uint8_t* buf, size_t len) override {
     if (backing == nullptr || fs_fail_write) return 0;
     backing->insert(backing->end(), buf, buf + len);
-    pos = backing->size();   // append-only shim: the handle ends up at EOF
+    pos = backing->size();
     return len;
   }
+  size_t write(uint8_t b) override { return write(&b, 1); }
 
-  void flush() {}
+  // Stream interface (used by ConfigSerializer on host).
+  int available() override {
+    if (backing == nullptr || pos >= backing->size()) return 0;
+    return (int)(backing->size() - pos);
+  }
+  int peek() override {
+    if (backing == nullptr || pos >= backing->size()) return -1;
+    return (int)(*backing)[pos];
+  }
+  int read() override {
+    if (backing == nullptr || pos >= backing->size()) return -1;
+    return (int)(*backing)[pos++];
+  }
+  // Print numeric formatting (mock Print returns 0; we need real decimals).
+  size_t print(unsigned char v, int r) override {
+    char buf[16]; snprintf(buf, sizeof(buf), "%u", (unsigned)v); return Print::print(buf);
+  }
+  size_t print(int v, int r) override {
+    char buf[16]; snprintf(buf, sizeof(buf), "%d", v); return Print::print(buf);
+  }
+  size_t print(unsigned int v, int r) override {
+    char buf[16]; snprintf(buf, sizeof(buf), "%u", v); return Print::print(buf);
+  }
+  size_t print(long v, int r) override {
+    char buf[16]; snprintf(buf, sizeof(buf), "%ld", v); return Print::print(buf);
+  }
+  size_t print(unsigned long v, int r) override {
+    char buf[16]; snprintf(buf, sizeof(buf), "%lu", v); return Print::print(buf);
+  }
+  size_t print(long long v, int r) override {
+    char buf[24]; snprintf(buf, sizeof(buf), "%lld", v); return Print::print(buf);
+  }
+  size_t print(unsigned long long v, int r) override {
+    char buf[24]; snprintf(buf, sizeof(buf), "%llu", v); return Print::print(buf);
+  }
+  size_t print(double v, int p) override {
+    char buf[32]; snprintf(buf, sizeof(buf), "%.*f", p, v); return Print::print(buf);
+  }
+
+  void flush() override {}
   void close() {
-    // a power loss partway through leaves the file short — the bytes accepted so
-    // far are still there, the rest never made it
     if (truncate_to != SIZE_MAX && backing != nullptr && backing->size() > truncate_to) {
       backing->resize(truncate_to);
     }
@@ -68,20 +106,12 @@ public:
   std::map<std::string, std::vector<uint8_t>> files;
 
   bool exists(const char* path) { return files.count(path) > 0; }
-  // returns bool like the real FS API, so transaction code can insist on it
   bool remove(const char* path) { return files.erase(path) > 0; }
   void mkdir(const char*) {}
 
-  // Fault injection for the persistence tests: a real filesystem can fail to
-  // open or to write, and the retry/recovery paths must be exercised, not
-  // assumed. Off by default so every other test sees a working store.
-  bool fail_open = false;    // open() for writing returns an invalid handle
-  bool fail_write = false;   // write() accepts nothing
-  // how many times a write-open was attempted, so a test can see the retry
-  // cadence rather than infer it from whether a file appeared
+  bool fail_open = false;
+  bool fail_write = false;
   size_t write_open_attempts = 0;
-  // truncate a file to `keep` bytes after a successful open+write, modelling a
-  // power loss partway through the record
   size_t truncate_to = SIZE_MAX;
 
   NativeFile open(const char* path) {
@@ -90,8 +120,6 @@ public:
     if (it != files.end()) { f.backing = &it->second; f.valid = true; }
     return f;
   }
-  // Arduino (RP2040) flavour: "r" reads, "w" creates/truncates. Honouring the
-  // mode is what lets a test exercise the RP2040 open paths.
   NativeFile open(const char* path, const char* mode) {
     if (mode != nullptr && mode[0] == 'w') {
       write_open_attempts++;
@@ -106,7 +134,6 @@ public:
     }
     return open(path);
   }
-
   bool rename(const char* from, const char* to) {
     auto it = files.find(from);
     if (it == files.end()) return false;
@@ -114,11 +141,9 @@ public:
     files.erase(it);
     return true;
   }
-
-  // Arduino (ESP32) flavour: open(..., "w", true) truncates/creates.
   NativeFile open(const char* path, const char* mode, bool truncate) {
     write_open_attempts++;
-    if (fail_open) return NativeFile();   // nothing written: an invalid handle
+    if (fail_open) return NativeFile();
     files[path].clear();
     NativeFile f;
     f.backing = &files[path];
