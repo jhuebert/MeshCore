@@ -318,7 +318,7 @@ EOF
   # a target that compiled but produced no artifact would otherwise upload
   # nothing and surface only as a confusing gh error later
   shopt -s nullglob
-  artifacts=(out/${file_base}.* out/${file_base}-seed.*)
+  artifacts=(out/${file_base}.* out/${file_base}-merged.* out/${file_base}-seed.*)
   shopt -u nullglob
   if ((${#artifacts[@]} == 0)); then
     echo "ERROR: no artifacts produced for $target" >&2

@@ -36,12 +36,29 @@
   #define MESHCLOCK_MIN_DIFF_SECS 60
 #endif
 
-// persisted config (see MeshClockSync.cpp for the record): v2 carries the
-// enabled flag plus the runtime batch-size/quorum and tolerance/deadband knobs
+// pinned trusted keys: full 32-byte pubkeys whose advert times are taken as
+// truth in trusted/auto mode (see MESHCLOCK.md). At this cap, 2 agreeing is a
+// majority of the active set; raising it needs the quorum maths rethought.
+#ifndef MESHCLOCK_TRUSTED_MAX
+  #define MESHCLOCK_TRUSTED_MAX 3
+#endif
+
+// trusted failover timeout in hours: how long all pinned keys may be silent
+// (on the monotonic clock) before auto falls back to the mesh median. The
+// default covers the 47 h flood advert default plus jitter.
+#ifndef MESHCLOCK_TIMEOUT_HOURS
+  #define MESHCLOCK_TIMEOUT_HOURS 72
+#endif
+#define MESHCLOCK_TIMEOUT_MIN_HOURS 1
+#define MESHCLOCK_TIMEOUT_MAX_HOURS 168
+
+// persisted config (see MeshClockSync.cpp for the record): v3 carries the
+// enabled flag plus the runtime batch-size/quorum and tolerance/deadband knobs,
+// the mode, the trusted failover timeout and the trusted key list
 #ifndef MESHCLOCK_CFG_FILE
   #define MESHCLOCK_CFG_FILE "/meshclock"
 #endif
-#define MESHCLOCK_CFG_VERSION 2
+#define MESHCLOCK_CFG_VERSION 3
 
 // hard floor for the runtime batch size (`clock mesh slots`); a smaller batch
 // has no median worth taking. Not a tunable — a range bound the CLI and the

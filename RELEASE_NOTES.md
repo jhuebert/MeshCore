@@ -1,3 +1,11 @@
+- **Mesh clock sync gains trusted-key mode.** Pin up to 3 GPS or NTP-backed
+  nodes by public key (`clock mesh trusted add`, `clock mesh mode
+  trusted|auto`) and take time from their adverts as truth, like selecting an
+  NTP server. `auto` uses trusted time while heard and falls back to the mesh
+  median after a timeout in hours (default 72, `clock mesh timeout`), with
+  `clock mesh stats` showing the last mesh batch. The status `slots=` field
+  now reads quorum over capacity (`22/33`), a deliberate breaking change for
+  anyone parsing the old order. See [MESHCLOCK.md](./MESHCLOCK.md).
 - **nRF52 OTA has a one-command seed installer.** Releases ship a
   `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
   DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT
