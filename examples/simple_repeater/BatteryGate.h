@@ -53,6 +53,7 @@ class BatteryGate {
   uint32_t last_sample_ms;
   bool sample_pending;
   LazySave save_flag;         // needs save, written back by loop()
+  bool fork_managed = false;
 
 public:
   BatteryGate();
@@ -91,6 +92,10 @@ public:
   void sample(mesh::MainBoard& board);
 
   void markDirty() { save_flag.markDirty(); }
+  bool isDirty() const { return save_flag.isDirty(); }
+  void clearForkDirty() { save_flag.reset(); }
+  void setForkManaged(bool m) { fork_managed = m; }
+  bool isForkManaged() const { return fork_managed; }
 
   // persistence: thresholds and enabled flag only (never the suspended state)
   void load(FILESYSTEM* fs);

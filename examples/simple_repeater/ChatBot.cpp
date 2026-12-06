@@ -33,7 +33,7 @@ void ChatBot::begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter) {
 }
 
 void ChatBot::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 void ChatBot::setEnabled(bool on) {

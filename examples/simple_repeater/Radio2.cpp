@@ -318,7 +318,7 @@ bool Radio2::selectTxProfile(uint8_t profile) {
 }
 
 void Radio2::loop(FILESYSTEM* fs, bool quiet) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 
   uint32_t now = millis();
 

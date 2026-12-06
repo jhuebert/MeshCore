@@ -157,6 +157,7 @@ class FleetManager {
   uint32_t reply_retries;
 
   LazySave save_flag;        // needs save, written back by loop()
+  bool fork_managed = false;
 
   // device services (see typedefs above); NULL = unset: the clock counts as
   // unset for !at admission, and replies are sent without jitter. Wiring,
@@ -269,6 +270,10 @@ public:
                           int filled);
 
   void markDirty() { save_flag.markDirty(); }
+  bool isDirty() const { return save_flag.isDirty(); }
+  void clearForkDirty() { save_flag.reset(); }
+  void setForkManaged(bool m) { fork_managed = m; }
+  bool isForkManaged() const { return fork_managed; }
 
   // persistence
   void load(FILESYSTEM* fs);

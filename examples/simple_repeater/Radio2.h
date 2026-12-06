@@ -132,6 +132,14 @@ public:
   void setAdvert(uint8_t advert);
 
   const Radio2Profile& getSecondaryProfile() const { return secondary; }
+  void applyForkCfgRecord(const Radio2CfgRecord& rec) {
+    cfg.enabled = rec.enabled;
+    cfg.policy_primary = rec.policy_primary;
+    cfg.policy_secondary = rec.policy_secondary;
+    cfg.advert = rec.advert;
+    cfg.sf = rec.sf; cfg.cr = rec.cr; cfg.freq_mhz = rec.freq_mhz; cfg.bw_khz = rec.bw_khz;
+    secondary = {rec.freq_mhz, rec.bw_khz, rec.sf, rec.cr};
+  }
 
   // timing/status
   bool timing(Radio2Timing* out) const;
@@ -163,6 +171,10 @@ public:
   void save(FILESYSTEM* fs);
   void load(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }
+  bool isDirty() const { return save_flag.isDirty(); }
+  void clearForkDirty() { save_flag.reset(); }
+  void setForkManaged(bool m) { fork_managed = m; }
+  bool isForkManaged() const { return fork_managed; }
 
 private:
   enum Phase : uint8_t { PHASE_PRIMARY, PHASE_SECONDARY };
@@ -191,6 +203,7 @@ private:
   uint32_t switches = 0, switch_errors = 0;
 
   LazySave save_flag;
+  bool fork_managed = false;
 
   void resetToDefaults();
   bool applyPending();

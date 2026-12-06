@@ -203,7 +203,7 @@ uint32_t HamMode::secondsToId(uint32_t now) const {
 }
 
 void HamMode::loop(uint32_t now, FILESYSTEM* fs, HamAdvertName node_name) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 
   // Activation is a transition, not a command: `ham on`, a stored config at
   // boot, and `set name` after the callsign was set all take the same path.

@@ -32,6 +32,7 @@
 #include "MeshClockSyncConfig.h"
 #include "PersistUtil.h"
 
+
 // One source's vote: the fingerprint sampled from its advert key, and the
 // modular difference between its signed advert timestamp and this node's clock
 // at receipt. The offset is unsigned on purpose — modular arithmetic re-adds it
@@ -106,6 +107,12 @@ public:
   // epoch. Adverts dated earlier are refused. Exposed for the boundary test.
   static uint32_t buildFloor();
 
+  bool isDirty() const { return save_flag.isDirty(); }
+  void clearForkDirty() { save_flag.reset(); }
+  void setForkManaged(bool m) { fork_managed = m; }
+  bool isForkManaged() const { return fork_managed; }
+  void legacyLoad(FILESYSTEM* fs) { load(fs); }
+
 private:
   // sized for the compile-time maximum; the runtime `slots` caps how much of
   // it is used
@@ -119,6 +126,7 @@ private:
   Result last_result;
   int32_t last_delta;
   LazySave save_flag;      // needs save, written back by loop()
+  bool fork_managed = false;
 
   // device service (see setClockFn); NULL = unset. Wiring, not state: it has an
   // in-class initializer and reset() must never touch it.

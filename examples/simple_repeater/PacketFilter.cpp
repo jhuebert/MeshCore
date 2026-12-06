@@ -80,7 +80,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
   uptimeMillis(millis());
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 // ---------------------------------------------------------------- enable / stats
