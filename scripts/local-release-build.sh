@@ -271,9 +271,9 @@ EOF
           gpio=$(python3 scripts/qspi-pins.py "$vardir/variant.h" "$stage0dir") \
             || die "could not resolve Stage0 QSPI GPIOs for $target"
           read -r qspi_sck qspi_cs qspi_io0 qspi_io1 qspi_io2 qspi_io3 <<< "$gpio"
-          make -C "$stage0dir" SD=$sd TRACK=qspi QSPI_SCK=$qspi_sck QSPI_CS=$qspi_cs QSPI_IO0=$qspi_io0 QSPI_IO1=$qspi_io1 QSPI_IO2="$qspi_io2" QSPI_IO3="$qspi_io3"
+          make -C "$stage0dir" SD=$sd TRACK=qspi QSPI_SCK=$qspi_sck QSPI_CS=$qspi_cs QSPI_IO0=$qspi_io0 QSPI_IO1=$qspi_io1 QSPI_IO2="$qspi_io2" QSPI_IO3="$qspi_io3" 1>&2
         else
-          make -C "$stage0dir" SD=$sd TRACK=dual
+          make -C "$stage0dir" SD=$sd TRACK=dual 1>&2
         fi
         (( $(wc -c <"$stage0dir/stage0_${sd}_${track}.bin") <= 4096 )) \
           || die "Stage0 for $target exceeds one 4 KB page"
@@ -295,7 +295,7 @@ EOF
         [[ -f $nrfutil_py ]] || die "adafruit-nrfutil is missing for $target"
         "$arm-objcopy" -I ihex -O binary --gap-fill 0xFF "$stage0dir/merged.hex" "$stage0dir/merged.bin"
         python3 "$nrfutil_py" dfu genpkg --dev-type 0x0052 --sd-req "$sd_req" \
-          --application "$stage0dir/merged.bin" "out/${file_base}-seed.zip"
+          --application "$stage0dir/merged.bin" "out/${file_base}-seed.zip" 1>&2
         rm -rf "$stage0dir"
         trap - EXIT
         "$arm-objcopy" -O binary ".pio/build/$target/firmware.elf" "out/${file_base}.bin"
