@@ -124,6 +124,13 @@ The app sends only what changed when it can match the running image, and it
 confirms success by reading back the new image's hash after the reboot. A lost
 reply is treated as unknown, not as success.
 
+On ESP32 fork builds, `start ota` also starts a WiFi ops server on port 8080
+alongside the ElegantOTA page on port 80. The app prefers that server when
+the firmware advertises `OTA_FEAT_WIFI_OTA`: it mirrors `ota stage` and
+`ota apply` as HTTP endpoints and feeds the same op frames in windows, so a
+nearby phone runs the verified pipeline without LoRa airtime. The stock page
+stays as a fallback, and a node without the feature bit behaves as before.
+
 ## If something goes wrong
 
 Nothing boots until you confirm. If the new image cannot start its radio on

@@ -1404,6 +1404,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   battGate.begin(fs);
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
+  wifiOps.begin(&ota);
 #ifdef WITH_MQTT_OBSERVER
   onlineOtaNet.begin(&mqttObserver);
   onlineOta.begin(&onlineOtaNet, &ota,
@@ -1879,6 +1880,13 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // new private power.
     _cli.handleCommand(sender_timestamp, command, reply);
     ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
+  } else if (strcmp(command, "start ota") == 0) {
+    _cli.handleCommand(sender_timestamp, command, reply);
+    // The common CLI started ElegantOTA and the WiFi address. Start the
+    // LoRa ops server only when that address was reported.
+    if (strncmp(reply, "Started:", 8) == 0) {
+      wifiOps.start();
+    }
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }

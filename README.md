@@ -135,7 +135,11 @@ ESP32 repeaters are updated over the mesh with the
 way to run an update. It talks to a stock companion over Bluetooth or TCP,
 stages the image in the inactive A/B slot, verifies it before applying, and
 boots it only when you confirm. If the new image cannot start its radio, the
-repeater flips back on its own.
+repeater flips back on its own. ESP32 fork builds also serve the same op
+stream over WiFi HTTP after `start ota` (ElegantOTA stays on port 80, the
+ops server is on port 8080), so a nearby phone can run the verified pipeline
+without LoRa airtime; the app prefers that when the firmware advertises it
+and falls back to the update page otherwise.
 
 nRF52 repeaters are also supported through `*_repeater_ota` builds: external
 QSPI staging on boards with external flash, and a stripped dual slot on boards
