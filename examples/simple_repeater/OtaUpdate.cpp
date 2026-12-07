@@ -907,6 +907,9 @@ uint32_t OtaUpdate::features() const {
 #ifdef OTA_HAS_ONLINE_FETCH
   bits |= OTA_FEAT_ONLINE_FETCH;
 #endif
+#ifdef OTA_HAS_WIFI_OTA
+  bits |= OTA_FEAT_WIFI_OTA;
+#endif
   return bits;
 }
 

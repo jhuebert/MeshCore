@@ -1,3 +1,9 @@
+- **WiFi OTA ops for ESP32 fork builds.** `start ota` keeps serving the
+  ElegantOTA update page and also starts a small HTTP server on port 8080
+  that feeds LoRa OTA ops to the same engine. The app prefers that verified
+  pipeline over WiFi when the firmware advertises `OTA_FEAT_WIFI_OTA`, with
+  windowed resume and the usual Commit step, and falls back to the update
+  page otherwise. See [OTA.md](./OTA.md).
 - **Fleet replies follow the scope the request arrived on.** An `!ack` reply,
   including one from an `!at` job, now floods on the same region scope as the
   message that asked for it instead of always using the default region. An

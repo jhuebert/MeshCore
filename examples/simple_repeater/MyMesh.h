@@ -45,6 +45,7 @@
 #include "Radio2.h"
 #include "HamMode.h"
 #include "OtaUpdate.h"
+#include "WifiOtaOps.h"
 #ifdef WITH_MQTT_OBSERVER
 #include "../mqtt_observer/MQTTObserver.h"
 #include "OnlineOtaCore.h"
@@ -133,6 +134,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   ChatBot bot;
   MeshClockSync meshClock;
   OtaUpdate ota;
+  WifiOtaOps wifiOps;
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;

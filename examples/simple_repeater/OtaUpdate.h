@@ -237,11 +237,18 @@
 #define OTA_FEAT_STATUS    0x00000010   // OP_STATUS_REPORT is implemented
 #define OTA_FEAT_PING      0x00000020   // OP_PING is implemented
 #define OTA_FEAT_ONLINE_FETCH 0x00000040 // local staging from a release download
+#define OTA_FEAT_WIFI_OTA 0x00000080     // LoRa OTA ops served over WiFi HTTP
 
 // Online OTA is observer-only firmware. The local staging API itself is
 // Arduino-free and host-tested; the advertised bit follows the real build.
 #if defined(ESP32) && defined(WITH_MQTT_OBSERVER)
 #define OTA_HAS_ONLINE_FETCH 1
+#endif
+
+// WiFi OTA ops are ESP32 only and share the start ota opt-out with the
+// ElegantOTA update page. The policy stays Arduino-free and host-tested.
+#if defined(ESP32) && !defined(DISABLE_WIFI_OTA)
+#define OTA_HAS_WIFI_OTA 1
 #endif
 
 // One reply string for the whole CLI, shared by the verbs that exist in this
