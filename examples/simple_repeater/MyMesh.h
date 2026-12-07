@@ -240,6 +240,12 @@ protected:
   void onControlDataRecv(mesh::Packet* packet) override;
 
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
+  // The scope decision behind sendFloodReply(), resolved while recv_pkt_region
+  // still describes the request. Fleet replies are sent later, so they capture
+  // this at receipt and hand it back to sendFloodReplyOn().
+  CliReplyScope replyScopeForRecv();
+  void sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
+                        uint32_t delay_millis, uint8_t path_hash_size);
 
 public:
   // Boot-time OTA verdict, called from setup() before the radio and mesh start.
@@ -271,10 +277,11 @@ public:
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
 
-  // fleet ack reply route: the node's configured path-hash size, and the
-  // default flood scope when set (unscoped otherwise)
-  void sendFleetReply(mesh::Packet* pkt) {
-    sendFloodScoped(default_scope, pkt, 0, _prefs.path_hash_mode + 1);
+  // fleet ack reply route: the scope captured when the request arrived (the
+  // same policy as every other reply), with the node's configured path-hash
+  // size. The byte-identical retry re-uses the captured scope.
+  void sendFleetReply(mesh::Packet* pkt, const CliReplyScope& reply_scope) {
+    sendFloodReplyOn(reply_scope, pkt, 0, _prefs.path_hash_mode + 1);
   }
 
   // chat bot reply: same scope as the request, jitter already chosen by the bot
