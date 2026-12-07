@@ -33,6 +33,16 @@
 #include "PatternMatch.h"
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
+#include "SpamScorer.h"
+
+// Spam scorer config: its own small file, so the frozen v7 rule records are
+// untouched. Record: version, mode (SPAM_MODE_*), threshold (1..100).
+#define SPAM_CFG_FILE          "/spam_cfg"
+#define SPAM_NAMES_FILE        "/spam_names"   // scorer name memory, so a reboot does not make regulars look new
+#define SPAM_NAMES_SAVE_S      3600
+#define SPAM_LAST_N            5
+#define SPAM_CFG_VERSION       1
+#define SPAM_CFG_RECORD_BYTES  3
 
 // actions
 #define FILTER_ACT_ALLOW     0
@@ -224,6 +234,21 @@ class FilterRules {
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
+  SpamScorer spam;             // behaviour-based flood scorer for decrypted group text
+  uint32_t spam_drops;         // packets dropped by the scorer (RAM-only)
+  LazySave spam_save;          // spam config dirty flag, written back by loop()
+  uint32_t spam_names_saved_s; // uptime of the last name-memory save attempt
+  // Last few flagged group texts, for `filter spam last` (RAM-only; no message text).
+  struct SpamFlag {
+    uint32_t t;                  // uptime seconds
+    uint8_t score, hops;
+    char chan[10];               // channel store name, or "?xx" (on-air hash)
+    char sender[13];             // trimmed on a UTF-8 boundary
+  };
+  SpamFlag spam_last[SPAM_LAST_N];
+  uint8_t spam_last_head, spam_last_used;
+  void recordSpamFlag(uint32_t now_s, uint8_t score, uint8_t hops, uint8_t chash,
+                      const mesh::GroupChannel& channel, const char* sender);
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
   // 1 s, so a repeater left up long enough would spuriously rate-limit a rule or
@@ -328,6 +353,31 @@ public:
   // place every mutation already passes through.
   void markDirty() { clearContentVerdict(); save_flag.markDirty(); }
   uint32_t getLimiterDrops() const { return limiter.getDrops(); }
+
+  // Spam scorer. Scores every decrypted group text while mode != off (and the
+  // filter is on), so its history is complete; it decides a packet only when
+  // no rule did, so an explicit forward or drop rule always wins. Shadow mode
+  // scores and counts but never drops. Config lives in SPAM_CFG_FILE.
+  uint8_t getSpamMode() const { return spam.getMode(); }
+  void setSpamMode(uint8_t m) { spam.setMode(m); clearContentVerdict(); spam_save.markDirty(); }
+  uint8_t getSpamThreshold() const { return spam.getThreshold(); }
+  void setSpamThreshold(uint8_t t) { spam.setThreshold(t); clearContentVerdict(); spam_save.markDirty(); }
+  uint32_t getSpamScored() const { return spam.getScored(); }
+  uint32_t getSpamFlagged() const { return spam.getFlagged(); }
+  uint32_t getSpamDrops() const { return spam_drops; }
+  void resetSpamCounters() { spam.resetCounters(); spam_drops = 0; spam_last_head = spam_last_used = 0; }
+  // Writes the last flagged messages, newest first: "<age> <chan> <sender> h<hops> s<score>".
+  void formatSpamLast(char* out, size_t out_len, uint32_t now_s) const;
+  uint32_t uptimeSeconds() { return (uint32_t)(uptimeMillis(millis()) / 1000); }
+  void loadSpam(FILESYSTEM* fs);
+  void loadSpamNames(FILESYSTEM* fs);
+  bool saveSpamNames(FILESYSTEM* fs);   // also called by loop() every SPAM_NAMES_SAVE_S
+  void spamNamesHeader(uint8_t hdr[SPAM_NAMES_HDR]);
+  const uint8_t* spamNamesData() const { return spam.namesData(); }
+  bool isSpamWarming() const { return spam.isWarming(); }
+  bool spamNamesLoaded() const { return spam.namesLoaded(); }
+  uint32_t spamWarmRemaining() { return spam.warmRemaining(uptimeSeconds()); }
+  void saveSpam(FILESYSTEM* fs);
   uint32_t getBudgetAborts() const { return budget_aborts; }
   uint64_t getAirSavedMs() const { return air_saved_ms; }   // airtime not relayed (drops)
   uint64_t getAirEvaluatedMs() const { return air_evaluated_ms; }

@@ -86,7 +86,8 @@ jobs:
               '-e', 'native_ham_mode', '-e', 'native_fleet',
               '-e', 'native_fleet_noack', '-e', 'native_mesh_clock',
               '-e', 'native_rx_power_saving', '-e', 'native_radio2',
-              '-e', 'native_mqtt_observer', '-e', 'native_ota'],
+              '-e', 'native_mqtt_observer', '-e', 'native_ota',
+              '-e', 'native_spam_scorer'],
               { stdio: 'inherit' });
             if (gate.status !== 0) {
               core.setFailed('native test gate failed; stable is unchanged');

@@ -315,6 +315,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit advert <hours>` | Set the window (0–720 h; 0 = off) |
 | `filter ratelimit clear` | Empty the advert cache |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, and total saved airtime with percentage (see below) |
+| `filter spam ...` | The spam scorer: mode, threshold, recent flags. See **[SPAM.md](./SPAM.md)** |
 | anything else | Usage line listing the commands |
 
 Notes:
