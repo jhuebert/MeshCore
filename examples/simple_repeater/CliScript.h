@@ -105,6 +105,23 @@ inline CliReplyScope defaultReplyScope() {
   return s;
 }
 
+// Build the scope a reply must go back on from what the receive path knows:
+// `request_scope_known` is true when the request arrived scoped and its Region
+// key resolved, `request_was_unscoped_flood` when it arrived as an unscoped
+// flood, and `request_key` is that Region's key (read only for REQUEST). Pure,
+// so MyMesh and the fleet suite share one mapping.
+inline CliReplyScope makeReplyScope(bool request_scope_known, bool request_was_unscoped_flood,
+                                    const uint8_t* request_key, bool default_scope_known) {
+  CliReplyScope s;
+  memset(&s, 0, sizeof(s));
+  s.scope = mesh::chooseReplyScope(request_scope_known, request_was_unscoped_flood,
+                                   default_scope_known);
+  if (s.scope == mesh::REPLY_SCOPE_REQUEST && request_key) {
+    memcpy(s.key, request_key, sizeof(s.key));
+  }
+  return s;
+}
+
 // What a finished script reports, so the caller can schedule an
 // acknowledgement without re-running anything. Filled by run() only when a
 // script completed on that call.

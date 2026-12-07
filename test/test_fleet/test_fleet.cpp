@@ -1409,6 +1409,38 @@ TEST_F(FleetHooksTest, AlertUsesTheDefaultScope) {
   EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_DEFAULT);
 }
 
+// The resolver that turns what the receive path knows into the captured scope.
+// MyMesh is not built in any native environment, so this is the seam that keeps
+// the mapping covered: a scoped request copies its Region key, an unscoped
+// flood mirrors as NONE, and an unknown scope falls back to the default.
+TEST(ReplyScopeForRecv, ScopedRequestCopiesTheRegionKey) {
+  uint8_t key[16];
+  for (size_t i = 0; i < sizeof(key); i++) key[i] = (uint8_t)(0xA0 + i);
+
+  CliReplyScope s = makeReplyScope(true, false, key, true);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(s.key, key, sizeof(key)), 0);
+}
+
+TEST(ReplyScopeForRecv, UnscopedFloodMirrorsNoneEvenWithADefault) {
+  uint8_t key[16];
+  memset(key, 0x5A, sizeof(key));   // must not be copied: NONE carries no key
+
+  CliReplyScope s = makeReplyScope(false, true, key, true);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_NONE);
+  for (size_t i = 0; i < sizeof(s.key); i++) EXPECT_EQ(s.key[i], 0) << "byte " << i;
+}
+
+TEST(ReplyScopeForRecv, UnknownScopeFallsBackToTheDefault) {
+  CliReplyScope s = makeReplyScope(false, false, nullptr, true);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_DEFAULT);
+}
+
+TEST(ReplyScopeForRecv, NoScopeAtAllIsUnscoped) {
+  CliReplyScope s = makeReplyScope(false, false, nullptr, false);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_NONE);
+}
+
 // The jitter deadline crosses the millis() rollover: the reply is still due
 // exactly when it should be (signed-difference comparison), not held for 49
 // days.

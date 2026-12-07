@@ -1,9 +1,10 @@
 - **Fleet replies follow the scope the request arrived on.** An `!ack` reply,
   including one from an `!at` job, now floods on the same region scope as the
   message that asked for it instead of always using the default region. An
-  unscoped request gets an unscoped reply; a direct or unresolved request still
-  falls back to the default scope. The byte-identical retry reuses the captured
-  scope. Battery alerts and adverts are unchanged. See [FLEET.md](./FLEET.md).
+  unscoped request is mirrored unscoped (unless the node refuses unscoped flood
+  on its wildcard Region); a direct or unresolved request still falls back to
+  the default scope. The byte-identical retry reuses the captured scope. Battery
+  alerts and adverts are unchanged. See [FLEET.md](./FLEET.md).
 - **nRF52 OTA has a one-command seed installer.** Releases ship a
   `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
   DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT

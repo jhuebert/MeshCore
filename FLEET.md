@@ -262,11 +262,14 @@ Protocol guarantees, by construction:
 3. Flood is the only reply route: group texts carry no pubkey, so a repeater
    cannot direct-reply to "alice" (sender-controlled text, not an identity).
    Every reply floods, using the repeater's configured path-hash size and the
-   scope the request arrived on, so an unscoped request gets an unscoped reply.
-   When the request's scope is unknown (a direct packet, or a transport code
-   that matches no local region) the default region scope is used, or unscoped
-   when none is set. The scope is captured at receipt, and the byte-identical
-   retry reuses it.
+   scope the request arrived on, so an unscoped request gets an unscoped reply
+   (unless this node refuses unscoped flood on its wildcard Region, which makes
+   the request's scope unknown and the default scope apply instead). When the
+   request's scope is unknown (a direct packet, or a transport code that
+   matches no local region) the default region scope is used, or unscoped
+   when none is set. A request Region's transport key is captured at receipt,
+   and the byte-identical retry reuses it; a fallback to the default Region
+   resolves that Region's key when the reply is sent.
 
 **Storm control:** the reply is scheduled at a uniform-random instant in a
 jitter window (default 15 s, node-tunable via `fleet reply <secs>`, 1–600 s)

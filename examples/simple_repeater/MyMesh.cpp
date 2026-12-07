@@ -555,15 +555,11 @@ bool MyMesh::isLooped(const mesh::Packet* packet, const uint8_t max_counters[]) 
 }
 
 CliReplyScope MyMesh::replyScopeForRecv() {
-  CliReplyScope out;
-  memset(&out, 0, sizeof(out));
   bool is_wildcard = recv_pkt_region != NULL && recv_pkt_region->isWildcard();
   TransportKey req_scope;
   bool req_scope_known = recv_pkt_region != NULL && !is_wildcard
                       && region_map.getTransportKeysFor(*recv_pkt_region, &req_scope, 1) > 0;
-  if (req_scope_known) memcpy(out.key, req_scope.key, sizeof(out.key));
-  out.scope = mesh::chooseReplyScope(req_scope_known, is_wildcard, !default_scope.isNull());
-  return out;
+  return makeReplyScope(req_scope_known, is_wildcard, req_scope.key, !default_scope.isNull());
 }
 
 void MyMesh::sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
