@@ -1129,10 +1129,11 @@ static mesh::Packet makeGroupPacket(uint8_t type, uint8_t hash, const GroupTextP
 // deliver a decrypted group message to the hook the way MyMesh does
 static void groupRecv(FleetManager& f, uint8_t type, const mesh::GroupChannel& c,
                       const GroupTextPayload& p,
-                      uint8_t radio_profile = RADIO_PROFILE_PRIMARY) {
+                      uint8_t radio_profile = RADIO_PROFILE_PRIMARY,
+                      const CliReplyScope& reply_scope = defaultReplyScope()) {
   mesh::Packet pkt = makeGroupPacket(type, c.hash[0], p);
   pkt.setRxProfile(radio_profile);
-  f.onGroupData(&pkt, type, c, p.data, p.len);
+  f.onGroupData(&pkt, type, c, p.data, p.len, reply_scope);
 }
 
 // replay a neighbour repeater's rebroadcast of a sent packet, arriving at
@@ -1148,6 +1149,7 @@ struct SentReply {
   uint8_t secret[PUB_KEY_SIZE];
   uint8_t hash;                        // channel hash
   uint8_t radio_profile = RADIO_PROFILE_PRIMARY;
+  CliReplyScope reply_scope = defaultReplyScope();
   uint32_t ts = 0;                     // group-text timestamp
   std::string name;                    // the sender name the reply carried
   std::string body;
@@ -1174,13 +1176,14 @@ struct HookEnv {
   static const char* nameFn(void* ctx) { return ((HookEnv*)ctx)->name.c_str(); }
   static bool sendFn(void* ctx, const uint8_t* secret, uint8_t hash, uint32_t ts,
                      const char* sender_name, const char* body, uint8_t radio_profile,
-                     uint8_t* out_pkt_hash) {
+                     const CliReplyScope& reply_scope, uint8_t* out_pkt_hash) {
     auto* e = (HookEnv*)ctx;
     if (e->next_send_fails) { e->next_send_fails = false; return false; }
     if (e->send_failures > 0) { e->send_failures--; return false; }
     SentReply r;
     r.hash = hash;
     r.radio_profile = radio_profile;
+    r.reply_scope = reply_scope;
     r.ts = ts;
     r.name = sender_name;
     r.body = body;
@@ -1218,9 +1221,9 @@ struct FleetHooksTest : public ::testing::Test {
   }
   void TearDown() override { g_mock_millis = 0; }
 
-  void deliver(const char* text) {
+  void deliver(const char* text, const CliReplyScope& reply_scope = defaultReplyScope()) {
     GroupTextPayload p = makeGroupText("alice", text);
-    groupRecv(fleet, PAYLOAD_TYPE_GRP_TXT, chan, p);
+    groupRecv(fleet, PAYLOAD_TYPE_GRP_TXT, chan, p, RADIO_PROFILE_PRIMARY, reply_scope);
   }
   // one runScripts pass, mirroring MyMesh::loop()
   bool pass() { fleet.runScripts(ExecRecorder::fn, &env.rec); return env.rec.lines.size() > 0; }
@@ -1323,6 +1326,87 @@ TEST_F(FleetHooksTest, AckKeepsSecondaryOrigin) {
   fleet.runScripts(ExecRecorder::fn, &env.rec);
   ASSERT_EQ(env.sent.size(), (size_t)1);
   EXPECT_EQ(env.sent[0].radio_profile, RADIO_PROFILE_SECONDARY);
+}
+
+// The reply goes back on the scope the request arrived on: the decision is
+// captured at receipt, because recv_pkt_region only describes the packet in the
+// receive path and the fleet sends later.
+TEST_F(FleetHooksTest, AckCarriesTheRequestScope) {
+  CliReplyScope req;
+  memset(&req, 0, sizeof(req));
+  req.scope = mesh::REPLY_SCOPE_REQUEST;
+  for (size_t i = 0; i < sizeof(req.key); i++) req.key[i] = (uint8_t)(0xA0 + i);
+
+  deliver("!id k1\n!ack\nset a", req);
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(env.sent[0].reply_scope.key, req.key, sizeof(req.key)), 0);
+}
+
+// A requester that chose un-scoped gets an un-scoped reply.
+TEST_F(FleetHooksTest, AckMirrorsAnUnscopedRequest) {
+  CliReplyScope req = defaultReplyScope();
+  req.scope = mesh::REPLY_SCOPE_NONE;
+  deliver("!id k1\n!ack\nset a", req);
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_NONE);
+}
+
+// Each queued script keeps its own captured scope: the second must not inherit
+// the first's, which a live recv_pkt_region read at send time would do.
+TEST_F(FleetHooksTest, EachQueuedScriptKeepsItsOwnScope) {
+  CliReplyScope first;
+  memset(&first, 0, sizeof(first));
+  first.scope = mesh::REPLY_SCOPE_REQUEST;
+  memset(first.key, 0x11, sizeof(first.key));
+  CliReplyScope second = defaultReplyScope();
+  second.scope = mesh::REPLY_SCOPE_NONE;
+
+  deliver("!id k1\n!ack\nset a", first);
+  deliver("!id k2\n!ack\nset b", second);
+  ASSERT_TRUE(pass());   // k1
+  ASSERT_TRUE(pass());   // k2
+  ASSERT_EQ(fleet.getReplyCount(), 2);
+
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)2);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(env.sent[0].reply_scope.key, first.key, sizeof(first.key)), 0);
+  EXPECT_EQ(env.sent[1].reply_scope.scope, mesh::REPLY_SCOPE_NONE);
+}
+
+// An !at job fires long after the request arrived; it keeps the scope too.
+TEST_F(FleetHooksTest, AtJobKeepsTheRequestScope) {
+  CliReplyScope req;
+  memset(&req, 0, sizeof(req));
+  req.scope = mesh::REPLY_SCOPE_REQUEST;
+  memset(req.key, 0x5A, sizeof(req.key));
+
+  deliver("!id k1\n!at 1800000600\n!ack\nset a", req);
+  pass();   // armed only: nothing runs
+  EXPECT_EQ(fleet.getSchedCount(), 1);
+
+  env.clock_now = 1800000600;
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(env.sent[0].reply_scope.key, req.key, sizeof(req.key)), 0);
+}
+
+// A locally originated alert has no request to mirror: the default scope.
+TEST_F(FleetHooksTest, AlertUsesTheDefaultScope) {
+  ASSERT_TRUE(fleet.sendAlert("battery low"));
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_DEFAULT);
 }
 
 // The jitter deadline crosses the millis() rollover: the reply is still due
@@ -1580,6 +1664,27 @@ TEST_F(FleetHooksTest, AckRetryIsByteIdentical) {
   env.sent[0].pkt.calculatePacketHash(h0);
   env.sent[1].pkt.calculatePacketHash(h1);
   EXPECT_EQ(memcmp(h0, h1, MAX_HASH_SIZE), 0);
+}
+
+// The byte-identical retry also re-uses the captured reply scope: the retry
+// must retrace the request's path exactly.
+TEST_F(FleetHooksTest, AckRetryKeepsTheRequestScope) {
+  CliReplyScope req;
+  memset(&req, 0, sizeof(req));
+  req.scope = mesh::REPLY_SCOPE_REQUEST;
+  memset(req.key, 0x33, sizeof(req.key));
+
+  deliver("!id k1\n!ack\nset a", req);
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  g_mock_millis += FLEET_ACK_REPEAT_WINDOW_MS;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)2);
+  for (const SentReply& r : env.sent) {
+    EXPECT_EQ(r.reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+    EXPECT_EQ(memcmp(r.reply_scope.key, req.key, sizeof(req.key)), 0);
+  }
 }
 
 // The repeat-confirmation window crosses the millis() rollover: the resend
@@ -2008,7 +2113,7 @@ TEST_F(FleetHooksTest, CheckForwardExemptsOnlyTheVerifiedFleetPacket) {
   // the core delivers a fleet-channel packet only after its MAC verified, and
   // that packet is the one the battery gate must not see
   mesh::Packet txt = makeGroupPacket(PAYLOAD_TYPE_GRP_TXT, chan.hash[0], p);
-  fleet.onGroupData(&txt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len);
+  fleet.onGroupData(&txt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len, defaultReplyScope());
   EXPECT_FALSE(fleet.checkForward(&txt));
   // the same content relayed with a longer path is still the same packet
   mesh::Packet relayed = txt;
@@ -2017,7 +2122,7 @@ TEST_F(FleetHooksTest, CheckForwardExemptsOnlyTheVerifiedFleetPacket) {
   // GRP_DATA verified under the fleet key is exempt the same way
   GroupTextPayload q = makeGroupText("bob", "data");
   mesh::Packet data = makeGroupPacket(PAYLOAD_TYPE_GRP_DATA, chan.hash[0], q);
-  fleet.onGroupData(&data, PAYLOAD_TYPE_GRP_DATA, chan, q.data, q.len);
+  fleet.onGroupData(&data, PAYLOAD_TYPE_GRP_DATA, chan, q.data, q.len, defaultReplyScope());
   EXPECT_FALSE(fleet.checkForward(&data));
   // any other group packet, even on the same hash byte, defers to the gate
   GroupTextPayload r = makeGroupText("eve", "hello from another channel");
@@ -2042,7 +2147,7 @@ TEST_F(FleetHooksTest, CheckForwardExemptsOnlyTheVerifiedFleetPacket) {
 TEST_F(FleetHooksTest, ForeignChannelWithSameHashKeepsGateApplied) {
   GroupTextPayload p = makeGroupText("bob", "!id f2\nset a");
   mesh::Packet fleet_pkt = makeGroupPacket(PAYLOAD_TYPE_GRP_TXT, chan.hash[0], p);
-  fleet.onGroupData(&fleet_pkt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len);
+  fleet.onGroupData(&fleet_pkt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len, defaultReplyScope());
   ASSERT_FALSE(fleet.checkForward(&fleet_pkt));
 
   mesh::GroupChannel other;
@@ -2051,7 +2156,7 @@ TEST_F(FleetHooksTest, ForeignChannelWithSameHashKeepsGateApplied) {
   other.hash[0] = chan.hash[0];                 // forced collision
   GroupTextPayload o = makeGroupText("eve", "hello");
   mesh::Packet other_pkt = makeGroupPacket(PAYLOAD_TYPE_GRP_TXT, chan.hash[0], o);
-  fleet.onGroupData(&other_pkt, PAYLOAD_TYPE_GRP_TXT, other, o.data, o.len);
+  fleet.onGroupData(&other_pkt, PAYLOAD_TYPE_GRP_TXT, other, o.data, o.len, defaultReplyScope());
   EXPECT_TRUE(fleet.checkForward(&other_pkt));  // gate decides, not exempt
   EXPECT_FALSE(fleet.checkForward(&fleet_pkt)); // the fleet packet still is
 }

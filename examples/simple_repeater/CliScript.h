@@ -39,6 +39,7 @@
 
 #include <Arduino.h>
 #include <Mesh.h>
+#include <helpers/RoutingPolicy.h>
 
 #include <string.h>
 
@@ -84,6 +85,26 @@ struct CliScriptMeta {
                                      // message text (strlen(text) when none)
 };
 
+// The scope a reply must go back on, decided when the request arrives: the
+// receive path's region only describes the packet currently being handled, and
+// a fleet reply is sent later (jitter window, queue, !at). It is captured with
+// the job and echoed back out so the reply retraces the request's path.
+// `key` is the request Region's transport key, valid only when `scope` is
+// REPLY_SCOPE_REQUEST. The runner never interprets it.
+struct CliReplyScope {
+  mesh::ReplyScope scope;
+  uint8_t key[16];   // TransportKey::key: the request Region's key
+};
+
+// A reply this node originates has no request to mirror: the default Region
+// scope, unscoped when none is set (sendFloodScoped() handles the null key).
+inline CliReplyScope defaultReplyScope() {
+  CliReplyScope s;
+  memset(&s, 0, sizeof(s));
+  s.scope = mesh::REPLY_SCOPE_DEFAULT;
+  return s;
+}
+
 // What a finished script reports, so the caller can schedule an
 // acknowledgement without re-running anything. Filled by run() only when a
 // script completed on that call.
@@ -99,6 +120,7 @@ struct CliRunResult {
   uint8_t chan_secret[PUB_KEY_SIZE];      // the captured channel, echoed back
   uint8_t chan_hash;
   uint8_t radio_profile;                  // captured origin profile
+  CliReplyScope reply_scope;              // captured reply scope
 };
 
 // One queued script: the full message text plus the key string, which is only
@@ -119,6 +141,7 @@ struct CliPendingScript {
   uint8_t chan_secret[PUB_KEY_SIZE];   // captured channel (zero-padded secret)
   uint8_t chan_hash;                   // its 1-byte on-air hash
   uint8_t radio_profile;               // captured origin profile
+  CliReplyScope reply_scope;           // captured reply scope
   // reply-summary accumulation, updated as lines execute
   uint16_t ran_count;                  // command lines executed so far
   char last_reply[FLEET_REPLY_SUMMARY_LEN];   // reply of the most recent line
@@ -169,12 +192,14 @@ public:
   // so duplicate flood deliveries and re-sends alike no-op; a refused script
   // is never marked, so a re-send still reaches it. Never executes anything.
   // `chan_secret`/`chan_hash` capture the channel of arrival for the echo-back
-  // (NULL/0 when the caller needs no capture). (Re-parses internally: one
+  // (NULL/0 when the caller needs no capture); `reply_scope` is the scope
+  // decision made at receipt (see CliReplyScope). (Re-parses internally: one
   // authoritative parser, and the parse cost of a 184-byte message is noise
   // next to the radio.)
   CliEnqueue enqueue(const char* text, const uint8_t* chan_secret = NULL,
                      uint8_t chan_hash = 0,
-                     uint8_t radio_profile = RADIO_PROFILE_PRIMARY);
+                     uint8_t radio_profile = RADIO_PROFILE_PRIMARY,
+                     const CliReplyScope& reply_scope = defaultReplyScope());
 
   // Queue an already-parsed script (a scheduled script firing) without
   // touching the seen ring — its key was marked when the job was first
@@ -184,7 +209,8 @@ public:
   // retries.
   bool enqueueValidated(const char* text, const char* key, uint8_t ack, uint16_t body_off,
                         const uint8_t* chan_secret, uint8_t chan_hash,
-                        uint8_t radio_profile = RADIO_PROFILE_PRIMARY);
+                        uint8_t radio_profile = RADIO_PROFILE_PRIMARY,
+                        const CliReplyScope& reply_scope = defaultReplyScope());
 
   // Is a script with this key queued or sleeping right now? The manager checks
   // this (and its armed store) so a forgotten key cannot run twice at once.

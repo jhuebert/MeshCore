@@ -51,10 +51,12 @@ exceed the groups shown. There is deliberately no time or SNR in the reply: the
 repeater's RTC is UTC (confusing on a local mesh), and the SNR is only the last
 leg of the route, not an end-to-end measurement.
 
-The reply is scoped like any other reply from this repeater: it uses the
-incoming packet's region when that is known, otherwise the repeater's default
-region. It goes out on the radio profile the request arrived on, delayed 1–3 s
-so it does not collide with the original packet's relay burst.
+The reply is scoped like any other reply from this repeater: it uses the scope
+the incoming packet arrived on, so an unscoped request gets an unscoped reply.
+When the packet's scope is unknown (a direct packet, or a transport code that
+matches no local region) it uses the repeater's default region, or goes
+unscoped when none is set. It goes out on the radio profile the request arrived
+on, delayed 1–3 s so it does not collide with the original packet's relay burst.
 
 ## Setup
 

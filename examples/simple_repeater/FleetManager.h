@@ -36,9 +36,10 @@
 //   jitter: a uniform random value in [0, window) for ack reply scheduling
 //   sender: composes `body` as a plain group text (txt_type 0x00) on the
 //           captured channel with the repeater's own name as sender and `ts`
-//           as the group timestamp, then floods it. Writes the resulting
-//           packet's MAX_HASH_SIZE-byte hash to `out_pkt_hash` when non-NULL.
-//           Returns true iff a packet was created and queued. `ts` is
+//           as the group timestamp, then floods it on the captured reply scope
+//           (`reply_scope`, decided when the request arrived). Writes the
+//           resulting packet's MAX_HASH_SIZE-byte hash to `out_pkt_hash` when
+//           non-NULL. Returns true iff a packet was created and queued. `ts` is
 //           caller-supplied so a retry can reproduce the exact same packet.
 typedef uint32_t (*FleetTimeFn)(void* ctx);
 typedef uint32_t (*FleetJitterFn)(void* ctx, uint32_t window);
@@ -49,7 +50,8 @@ typedef uint32_t (*FleetJitterFn)(void* ctx, uint32_t window);
 typedef const char* (*FleetNameFn)(void* ctx);
 typedef bool (*FleetSendFn)(void* ctx, const uint8_t* chan_secret, uint8_t chan_hash,
                             uint32_t ts, const char* sender_name, const char* body,
-                            uint8_t radio_profile, uint8_t* out_pkt_hash);
+                            uint8_t radio_profile, const CliReplyScope& reply_scope,
+                            uint8_t* out_pkt_hash);
 
 // ---------------------------------------------------------------- /fleet_cfg
 
@@ -107,6 +109,7 @@ class FleetManager {
     uint8_t chan_secret[PUB_KEY_SIZE];   // captured channel of arrival
     uint8_t chan_hash;
     uint8_t radio_profile;               // captured origin profile
+    CliReplyScope reply_scope;           // captured reply scope
     uint32_t due_epoch;                  // unix seconds UTC
   };
   FleetSched sched[FLEET_SCHED_STORE];
@@ -130,6 +133,7 @@ class FleetManager {
     uint8_t chan_secret[PUB_KEY_SIZE];
     uint8_t chan_hash;
     uint8_t radio_profile;               // captured origin profile
+    CliReplyScope reply_scope;           // captured reply scope
     uint32_t deadline_ms;                // awaiting==0: jitter deadline;
                                          // awaiting==1: retry deadline
     uint32_t tx_ts;                      // frozen group-text timestamp, so the
@@ -235,9 +239,11 @@ public:
   // suspended (§ fleet supersedes the gate). Parses the message, matches tags,
   // and queues/admits the script — nothing executes here.
   // `packet` is the MAC-verified packet the core delivered (its content hash
-  // is the relay exemption's identity; see checkForward()).
+  // is the relay exemption's identity; see checkForward()). `reply_scope` is
+  // the scope decision made at receipt, carried with the job so the reply goes
+  // back the way the request came.
   void onGroupData(const mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
-                   const uint8_t* data, size_t len);
+                   const uint8_t* data, size_t len, const CliReplyScope& reply_scope);
 
   // Receive-side repeat detector: called from MyMesh::logRx() for every RX
   // packet, before the core's dedup gate. A packet whose hash matches an
@@ -280,7 +286,8 @@ private:
   // scheduled-script admission (staleness, clock floor, store capacity) and
   // the acknowledgement machinery behind runScripts()
   void admitScheduled(const char* text, const CliScriptMeta& meta,
-                      const mesh::GroupChannel& chan, uint8_t radio_profile);
+                      const mesh::GroupChannel& chan, uint8_t radio_profile,
+                      const CliReplyScope& reply_scope);
   void scheduleAckIfNeeded(const CliRunResult& res);
   // a script with this key is armed or queued: a re-send must not run it twice
   bool inFlight(const char* key) const;
