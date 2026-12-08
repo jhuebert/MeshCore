@@ -61,7 +61,7 @@ void FilterRules::resetToDefaults() {
   enabled = true;
 }
 
-FilterRules::FilterRules() : spam_drops(0), spam_last_head(0), spam_last_used(0), spam_names_saved_s(0) {
+FilterRules::FilterRules() : spam_drops(0), spam_reply_held(0), spam_last_head(0), spam_last_used(0), spam_names_saved_s(0) {
   resetToDefaults();
 }
 
@@ -70,6 +70,7 @@ void FilterRules::begin(FILESYSTEM* fs) {
   load(fs);
   loadSpam(fs);
   loadSpamNames(fs);
+  loadSpamLines(fs);
 
   // pre-provision the well-known Public channel on a fresh node
   if (fresh && findChannel("Public") == NULL) {
@@ -87,6 +88,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   if (spam.getMode() != SPAM_MODE_OFF && uptimeSeconds() - spam_names_saved_s >= SPAM_NAMES_SAVE_S) {
     spam_names_saved_s = uptimeSeconds();   // hourly, success or not: a failing disk is not hammered
     saveSpamNames(fs);
+    saveSpamLines(fs);
   }
 }
 
@@ -621,6 +623,14 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
       verdict = FILTER_ACT_DROP;
       spam_drops++;
       billSaved(est_air_ms);
+    } else if (!spam.flags(score) && spam.mentionsFlagged((uint32_t)(now / 1000), text, strlen(text))) {
+      // A reply to a sender just flagged (a bot answering the flood): the
+      // flood's echo. Shadow mode counts it; drop mode holds it.
+      spam_reply_held++;
+      if (!rule_decided && spam.shouldDropReply()) {
+        verdict = FILTER_ACT_DROP;
+        billSaved(est_air_ms);
+      }
     }
   }
 
@@ -1413,6 +1423,66 @@ bool FilterRules::saveSpamNames(FILESYSTEM* fs) {
   return saveStaged(fs, SPAM_NAMES_FILE, spamNamesWrite, this, spamNamesValidate, NULL, spamNamesValidate, NULL);
 }
 
+// Convicted-line file: 2-byte header (version, next slot), SPAM_CONV_MAX records
+// of {fingerprint u32, seconds left u32}, CRC-16 over all of it. Its own file so
+// the name memory's format (and its warm-up) is untouched.
+static bool spamLinesWrite(File& f, void* ctx) {
+  FilterRules& filter = *(FilterRules*)ctx;
+  SpamScorer& s = filter.spamRef();
+  const uint32_t now_s = filter.spamNowS();
+  uint8_t hdr[2], rec[8];
+  s.convHeader(hdr);
+  uint16_t crc = spamNamesCrc(0xFFFF, hdr, 2);
+  if (f.write(hdr, 2) != 2) return false;
+  for (int k = 0; k < SPAM_CONV_MAX; k++) {
+    s.convRecord(now_s, k, rec);
+    crc = spamNamesCrc(crc, rec, 8);
+    if (f.write(rec, 8) != 8) return false;
+  }
+  const uint8_t c[2] = { (uint8_t)(crc >> 8), (uint8_t)crc };
+  return f.write(c, 2) == 2;
+}
+
+static bool spamLinesCheck(File& f) {
+  uint8_t hdr[2], rec[8], c[2];
+  if (f.read(hdr, 2) != 2 || !SpamScorer::convHeaderValid(hdr)) return false;
+  uint16_t crc = spamNamesCrc(0xFFFF, hdr, 2);
+  for (int k = 0; k < SPAM_CONV_MAX; k++) {
+    if (f.read(rec, 8) != 8) return false;
+    crc = spamNamesCrc(crc, rec, 8);
+  }
+  return f.read(c, 2) == 2 && crc == (uint16_t)(c[0] << 8 | c[1]);
+}
+
+static bool spamLinesValidate(File& f, void* ctx) {
+  (void)ctx;
+  return spamLinesCheck(f);
+}
+
+void FilterRules::loadSpamLines(FILESYSTEM* fs) {
+  char path[64];
+  if (chooseConfigToLoad(fs, SPAM_LINES_FILE, spamLinesValidate, NULL, path, sizeof(path)) == PERSIST_LOAD_NONE) return;
+  File file = fsOpenRead(fs, path);
+  if (!file) return;
+  const bool ok = spamLinesCheck(file);
+  file.close();
+  if (!ok) return;   // a bad copy: start with no convicted lines
+  file = fsOpenRead(fs, path);   // checked: now load it (no seek on every filesystem)
+  if (!file) return;
+  const uint32_t now_s = uptimeSeconds();
+  uint8_t hdr[2], rec[8];
+  if (file.read(hdr, 2) == 2) {
+    int k = 0;
+    for (; k < SPAM_CONV_MAX && file.read(rec, 8) == 8; k++) spam.convSet(now_s, k, rec);
+    if (k == SPAM_CONV_MAX) spam.convRestore(now_s, hdr);
+  }
+  file.close();
+}
+
+bool FilterRules::saveSpamLines(FILESYSTEM* fs) {
+  return saveStaged(fs, SPAM_LINES_FILE, spamLinesWrite, this, spamLinesValidate, NULL, spamLinesValidate, NULL);
+}
+
 // ---------------------------------------------------------------- CLI commands
 
 static void cliStatus(FilterRules& filter, char* reply) {
@@ -1932,10 +2002,11 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
       char names[40];
       if (warm > 0) snprintf(names, sizeof(names), "warming up %luh (no drops)", (unsigned long)((warm + 3599) / 3600));
       else snprintf(names, sizeof(names), "names %s", filter.spamNamesLoaded() ? "restored" : "learned");
-      snprintf(reply, CLI_REPLY_MAX, "spam %s; threshold %u; scored %lu; flagged %lu; dropped %lu; %s",
+      snprintf(reply, CLI_REPLY_MAX, "spam %s; threshold %u; scored %lu; flagged %lu; dropped %lu; replies held %lu; lines %u; %s",
                mode_names[filter.getSpamMode()], filter.getSpamThreshold(),
                (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
-               (unsigned long)filter.getSpamDrops(), names);
+               (unsigned long)filter.getSpamDrops(), (unsigned long)filter.getSpamRepliesHeld(),
+               (unsigned)filter.getSpamLines(), names);
     } else if (strcmp(sub, "threshold") == 0) {
       long v;
       if (!parseIntRange(nextToken(&p), 1, 100, &v)) {

@@ -35,7 +35,8 @@ through one repeater, the same line sent again and again. It looks at how a
 message is sent, never at what it says. Run it in shadow mode to see what it
 would catch, then let it drop the floods. Explicit filter rules always win, and
 the repeater remembers the names it has seen across reboots so regulars are not
-mistaken for newcomers.
+mistaken for newcomers. Lines it has convicted as floods are remembered for a
+week, and replies to a flagged sender are held.
 
 → Full guide: **[SPAM.md](./SPAM.md)**
 

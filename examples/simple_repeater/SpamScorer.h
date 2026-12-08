@@ -30,13 +30,24 @@
 #define SPAM_BLOOM_K       3
 #define SPAM_LEARN_BURST   1         // once another new name came via a hub this hour, new names there are not learned
 #define SPAM_TICK_S        4         // ring time unit: u16 ticks wrap every ~72 h
+#define SPAM_WORD_MIN      3         // letters in a word for the word-set fingerprint
+#define SPAM_WORDS_MIN     4         // words before the word-set fingerprint is used
+#define SPAM_FLAGGED_MAX   16        // recently flagged senders whose replies are held
+#define SPAM_CONV_MAX      128       // convicted lines remembered (32-bit word-set fingerprint + expiry)
+#define SPAM_CONV_S        (7UL * 86400UL)
+#define SPAM_CONV_FLOOD    10        // one sender's copies of a line in the body window that convict it
+#define SPAM_CONV_NAMES    3         // distinct names posting a line in the window that convict it...
+#define SPAM_CONV_NEW      2         // ...when this many of its posts (this one included) came from new names
+#define SPAM_CONV_VERSION  1
+#define SPAM_CONV_BYTES    (2 + SPAM_CONV_MAX * 8)   // version, next slot, then {fp u32, seconds left u32}
+#define SPAM_FLAGGED_S     1800      // how long a flagged sender's replies are held
 #define SPAM_BLOOM_ROTATE_S (7UL * 86400UL)
 #define SPAM_W_HUB_S       600
 #define SPAM_W_HOUR_S      3600
 #define SPAM_W_BODY_S      (6UL * 3600UL)
 #define SPAM_GAP_CAP_S     3600
 #define SPAM_NAMES_CAP     32
-#define SPAM_NUM_FEATURES  19
+#define SPAM_NUM_FEATURES  21
 
 // Name memory across reboots. The model leans on "never seen this sender name"
 // (the rotating-name campaigns), so an empty memory after a reboot makes every
@@ -65,7 +76,7 @@ class SpamScorer {
     uint16_t t;      // SPAM_TICK_S ticks
     uint16_t hub;    // first-hop byte << 8 | channel hash
     uint16_t name;   // fnv1a16(sender)
-    uint16_t body;   // fnv1a16(normalised text)
+    uint16_t body;   // bodyHash(text): word-set or character fingerprint
   };
   Event ring[SPAM_RING];
   uint8_t new_bits[(SPAM_RING + 7) / 8];
@@ -84,6 +95,16 @@ class SpamScorer {
   uint8_t mode;
   uint8_t threshold;   // 0..100
   uint32_t scored, flagged;
+  // Senders flagged in the last SPAM_FLAGGED_S: replies that mention them
+  // (@[name], e.g. bots answering a flood) are held too. RAM only.
+  struct Flagged { uint32_t name; uint32_t until_s; };
+  Flagged recent[SPAM_FLAGGED_MAX];
+  uint8_t recent_next;
+  // Convicted lines: flooded by one sender or pushed by several names, any name
+  // posting one later is marked. Days, not hours: kept across ring clears and
+  // saved by the filter (convRecord/convSet), as seconds left (uptime restarts).
+  uint32_t conv_fp[SPAM_CONV_MAX], conv_until[SPAM_CONV_MAX];
+  uint8_t conv_next;
 
   bool bloomTest(uint32_t h, uint32_t now_s);
   void bloomSet(uint32_t h);
@@ -107,6 +128,12 @@ public:
   // Never while warming up: a cold name memory makes regulars look new.
   bool shouldDrop(uint8_t s) const { return mode == SPAM_MODE_DROP && s >= threshold && !warming; }
   bool flags(uint8_t s) const { return mode != SPAM_MODE_OFF && s >= threshold; }
+
+  // True when the text mentions (@[name]) a sender flagged in the last
+  // SPAM_FLAGGED_S. The replying account is not marked: a bot answering a
+  // flood is doing its job; only the echo of the flood is held.
+  bool mentionsFlagged(uint32_t now_s, const char* text, size_t text_len) const;
+  bool shouldDropReply() const { return mode == SPAM_MODE_DROP && !warming; }
 
   uint8_t getMode() const { return mode; }
   void setMode(uint8_t m) { mode = m <= SPAM_MODE_DROP ? m : SPAM_MODE_OFF; }
@@ -133,6 +160,15 @@ public:
   static uint32_t fnv1a32(const uint8_t* data, size_t len);
   static uint16_t fnv1a16(const uint8_t* data, size_t len);
   static uint16_t bodyHash(const char* text, size_t len);
+  // The 32-bit word-set sum behind bodyHash(); false for text under SPAM_WORDS_MIN words.
+  static bool words32(const char* text, size_t len, uint32_t* out);
+  // Convicted-line memory for saving: header then SPAM_CONV_MAX 8-byte records.
+  void convHeader(uint8_t hdr[2]) const { hdr[0] = SPAM_CONV_VERSION; hdr[1] = conv_next; }
+  void convRecord(uint32_t now_s, int k, uint8_t rec[8]) const;
+  static bool convHeaderValid(const uint8_t hdr[2]) { return hdr[0] == SPAM_CONV_VERSION && hdr[1] < SPAM_CONV_MAX; }
+  void convRestore(uint32_t now_s, const uint8_t hdr[2]);   // after convSet() for every record
+  void convSet(uint32_t now_s, int k, const uint8_t rec[8]);
+  uint16_t convCount(uint32_t now_s) const;
 };
 
 #endif

@@ -43,7 +43,8 @@ filter spam drop         # once you are happy with what it flags
 
 ## How a message is scored
 
-The model is a 19-input, 16-hidden-unit network (about 340 weights) running on
+The model is a 21-input, 16-hidden-unit network (about 350 weights, stored as
+8-bit values) running on
 things the repeater sees for itself:
 
 - **The sender name:** its shape (length, capitals, digits, spaces, symbols,
@@ -58,9 +59,49 @@ things the repeater sees for itself:
   line (ignoring case, punctuation and numbers) was seen recently.
 - **The packet:** payload length and hop count.
 
+- **The sender's own repeats:** how many times this same name sent this same
+  line in the last 6 hours.
+- **Convicted lines:** whether the line was convicted earlier (see below).
+
+"The same line" means the same set of words: runs of three or more letters,
+in any order and any case, once a message has at least four of them. Counters,
+emoji, symbols and reordered sentences fold together, so `1. NEVER trust X` and
+`ALWAYS ... NEVER trust X 2.` count as one line. A leading `@[name]` mention is
+kept, so a bot's replies to different people stay apart. Shorter messages are
+compared character by character, ignoring case, punctuation and numbers.
+
 It does not read meaning into the text, keep the text, or look for words.
 Text in other scripts and emoji-only messages get fingerprints of their own,
 so they are not mistaken for repeats of each other.
+
+### Floods from one name
+
+A familiar name is not a free pass. The same line ten or more times in 6 hours
+from one name scores as a flood, and that includes bots answering the same
+thing over and over.
+
+### Convicted lines
+
+Some lines come back days later under fresh names. The repeater remembers up to
+128 lines for 7 days once one is convicted:
+
+- one name sent it 10 or more times in 6 hours, or
+- 3 or more names sent it within 6 hours, with at least 2 of those posts from
+  names the repeater had never seen.
+
+A later copy of a convicted line, from any name, counts against it from its
+first post. A link shared by regulars is not convicted, because their names are
+familiar. Only the 32-bit fingerprint and an expiry are kept, never the text.
+The list is saved to flash (`/spam_lines`) with the name memory and restored at
+boot with the time each line has left.
+
+### Replies to a flagged sender
+
+When a message is flagged, its sender's name is remembered for 30 minutes.
+Messages that mention them (`@[name]`) in that time are **held**: dropped in
+`drop` mode, only counted in `shadow` mode, and never dropped during the
+warm-up. This stops bots and others from repeating a flood back onto the mesh
+by replying to it. Up to 16 flagged senders are remembered at once.
 
 ### Rules come first
 
@@ -108,11 +149,11 @@ All commands begin with `filter spam`. They work over serial and remote admin.
 
 | Command | Effect |
 |---|---|
-| `filter spam` | Status, e.g. `spam drop; threshold 80; scored 1520; flagged 41; dropped 39; names restored` |
+| `filter spam` | Status, e.g. `spam drop; threshold 80; scored 1520; flagged 41; dropped 39; replies held 3; lines 6; names restored` |
 | `filter spam off` / `shadow` / `drop` | Set the mode (saved) |
 | `filter spam threshold <1-100>` | Set the flag threshold (saved) |
 | `filter spam last` | The last 5 flagged messages, newest first: age, channel, sender (shortened), hops, score. Never the message text |
-| `filter spam reset` | Zero the counters and the `last` list. The name memory is kept |
+| `filter spam reset` | Zero the counters and the `last` list. The name memory and convicted lines are kept |
 
 Mode and threshold are saved in `/spam_cfg`. Counters and the `last` list live
 in RAM and reset on reboot.
@@ -126,8 +167,9 @@ in RAM and reset on reboot.
 - **Each repeater sees its own slice of the mesh.** A repeater far from where a
   flood enters may see only part of a burst and score it lower than one next to
   the source.
-- **Memory:** about 12 KB of RAM (a 512-entry event ring plus the two 4 KB
-  Bloom generations) and an 8 KB file.
+- **Memory:** about 14 KB of RAM (a 512-entry event ring, the two 4 KB Bloom
+  generations, 1 KB of convicted lines and the flagged-sender list), an 8 KB
+  names file and a 1 KB lines file.
 - **The first name of a burst is learned.** After a quiet spell, the first
   throwaway name a campaign sends is learned like any other newcomer, because
   nothing yet marks it as a burst. If the campaign reuses that one name later,

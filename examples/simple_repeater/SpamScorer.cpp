@@ -26,11 +26,36 @@ static bool oddSymbol(uint8_t b) {
   return b && strchr(":,%$=<>#*+|?\\\";[]{}~^`", b) != NULL;
 }
 
-// Lowercase letters, digits folded to '#', other ASCII dropped: the flood
-// campaigns vary case, punctuation and counters to dodge exact-match rules.
-// Non-ASCII bytes are kept, so emoji-only and non-Latin text do not all share
-// one empty fingerprint.
+// The repeated-text fingerprint. With SPAM_WORDS_MIN or more words (ASCII
+// letter runs of SPAM_WORD_MIN+ letters, lowercased): an order-free sum of each
+// word's FNV-1a hash. Digits, symbols, emoji and punctuation only separate words,
+// so prefix counters, decorations and reordered sentences all fold together
+// without the words ever being interpreted. A leading @[name] mention stays in,
+// so a bot's replies to different people stay apart.
+// Shorter text: lowercase letters, digits folded to '#', other ASCII dropped,
+// non-ASCII kept, so emoji-only and non-Latin text do not all share one value.
+bool SpamScorer::words32(const char* text, size_t len, uint32_t* out) {
+  uint32_t total = 0, h = 0x811C9DC5u;
+  uint16_t words = 0, run = 0;
+  for (size_t i = 0; i <= len; i++) {
+    const uint8_t b = i < len ? (uint8_t)text[i] : ' ';
+    if ((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')) {
+      h ^= (uint8_t)(b | 0x20);
+      h *= 0x01000193u;
+      run++;
+      continue;
+    }
+    if (run >= SPAM_WORD_MIN) { total += h; words++; }
+    h = 0x811C9DC5u;
+    run = 0;
+  }
+  *out = total;
+  return words >= SPAM_WORDS_MIN;
+}
+
 uint16_t SpamScorer::bodyHash(const char* text, size_t len) {
+  uint32_t total;
+  if (words32(text, len, &total)) return (uint16_t)((total >> 16) ^ total);
   uint32_t h = 0x811C9DC5u;
   for (size_t i = 0; i < len; i++) {
     uint8_t b = (uint8_t)text[i];
@@ -61,6 +86,11 @@ void SpamScorer::reset() {
   names_loaded = false;   // forgotten history is a cold start again
   warm_set = warming = false;
   warm_until = 0;
+  memset(recent, 0, sizeof(recent));
+  recent_next = 0;
+  memset(conv_fp, 0, sizeof(conv_fp));
+  memset(conv_until, 0, sizeof(conv_until));
+  conv_next = 0;
 }
 
 void SpamScorer::namesHeader(uint32_t now_s, uint8_t out[SPAM_NAMES_HDR]) const {
@@ -145,14 +175,26 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   const uint16_t bh = bodyHash(text, text_len);
   const bool is_new = sender_len == 0 || !bloomTest(h32, now_s);   // a missing name is never familiar
 
-  uint32_t n_ch = 0, new1h = 0, new_other = 0, hub1h = 0, body_rep = 0, gap = SPAM_GAP_CAP_S;
+  uint32_t n_ch = 0, new1h = 0, new_other = 0, hub1h = 0, body_rep = 0, self_rep = 0, gap = SPAM_GAP_CAP_S;
+  uint16_t line_names[SPAM_CONV_NAMES];   // distinct other names that sent this line in the window
+  int n_line_names = 0;
+  uint32_t line_new = is_new ? 1 : 0;     // posts of this line from new names, this one included
   uint16_t names[SPAM_NAMES_CAP];
   int n_names = 0;
   for (uint16_t k = 0; k < used; k++) {
     const uint16_t idx = (uint16_t)((head + SPAM_RING - 1 - k) % SPAM_RING);
     const uint32_t age = (uint32_t)(uint16_t)(now_tick - ring[idx].t) * SPAM_TICK_S;
     if (age > SPAM_W_BODY_S) break;   // ring is in time order: nothing older matters
-    if (ring[idx].body == bh) body_rep++;
+    if (ring[idx].body == bh) {
+      body_rep++;
+      if (ring[idx].name == nh) self_rep++;   // the same name reposting this line
+      else if (n_line_names < SPAM_CONV_NAMES) {
+        bool dup = false;
+        for (int q = 0; q < n_line_names; q++) dup |= line_names[q] == ring[idx].name;
+        if (!dup) line_names[n_line_names++] = ring[idx].name;
+      }
+      line_new += (new_bits[idx >> 3] >> (idx & 7)) & 1;
+    }
     if (age <= SPAM_W_HOUR_S && ring[idx].hub == hub) {
       hub1h++;
       const uint32_t was_new = (new_bits[idx >> 3] >> (idx & 7)) & 1;
@@ -195,6 +237,22 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
     else if (b == ' ') sp++;
     else sym++;
   }
+  // Convicted-line memory: was this line convicted before (any name)? Then
+  // convict it now if this message completes a flood or a several-name push.
+  uint32_t w32;
+  bool line_conv = false;
+  if (words32(text, text_len, &w32)) {
+    for (int k = 0; k < SPAM_CONV_MAX && !line_conv; k++)
+      line_conv = conv_until[k] && conv_fp[k] == w32 && conv_until[k] > now_s;
+    if (self_rep >= SPAM_CONV_FLOOD || (n_line_names + 1 >= SPAM_CONV_NAMES && line_new >= SPAM_CONV_NEW)) {
+      int k = -1;
+      for (int q = 0; q < SPAM_CONV_MAX && k < 0; q++) if (conv_until[q] && conv_fp[q] == w32) k = q;
+      if (k < 0) { k = conv_next; conv_next = (uint8_t)((conv_next + 1) % SPAM_CONV_MAX); }
+      conv_fp[k] = w32;
+      conv_until[k] = now_s + SPAM_CONV_S;
+    }
+  }
+
   bool url = false;
   for (size_t i = 0; i + 4 <= text_len && !url; i++) url = memcmp(&text[i], "http", 4) == 0;
 
@@ -218,6 +276,8 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   out[16] = hub1h ? (float)new1h / (float)hub1h : 0.0f;
   out[17] = (float)odd;
   out[18] = (float)trans;
+  out[19] = log1pf((float)self_rep);
+  out[20] = line_conv ? 1.0f : 0.0f;
 
   record(now_tick, hub, nh, bh, is_new);
 }
@@ -232,16 +292,61 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   float x[SPAM_NUM_FEATURES];
   observe(now_s, first_hop, chash, hops, payload_len, sender, sender_len, text, text_len, x);
 
-  // 17 -> SPAM_HIDDEN ReLU -> 1 sigmoid. Input scaling is folded into W1/B1.
+  // SPAM_NUM_FEATURES -> SPAM_HIDDEN ReLU -> 1 sigmoid. Input scaling is folded into W1/B1.
   float z = SPAM_B2;
   for (int h = 0; h < SPAM_HIDDEN; h++) {
     float a = SPAM_B1[h];
-    for (int f = 0; f < SPAM_NUM_FEATURES; f++) a += SPAM_W1[h][f] * x[f];
-    if (a > 0) z += SPAM_W2[h] * a;
+    for (int f = 0; f < SPAM_NUM_FEATURES; f++) a += ((float)SPAM_W1Q[h][f] * SPAM_W1S[f]) * x[f];
+    if (a > 0) z += ((float)SPAM_W2Q[h] * SPAM_W2S) * a;
   }
   const float p = 1.0f / (1.0f + expf(-z));
   const uint8_t s = (uint8_t)(p * 100.0f + 0.5f);
   scored++;
-  if (flags(s)) flagged++;
+  if (flags(s)) {
+    flagged++;
+    if (sender_len) {   // hold replies to this sender for a while
+      recent[recent_next].name = fnv1a32((const uint8_t*)sender, sender_len);
+      recent[recent_next].until_s = now_s + SPAM_FLAGGED_S;
+      recent_next = (uint8_t)((recent_next + 1) % SPAM_FLAGGED_MAX);
+    }
+  }
   return s;
+}
+
+void SpamScorer::convRecord(uint32_t now_s, int k, uint8_t rec[8]) const {
+  const uint32_t left = conv_until[k] > now_s ? conv_until[k] - now_s : 0;
+  for (int i = 0; i < 4; i++) { rec[i] = (uint8_t)(conv_fp[k] >> (8 * i)); rec[4 + i] = (uint8_t)(left >> (8 * i)); }
+}
+
+void SpamScorer::convSet(uint32_t now_s, int k, const uint8_t rec[8]) {
+  uint32_t fp = 0, left = 0;
+  for (int i = 0; i < 4; i++) { fp |= (uint32_t)rec[i] << (8 * i); left |= (uint32_t)rec[4 + i] << (8 * i); }
+  conv_fp[k] = fp;
+  conv_until[k] = (left && left <= SPAM_CONV_S) ? now_s + left : 0;   // expired or implausible: empty
+}
+
+void SpamScorer::convRestore(uint32_t now_s, const uint8_t hdr[2]) {
+  (void)now_s;
+  conv_next = convHeaderValid(hdr) ? hdr[1] : 0;
+}
+
+uint16_t SpamScorer::convCount(uint32_t now_s) const {
+  uint16_t n = 0;
+  for (int k = 0; k < SPAM_CONV_MAX; k++) n += conv_until[k] > now_s;
+  return n;
+}
+
+bool SpamScorer::mentionsFlagged(uint32_t now_s, const char* text, size_t text_len) const {
+  for (size_t i = 0; i + 2 < text_len; i++) {
+    if (text[i] != '@' || text[i + 1] != '[') continue;
+    size_t j = i + 2;
+    while (j < text_len && text[j] != ']') j++;
+    if (j >= text_len) return false;
+    const uint32_t h = fnv1a32((const uint8_t*)text + i + 2, j - i - 2);
+    for (int k = 0; k < SPAM_FLAGGED_MAX; k++) {
+      if (recent[k].until_s && recent[k].name == h && (int32_t)(recent[k].until_s - now_s) > 0) return true;
+    }
+    i = j;
+  }
+  return false;
 }

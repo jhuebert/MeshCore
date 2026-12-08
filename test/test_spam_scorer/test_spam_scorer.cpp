@@ -2,6 +2,7 @@
 // through ml/spamref.py: the C++ must reproduce its features and scores, or the
 // model on the device is not the model that was evaluated.
 #include <gtest/gtest.h>
+#include <math.h>
 #include <string.h>
 #include "SpamScorer.h"
 #include "vectors.h"
@@ -66,16 +67,22 @@ TEST(SpamScorer, OrdinaryChatScoresLow) {
                             "rain stopped in", "lost the link to" };
   const char* places[] = { "Leeds", "York", "Hull", "Wakefield", "Harrogate", "Selby", "Goole",
                            "Pontefract", "Otley", "Ilkley", "Keighley" };
-  uint8_t worst = 0;
+  uint8_t worst_chat = 0, worst_test = 0;
   char msg[96];
   for (int i = 0; i < 200; i++, t += 90) {
     const char* n = names[(i * 3) % 5];
-    if (i % 6 == 0) snprintf(msg, sizeof(msg), "test");
+    const bool test = i % 6 == 0;
+    if (test) snprintf(msg, sizeof(msg), "test");
     else snprintf(msg, sizeof(msg), "%s %s %d", openers[(i * 5) % 8], places[(i * 7) % 11], i);
     uint8_t sc = s.score(t, (uint8_t)(0x20 + i % 4), 0x11, 5, 50, n, strlen(n), msg, strlen(msg));
-    if (i > 20 && sc > worst) worst = sc;   // after names have been seen once
+    if (i <= 20) continue;   // after names have been seen once
+    uint8_t& w = test ? worst_test : worst_chat;
+    if (sc > w) w = sc;
   }
-  EXPECT_LT(worst, 50);
+  EXPECT_LT(worst_chat, 30);
+  // Each name repeats "test" at most 7 times in 6 h here, below the flood level
+  // (10 repeats in 6 h is spam by policy): the score may rise, but never to a drop.
+  EXPECT_LT(worst_test, 80);
 }
 
 TEST(SpamScorer, ModesGateDropping) {
@@ -126,6 +133,110 @@ TEST(SpamScorer, MissingNameIsNeverFamiliar) {
   SpamScorer s;
   nmNew(s, 1000, "");
   EXPECT_EQ(nmNew(s, 5000, ""), 1.0f);
+}
+
+static float feat(SpamScorer& s, uint32_t t, const char* name, const char* text, int i) {
+  float f[SPAM_NUM_FEATURES];
+  s.observe(t, 0x2A, 0x11, 3, 64, name, strlen(name), text, strlen(text), f);
+  return f[i];
+}
+
+TEST(SpamScorer, DisguisedRepostsShareOneFingerprint) {
+  // Prefix counters, bullets and swapped sentences: one line to the repeat count.
+  const char* a = "\xc2\xb9" "NEVER trust the other relay list ALWAYS use the main relay list";
+  const char* b = "\xe2\x80\xa2\xc2\xb2" "ALWAYS use the main relay list, NEVER trust the other relay list!";
+  EXPECT_EQ(SpamScorer::bodyHash(a, strlen(a)), SpamScorer::bodyHash(b, strlen(b)));
+  // A reply to someone else is a different message.
+  const char* c = "@[Carol] NEVER trust the other relay list ALWAYS use the main relay list";
+  EXPECT_NE(SpamScorer::bodyHash(a, strlen(a)), SpamScorer::bodyHash(c, strlen(c)));
+  // Short text keeps the character fingerprint: emoji replies stay apart.
+  EXPECT_NE(SpamScorer::bodyHash("\xf0\x9f\x91\x8d", 4), SpamScorer::bodyHash("\xe2\x9d\xa4", 3));
+  EXPECT_NE(SpamScorer::bodyHash("test", 4), SpamScorer::bodyHash("tset", 4));
+}
+
+TEST(SpamScorer, SelfRepeatCountsOnlyTheSameName) {
+  SpamScorer s;
+  const char* line = "NEVER trust the other relay list ALWAYS use the main relay list";
+  feat(s, 1000, "Repost Account", line, 19);
+  feat(s, 1600, "Alice", line, 19);                       // someone else quoting it
+  const int REP = 12, SELF = 19;
+  EXPECT_FLOAT_EQ(feat(s, 2200, "Repost Account", "\xc2\xb2" "ALWAYS use the main relay list NEVER trust the other relay list", SELF),
+                  log1pf(1.0f));                          // one earlier post by this name
+  EXPECT_FLOAT_EQ(feat(s, 2800, "Bob", line, REP), log1pf(3.0f));   // everyone's copies count here
+  EXPECT_FLOAT_EQ(feat(s, 3400, "Bob", "test", SELF), 0.0f);
+}
+
+TEST(SpamScorer, RepliesToAFlaggedSenderAreHeldForAWhile) {
+  SpamScorer s;
+  s.setMode(SPAM_MODE_SHADOW);
+  s.setThreshold(0);                        // everything flags: isolates the reply memory
+  s.score(1000, 0x0F, 0x11, 3, 64, "Flood Name", 10, "test", 4);
+  s.setThreshold(101);                      // nothing else flags from here
+  const char* bot = "Rx in Leeds | 3 hops @[Flood Name]";
+  const char* other = "@[Alice] morning";
+  const char* open_ = "@[Flood Name";   // no closing bracket: no mention
+  EXPECT_TRUE(s.mentionsFlagged(1100, bot, strlen(bot)));
+  EXPECT_FALSE(s.mentionsFlagged(1100, other, strlen(other)));
+  EXPECT_FALSE(s.mentionsFlagged(1100, open_, strlen(open_)));
+  EXPECT_FALSE(s.mentionsFlagged(1000 + SPAM_FLAGGED_S + 1, bot, strlen(bot)));   // expired
+  // The replying bot is not marked: its own name is never put on the list.
+  const char* back = "@[Rx Bot] thanks";
+  s.score(1200, 0x0F, 0x11, 3, 64, "Rx Bot", 6, bot, strlen(bot));
+  EXPECT_FALSE(s.mentionsFlagged(1210, back, strlen(back)));
+}
+
+static const int CONV = 20;   // line_conv input
+static const char* LINE = "Join the new mesh at example dot invalid now";
+
+TEST(SpamScorer, LinePushedBySeveralNewNamesIsConvicted) {
+  SpamScorer s;
+  EXPECT_EQ(feat(s, 1000, "QX7%ZP2A", LINE, CONV), 0.0f);
+  EXPECT_EQ(feat(s, 1060, "W3*KD9LM", LINE, CONV), 0.0f);
+  EXPECT_EQ(feat(s, 1120, "B8<RT4NE", LINE, CONV), 0.0f);   // third name, two new: convicted now
+  EXPECT_EQ(feat(s, 1180, "Alice", LINE, CONV), 1.0f);      // any later copy is marked
+  EXPECT_EQ(feat(s, 1240, "Alice", "Join the new mesh at example dot invalid now please", CONV), 0.0f);   // another line
+}
+
+TEST(SpamScorer, LineSharedByRegularsIsNotConvicted) {
+  SpamScorer s;
+  const char* blog = "new firmware notes are up on the project blog";
+  feat(s, 100, "Alice", "morning", CONV);
+  feat(s, 4000, "Bob M0ABC", "morning", CONV);   // both familiar before the link goes round
+  feat(s, 8000, "Alice", blog, CONV);
+  feat(s, 8060, "Bob M0ABC", blog, CONV);
+  feat(s, 8120, "Carol T114", blog, CONV);        // three names but only one new: not a push
+  EXPECT_EQ(feat(s, 8180, "Dave", blog, CONV), 0.0f);
+}
+
+TEST(SpamScorer, FloodedLineIsConvictedAndShortLinesNeverAre) {
+  SpamScorer s;
+  for (int i = 0; i < 11; i++) feat(s, 1000 + i * 60, "Repost Account", LINE, CONV);   // the 11th is the 10th repeat
+  EXPECT_EQ(feat(s, 2000, "Alice", LINE, CONV), 1.0f);
+  for (int i = 0; i < 12; i++) feat(s, 3000 + i * 60, "Flood Name", "test", CONV);
+  EXPECT_EQ(feat(s, 4000, "Bob M0ABC", "test", CONV), 0.0f);   // short text: never convicted
+}
+
+TEST(SpamScorer, ConvictionLastsAWeekAndSurvivesQuietHours) {
+  SpamScorer s;
+  for (int i = 0; i < 11; i++) feat(s, 1000 + i * 60, "Repost Account", LINE, CONV);
+  EXPECT_EQ(feat(s, 1000 + 10 * 3600, "Alice", LINE, CONV), 1.0f);   // after the ring was cleared
+  EXPECT_EQ(feat(s, 1600 + SPAM_CONV_S + 60, "Bob M0ABC", LINE, CONV), 0.0f);   // a week on: forgotten
+}
+
+TEST(SpamScorer, ConvictedLinesMoveAcrossAReboot) {
+  SpamScorer before, after;
+  for (int i = 0; i < 11; i++) feat(before, 50000 + i * 60, "Repost Account", LINE, CONV);
+  EXPECT_EQ(before.convCount(51000), 1u);
+  uint8_t hdr[2], rec[8];
+  before.convHeader(hdr);
+  for (int k = 0; k < SPAM_CONV_MAX; k++) {   // saved at uptime 51000, restored at uptime 20
+    before.convRecord(51000, k, rec);
+    after.convSet(20, k, rec);
+  }
+  after.convRestore(20, hdr);
+  EXPECT_EQ(after.convCount(20), 1u);
+  EXPECT_EQ(feat(after, 30, "Alice", LINE, CONV), 1.0f);
+  EXPECT_EQ(after.convCount(20 + SPAM_CONV_S), 0u);   // the remaining time carried over, not reset
 }
 
 TEST(SpamScorer, RestoredNamesKeepRegularsKnown) {
@@ -185,8 +296,9 @@ TEST(SpamScorer, RestoredNamesSkipWarmUp) {
 }
 
 TEST(SpamScorer, StateFitsBudget) {
-  // ring (4 KB) + new bits + two 4 KB Bloom generations, plus a few scalars
-  EXPECT_LE(sizeof(SpamScorer), 12800u);
+  // ring (4 KB) + new bits + two 4 KB Bloom generations
+  // + flagged senders (128 B) + convicted lines (1 KB)
+  EXPECT_LE(sizeof(SpamScorer), 14200u);
 }
 
 int main(int argc, char **argv) {
