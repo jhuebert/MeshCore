@@ -3,7 +3,7 @@
 // commands the LoRa path uses, and the ops endpoint hands each decoded frame
 // to onFrame. No image bytes are held past the end of one window.
 
-#if defined(ESP32)
+#if defined(ESP32) && !defined(DISABLE_WIFI_OTA)
 
 #include "WifiOtaOps.h"
 
@@ -164,4 +164,4 @@ void WifiOtaOps::start() {
   _started = true;
 }
 
-#endif  // ESP32
+#endif  // ESP32 && !DISABLE_WIFI_OTA
