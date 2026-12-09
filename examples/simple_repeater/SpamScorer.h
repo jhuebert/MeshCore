@@ -20,6 +20,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "BloomRing.h"
 
 #ifndef SPAM_RING
   #define SPAM_RING 512              // event ring entries, 8 B each
@@ -85,7 +86,7 @@ class SpamScorer {
   uint8_t new_bits[(SPAM_RING + 7) / 8];
   uint8_t fast_bits[(SPAM_RING + 7) / 8];   // the event was a fast resend of a sentence (fast_rep)
   uint16_t head, used;
-  uint8_t bloom[2][SPAM_BLOOM_BITS / 8];
+  BloomRing<2, SPAM_BLOOM_BITS / 8, SPAM_BLOOM_K> names;   // generations of sender-name hashes
   uint8_t cur;
   bool rotate_set;
   uint32_t rotate_at;
@@ -149,8 +150,8 @@ public:
 
   // Name memory persistence (no filesystem here; the filter does the I/O).
   void namesHeader(uint32_t now_s, uint8_t out[SPAM_NAMES_HDR]) const;
-  const uint8_t* namesData() const { return &bloom[0][0]; }
-  uint8_t* namesBuffer() { return &bloom[0][0]; }
+  const uint8_t* namesData() const { return names.data(); }
+  uint8_t* namesBuffer() { return names.data(); }
   static bool namesHeaderValid(const uint8_t hdr[SPAM_NAMES_HDR]);
   // After namesBuffer() was filled: adopt it, or forget it if the header is bad.
   bool namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]);

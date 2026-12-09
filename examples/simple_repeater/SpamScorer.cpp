@@ -77,7 +77,7 @@ void SpamScorer::reset() {
   memset(ring, 0, sizeof(ring));
   memset(new_bits, 0, sizeof(new_bits));
   memset(fast_bits, 0, sizeof(fast_bits));
-  memset(bloom, 0, sizeof(bloom));
+  names.clearAll();
   head = used = 0;
   cur = 0;
   rotate_set = false;
@@ -108,7 +108,7 @@ bool SpamScorer::namesHeaderValid(const uint8_t hdr[SPAM_NAMES_HDR]) {
 
 bool SpamScorer::namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]) {
   if (!namesHeaderValid(hdr)) {
-    memset(bloom, 0, sizeof(bloom));
+    names.clearAll();
     return false;
   }
   cur = hdr[1];
@@ -120,7 +120,10 @@ bool SpamScorer::namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]
 }
 
 // SPAM_BLOOM_K positions by double hashing: a from the low bits, b from the high.
-static inline uint32_t bloomStep(uint32_t h) { return ((h >> 16) | (h << 16)) * 0x9E3779B1u | 1u; }
+static void nameOffsets(uint32_t h, uint32_t nbits, uint32_t off[SPAM_BLOOM_K]) {
+  const uint32_t step = ((h >> 16) | (h << 16)) * 0x9E3779B1u | 1u;
+  for (uint32_t k = 0; k < SPAM_BLOOM_K; k++) off[k] = (h + k * step) % nbits;
+}
 
 bool SpamScorer::bloomTest(uint32_t h, uint32_t now_s) {
   if (!rotate_set) {
@@ -129,27 +132,18 @@ bool SpamScorer::bloomTest(uint32_t h, uint32_t now_s) {
   }
   if (now_s >= rotate_at) {   // age out names weekly instead of saturating
     cur ^= 1;
-    memset(bloom[cur], 0, sizeof(bloom[cur]));
+    names.clear(cur);
     rotate_at = now_s + SPAM_BLOOM_ROTATE_S;
   }
-  const uint32_t step = bloomStep(h);
-  for (int g = 0; g < 2; g++) {
-    bool all = true;
-    for (uint32_t k = 0; k < SPAM_BLOOM_K && all; k++) {
-      const uint32_t i = (h + k * step) % SPAM_BLOOM_BITS;
-      all = bloom[g][i >> 3] >> (i & 7) & 1;
-    }
-    if (all) return true;
-  }
-  return false;
+  uint32_t off[SPAM_BLOOM_K];
+  nameOffsets(h, SPAM_BLOOM_BITS, off);
+  return names.testAny(off);
 }
 
 void SpamScorer::bloomSet(uint32_t h) {
-  const uint32_t step = bloomStep(h);
-  for (uint32_t k = 0; k < SPAM_BLOOM_K; k++) {
-    const uint32_t i = (h + k * step) % SPAM_BLOOM_BITS;
-    bloom[cur][i >> 3] |= (uint8_t)(1 << (i & 7));
-  }
+  uint32_t off[SPAM_BLOOM_K];
+  nameOffsets(h, SPAM_BLOOM_BITS, off);
+  names.set(cur, off);
 }
 
 void SpamScorer::record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast) {
