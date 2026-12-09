@@ -600,7 +600,8 @@ TEST_F(OtaTest, InfoReportAnswersWhenIdle) {
   EXPECT_EQ(body[9] | (body[10] << 8), (uint16_t)OTA_MAX_LITERAL);
   EXPECT_EQ(le32From(body + 11),
             (uint32_t)(OTA_FEAT_DELTA | OTA_FEAT_APPLY | OTA_FEAT_BLOCK_HASH |
-                       OTA_FEAT_STAGED_HASH | OTA_FEAT_STATUS | OTA_FEAT_PING));
+                       OTA_FEAT_STAGED_HASH | OTA_FEAT_STATUS | OTA_FEAT_PING |
+                       (OTA_SACK_DEPTH > 0 ? OTA_FEAT_SACK : 0)));
   // The fake slot holds no ESP image, so the running sha is reported as
   // unknown (all zeros) rather than as a hash of erase fill.
   for (size_t k = 0; k < 32; k++) EXPECT_EQ(body[OTA_INFO_RUNNING_SHA_OFF + k], 0u);
@@ -1032,15 +1033,20 @@ TEST_F(OtaTest, AppliesLiteralsInOrder) {
   EXPECT_NE(statusLine().find("off=16"), std::string::npos);
 }
 
-TEST_F(OtaTest, OutOfOrderOpsAreDropped) {
+TEST_F(OtaTest, OutOfOrderOpsWaitForTheGap) {
   auto image = testImage(16);
   arm(image);
   std::vector<uint8_t> half2(image.begin() + 8, image.end());
-  sendLiteral(2, half2);   // gap: seq 1 never arrived; drop
+  sendLiteral(2, half2);   // gap: seq 1 never arrived; nothing is written yet
   EXPECT_NE(statusLine().find("off=0"), std::string::npos);
   std::vector<uint8_t> half1(image.begin(), image.begin() + 8);
   sendLiteral(1, half1);
-  EXPECT_NE(statusLine().find("off=8"), std::string::npos);
+#if OTA_SACK_DEPTH > 0
+  // Selective ack held seq 2 and applies it as soon as seq 1 lands.
+  EXPECT_NE(statusLine().find("off=16"), std::string::npos);
+#else
+  EXPECT_NE(statusLine().find("off=8"), std::string::npos);   // seq 2 was dropped
+#endif
 }
 
 TEST_F(OtaTest, GapReportedThenResentFromGap) {
@@ -1549,7 +1555,8 @@ TEST_F(OtaTest, StatusReportAnswersWhenIdle) {
   EXPECT_EQ(le32From(b + 5), 0x200000u);
   EXPECT_EQ(le32From(b + 11),
             (uint32_t)(OTA_FEAT_DELTA | OTA_FEAT_APPLY | OTA_FEAT_BLOCK_HASH |
-                       OTA_FEAT_STAGED_HASH | OTA_FEAT_STATUS | OTA_FEAT_PING));
+                       OTA_FEAT_STAGED_HASH | OTA_FEAT_STATUS | OTA_FEAT_PING |
+                       (OTA_SACK_DEPTH > 0 ? OTA_FEAT_SACK : 0)));
   EXPECT_STREQ((const char*)(b + OTA_INFO_RUNNING_VER_OFF), "test-fw-1.0.0");
   EXPECT_EQ(le32From(b + OTA_STATUS_SESSION_OFF), 0u);     // no session yet
   EXPECT_EQ(b[OTA_STATUS_STATE_OFF], OTA_STATE_IDLE);
@@ -1930,6 +1937,189 @@ TEST(NrfOtaLayout, ProgressRecordSealVerifyRoundTrips) {
   rec[6] ^= 0x01;
   EXPECT_FALSE(nrf_ota::verifyProgress(rec));
 }
+
+#if OTA_SACK_DEPTH > 0
+// ------------------------------------------------------- selective ack
+
+// The four 130-byte literals of the default 520-byte test image.
+static std::vector<uint8_t> quarter(const std::vector<uint8_t>& img, int q) {
+  return std::vector<uint8_t>(img.begin() + q * 130, img.begin() + (q + 1) * 130);
+}
+
+struct SackReport { uint16_t next; uint32_t held; uint8_t depth; };
+
+static bool parseSack(const std::vector<uint8_t>& r, SackReport& out) {
+  if (r.size() != OTA_SACK_REPORT_LEN || r[2] != OTA_OP_SACK_REPORT) return false;
+  if (crc16_ccitt(r.data(), r.size() - 2) != (uint16_t)(r[r.size() - 2] | (r[r.size() - 1] << 8)))
+    return false;
+  out.next = (uint16_t)(r[3] | (r[4] << 8));
+  out.held = le32From(r.data() + 5);
+  out.depth = r[9];
+  return true;
+}
+
+class OtaSackTest : public OtaTest {
+ protected:
+  SackReport sack() {
+    SackReport rep{};
+    EXPECT_TRUE(parseSack(feed(bodyFrame(OTA_OP_ASK_SACK, {})), rep));
+    return rep;
+  }
+};
+
+TEST_F(OtaSackTest, AdvertisesTheFeature) {
+  auto r = feed(infoFrame());
+  ASSERT_EQ(r.size(), (size_t)OTA_INFO_REPORT_LEN);
+  EXPECT_TRUE(le32From(r.data() + 3 + 1 + 4 + 4 + 2) & OTA_FEAT_SACK);
+}
+
+TEST_F(OtaSackTest, AskIgnoredWithoutASession) {
+  EXPECT_TRUE(feed(bodyFrame(OTA_OP_ASK_SACK, {})).empty());
+}
+
+TEST_F(OtaSackTest, AskWithABodyIgnored) {
+  auto image = testImage();
+  arm(image);
+  EXPECT_TRUE(feed(bodyFrame(OTA_OP_ASK_SACK, {0x00})).empty());
+}
+
+TEST_F(OtaSackTest, ReportsHeldOpsPastAGap) {
+  auto image = testImage();
+  arm(image);
+  sendLiteral(1, quarter(image, 0));
+  sendLiteral(3, quarter(image, 2));
+  sendLiteral(4, quarter(image, 3));
+  auto rep = sack();
+  EXPECT_EQ(rep.next, 2);
+  EXPECT_EQ(rep.held, 0x3u);   // seq 3 and 4
+  EXPECT_EQ(rep.depth, OTA_SACK_DEPTH);
+  EXPECT_EQ(slot.staged.size(), 130u);   // nothing past the gap reached flash
+}
+
+TEST_F(OtaSackTest, GapFillDrainsInOrder) {
+  auto image = testImage();
+  arm(image);
+  sendEnd(5);
+  sendLiteral(4, quarter(image, 3));
+  sendLiteral(2, quarter(image, 1));
+  sendLiteral(3, quarter(image, 2));
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Staging);
+  sendLiteral(1, quarter(image, 0));   // unblocks 2, 3, 4 and END
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_EQ(slot.staged, image);
+}
+
+TEST_F(OtaSackTest, PlainAskSeesTheDrainedPosition) {
+  auto image = testImage();
+  arm(image);
+  sendLiteral(2, quarter(image, 1));
+  sendLiteral(1, quarter(image, 0));
+  auto r = sendAsk();
+  ASSERT_EQ(r.size(), 7u);
+  EXPECT_EQ(r[3] | (r[4] << 8), 3);
+}
+
+TEST_F(OtaSackTest, DuplicatesChangeNothing) {
+  auto image = testImage();
+  arm(image);
+  sendLiteral(3, quarter(image, 2));
+  sendLiteral(3, quarter(image, 2));
+  sendLiteral(1, quarter(image, 0));
+  sendLiteral(1, quarter(image, 0));   // already applied
+  sendLiteral(2, quarter(image, 1));
+  sendLiteral(4, quarter(image, 3));
+  sendEnd(5);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_EQ(slot.staged, image);
+}
+
+TEST_F(OtaSackTest, CopyOpsAreHeldToo) {
+  auto image = testImage();
+  slot.source.assign(image.begin(), image.end());
+  slot.source.resize(0x200000, 0);
+  arm(image);
+  sendCopy(2, 260, 260);
+  sendCopy(1, 0, 260);
+  sendEnd(3);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_EQ(slot.staged, image);
+}
+
+TEST_F(OtaSackTest, OpsBeyondTheDepthAreDropped) {
+  auto image = testImage();
+  arm(image);
+  sendLiteral(1 + OTA_SACK_DEPTH + 1, quarter(image, 0));   // one past the window
+  EXPECT_EQ(sack().held, 0u);
+  sendLiteral(1 + OTA_SACK_DEPTH, quarter(image, 0));       // the last slot
+  EXPECT_EQ(sack().held, (uint32_t)1 << (OTA_SACK_DEPTH - 1));
+}
+
+TEST_F(OtaSackTest, UnknownOpsAreNotHeld) {
+  auto image = testImage();
+  arm(image);
+  feed(frame(0x7E, 2, {1, 2, 3}));
+  EXPECT_EQ(sack().held, 0u);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Staging);
+}
+
+TEST_F(OtaSackTest, ABadHeldOpFailsWhenItsTurnComes) {
+  auto image = testImage();
+  arm(image);
+  feed(frame(OTA_OP_LITERAL, 2, {0x05, 0x00, 1, 2}));   // claims 5 bytes, has 2
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Staging);
+  sendLiteral(1, quarter(image, 0));
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+  EXPECT_TRUE(feed(bodyFrame(OTA_OP_ASK_SACK, {})).empty());   // no session left to report
+}
+
+TEST_F(OtaSackTest, AbortAndReArmStartClean) {
+  auto image = testImage();
+  arm(image);
+  sendLiteral(3, quarter(image, 2));
+  char reply[160];
+  ASSERT_TRUE(ota.abortCommand(reply));
+  arm(image);
+  EXPECT_EQ(sack().held, 0u);
+  sendLiteral(1, quarter(image, 0));
+  sendLiteral(2, quarter(image, 1));
+  EXPECT_EQ(sack().next, 3);   // the stale seq 3 from the old session is gone
+}
+
+TEST_F(OtaSackTest, LossySenderFinishesWithOnlyMissingResends) {
+  // A sender that loses every third frame and re-sends only what the report
+  // says is missing still lands the exact image.
+  std::vector<uint8_t> image(4000);
+  for (size_t i = 0; i < image.size(); i++) image[i] = (uint8_t)((i * 131 + 7) & 0xFF);
+  const size_t chunk = 100, ops = image.size() / chunk;   // 40 literals + END
+  arm(image);
+  auto sendOp = [&](uint16_t seq) {
+    if (seq == ops + 1) { sendEnd(seq); return; }
+    sendLiteral(seq, std::vector<uint8_t>(image.begin() + (seq - 1) * chunk,
+                                          image.begin() + seq * chunk));
+  };
+  int dropped = 0, sends = 0, rounds = 0;
+  std::vector<uint16_t> todo;
+  for (uint16_t s = 1; s <= ops + 1; s++) todo.push_back(s);
+  while (ota.state() == OtaUpdate::State::Staging && rounds++ < 50) {
+    for (size_t i = 0; i < todo.size() && i < OTA_SACK_DEPTH; i++) {
+      if (++sends % 3 == 0) { dropped++; continue; }   // lost on the air
+      sendOp(todo[i]);
+    }
+    if (ota.state() != OtaUpdate::State::Staging) break;
+    auto rep = sack();
+    todo.clear();
+    for (uint16_t s = rep.next; s <= ops + 1 && s < rep.next + 1 + OTA_SACK_DEPTH; s++) {
+      bool held = s > rep.next && (rep.held >> (s - rep.next - 1) & 1);
+      if (!held) todo.push_back(s);
+    }
+  }
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_EQ(slot.staged, image);
+  EXPECT_GT(dropped, 0);
+  EXPECT_LT(sends, 80);   // go-back-N would re-send most of each window
+}
+
+#endif  // OTA_SACK_DEPTH > 0
 
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);

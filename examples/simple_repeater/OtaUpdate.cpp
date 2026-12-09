@@ -855,6 +855,7 @@ void OtaUpdate::resetSession() {
   _expect = 1;
   _session_id = 0;
   _local_source = false;
+  clearHeld();
 }
 
 void OtaUpdate::abortStaging(uint8_t err) {
@@ -872,6 +873,7 @@ void OtaUpdate::armSession(uint32_t size, const uint8_t sha[32]) {
   _size = size;
   _written = 0;
   _expect = 1;
+  clearHeld();
   _session_id = 0;
   if (_rng != nullptr) {
     _rng->random((uint8_t*)&_session_id, sizeof(_session_id));
@@ -909,6 +911,9 @@ uint32_t OtaUpdate::features() const {
 #endif
 #ifdef OTA_HAS_WIFI_OTA
   bits |= OTA_FEAT_WIFI_OTA;
+#endif
+#if OTA_SACK_DEPTH > 0
+  bits |= OTA_FEAT_SACK;
 #endif
   return bits;
 }
@@ -1205,7 +1210,7 @@ size_t OtaUpdate::onFrame(const uint8_t* frame, size_t n, uint8_t* report_out, s
   // dropped silently so a future app can add ops without breaking this node.
   if (op == OTA_OP_NOP || op == OTA_OP_REPORT || op == OTA_OP_INFO_REPORT ||
       op == OTA_OP_STAGED_HASH_REPORT || op == OTA_OP_STATUS_REPORT ||
-      op == OTA_OP_PING_REPORT) return 0;
+      op == OTA_OP_PING_REPORT || op == OTA_OP_SACK_REPORT) return 0;
 
   // A local download owns this session. Refuse every stream op, including
   // OP_START, so a pending LoRa arm cannot overwrite the image being written.
@@ -1218,6 +1223,14 @@ size_t OtaUpdate::onFrame(const uint8_t* frame, size_t n, uint8_t* report_out, s
     sendReport(report_out);
     return 7;
   }
+#if OTA_SACK_DEPTH > 0
+  if (op == OTA_OP_ASK_SACK) {
+    if (!stagingArmed()) return 0;
+    if (n != 5) return 0;   // OP_ASK_SACK carries no body
+    if (report_out == nullptr || report_cap < OTA_SACK_REPORT_LEN) return 0;
+    return buildSackReport(report_out);
+  }
+#endif
 
   // An op frame carries a seq word; anything shorter cannot be one and is
   // dropped rather than read past its end.
@@ -1238,11 +1251,78 @@ size_t OtaUpdate::onFrame(const uint8_t* frame, size_t n, uint8_t* report_out, s
   // written to again, so a stray op or a retransmitted OP_END is a no-op
   // rather than something that could scrap a finished transfer.
   if (_state != State::Staging) return 0;
-  if (seq != _expect) return 0;   // strictly in-order delivery; everything else is a gap or a dup
+  if (seq != _expect) {
+    // Ahead of a gap: hold it if selective ack is built in, else drop it. A
+    // seq at or behind _expect is a duplicate of an applied op.
+    holdOp(seq, op, body, body_len);
+    return 0;
+  }
 
+  applyInOrder(body, body_len, op);
+  return 0;
+}
+
+void OtaUpdate::applyInOrder(const uint8_t* body, uint16_t body_len, uint8_t op) {
   applyOp(body, body_len, op);
   if (_state != State::Error) _expect++;   // Ready (OP_END) and Staging both advance
-  return 0;
+#if OTA_SACK_DEPTH > 0
+  // Drain what this op unblocked. Each held op goes through the same applyOp
+  // path in seq order, so the flash sees exactly the in-order stream. A failed
+  // op (Error) or the verified end (Ready) stops the drain; resetSession()
+  // has then emptied the buffer or the session takes no more ops.
+  while (_state == State::Staging) {
+    HeldOp& h = _held[_expect % OTA_SACK_DEPTH];
+    if (!h.used || h.seq != _expect) break;
+    h.used = false;   // freed before use: applyOp may reset the session
+    applyOp(h.body, h.len, h.op);
+    if (_state != State::Error) _expect++;
+  }
+#endif
+}
+
+bool OtaUpdate::holdOp(uint16_t seq, uint8_t op, const uint8_t* body, uint16_t body_len) {
+#if OTA_SACK_DEPTH > 0
+  const uint16_t ahead = (uint16_t)(seq - _expect);   // wraps for seqs behind _expect
+  if (ahead == 0 || ahead > OTA_SACK_DEPTH) return false;
+  // Only the stream ops the in-order path knows; anything else would abort the
+  // session there, and must not be kept around to do it later.
+  if (op != OTA_OP_COPY && op != OTA_OP_LITERAL && op != OTA_OP_LITERAL_Z &&
+      op != OTA_OP_END) return false;
+  if (body_len > sizeof(_held[0].body)) return false;
+  HeldOp& h = _held[seq % OTA_SACK_DEPTH];
+  if (h.used && h.seq == seq) return true;   // a re-send of one already held
+  h.used = true;
+  h.op = op;
+  h.seq = seq;
+  h.len = body_len;
+  memcpy(h.body, body, body_len);
+  return true;
+#else
+  (void)seq; (void)op; (void)body; (void)body_len;
+  return false;
+#endif
+}
+
+void OtaUpdate::clearHeld() {
+#if OTA_SACK_DEPTH > 0
+  for (auto& h : _held) h.used = false;
+#endif
+}
+
+size_t OtaUpdate::buildSackReport(uint8_t* out) {
+  uint8_t* p = out + 3;
+  putLe16(p, _expect);
+  uint32_t held = 0;
+#if OTA_SACK_DEPTH > 0
+  for (uint16_t i = 0; i < OTA_SACK_DEPTH; i++) {
+    const uint16_t seq = (uint16_t)(_expect + 1 + i);
+    const HeldOp& h = _held[seq % OTA_SACK_DEPTH];
+    if (h.used && h.seq == seq) held |= (uint32_t)1 << i;
+  }
+#endif
+  putLe32(p + 2, held);
+  p[6] = (uint8_t)OTA_SACK_DEPTH;
+  return finishReport(out, OTA_OP_SACK_REPORT, 7);
 }
 
 void OtaUpdate::handleStart(const uint8_t* body, uint16_t len) {

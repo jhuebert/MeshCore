@@ -90,6 +90,13 @@
 //   OP_STATUS      0x10          structured session/status/capability query
 //   OP_STATUS_REPORT 0x11        identity block + session id + progress +
 //                              codec mask + a length-prefixed TLV extension
+//   OP_ASK_SACK    0x14          like OP_ASK, answered with OP_SACK_REPORT
+//                              (only when OTA_FEAT_SACK is advertised)
+//   OP_SACK_REPORT 0x15 next_expected:u16 held:u32 depth:u8
+//                              (repeater → app, inside RESPONSE). Bit i of
+//                              `held` set = seq next_expected+1+i is buffered;
+//                              depth = how many ops past next_expected the
+//                              node will buffer (bits at or past it are 0)
 //                              block. Answered in every state, like OP_INFO.
 //   OP_PING        0x12 payload[1..16]  echo the payload back over the same
 //                              REQ/RESPONSE path (any state, read-only)
@@ -139,10 +146,14 @@
 // The inner CRC stays on the OP_* frames: it lets the engine reject a
 // mangled frame before touching flash, without trusting the carrier.
 //
-// Ops are strictly in order: an op applies only when seq == next_expected;
-// anything else is dropped. DIRECT routing delivers in order per path, so
-// this costs nothing on the wire and no reassembly buffer is needed. The
-// app's recovery from a lost op is "re-send from next_expected".
+// Ops are applied strictly in order: an op applies only when seq ==
+// next_expected. Without OTA_FEAT_SACK anything else is dropped and the app's
+// recovery from a lost op is "re-send from next_expected". With it, a stream
+// op (COPY, LITERAL, LITERAL_Z, END) up to OTA_SACK_DEPTH seqs ahead is held in
+// RAM and applied, in order, as soon as the gap before it fills; OP_SACK_REPORT
+// tells the app which ones are held, so it re-sends only the missing seqs. On a
+// lossy relay that turns one lost op from "the rest of the window again" into
+// "that op again". Nothing reaches flash out of order either way.
 //
 // The report frame comes back through the stock REQ reply routing (the client's
 // stored out_path, or a flood when none is known), exactly like a status
@@ -213,6 +224,19 @@
 #define OTA_OP_STATUS_REPORT 0x11
 #define OTA_OP_PING       0x12
 #define OTA_OP_PING_REPORT 0x13
+#define OTA_OP_ASK_SACK   0x14
+#define OTA_OP_SACK_REPORT 0x15
+#define OTA_SACK_REPORT_LEN (3 + 2 + 4 + 1 + 2)
+
+// Selective acknowledgement: how many ops past next_expected the node holds
+// in RAM (each slot keeps one op body, ~180 bytes). 0 builds the feature out.
+// The held bitmap is 32 bits wide, so the depth is capped there.
+#ifndef OTA_SACK_DEPTH
+#define OTA_SACK_DEPTH 16
+#endif
+#if OTA_SACK_DEPTH > 32
+#error "OTA_SACK_DEPTH is reported in a 32-bit bitmap: 32 at most"
+#endif
 #define OTA_LZ_MAX_DATA  120           // ≤ the companion's 176-byte frame
 #define OTA_LZ_START     0x01
 #define OTA_LZ_END       0x02
@@ -238,6 +262,7 @@
 #define OTA_FEAT_PING      0x00000020   // OP_PING is implemented
 #define OTA_FEAT_ONLINE_FETCH 0x00000040 // local staging from a release download
 #define OTA_FEAT_WIFI_OTA 0x00000080     // LoRa OTA ops served over WiFi HTTP
+#define OTA_FEAT_SACK     0x00000100     // OP_ASK_SACK / out-of-order buffering
 
 // Online OTA is observer-only firmware. The local staging API itself is
 // Arduino-free and host-tested; the advertised bit follows the real build.
@@ -478,6 +503,18 @@ private:
   uint8_t _err = OTA_ERR_NONE;
   PendingArm _pending;
   uint16_t _expect = 1;                     // next seq to apply (OP_START = 0)
+#if OTA_SACK_DEPTH > 0
+  // Ops that arrived ahead of _expect, slot = seq % OTA_SACK_DEPTH. Seqs held
+  // are always in (_expect, _expect + OTA_SACK_DEPTH], so no two share a slot.
+  struct HeldOp {
+    bool used;
+    uint8_t op;
+    uint16_t seq;
+    uint16_t len;
+    uint8_t body[OTA_MAX_LITERAL + 2];   // the largest op body: OP_LITERAL
+  };
+  HeldOp _held[OTA_SACK_DEPTH] = {};
+#endif
   // Random per-arm id reported by OP_STATUS: lets an app tell a phone restart
   // (same session still staged) from a repeater restart (staged bytes orphaned).
   uint32_t _session_id = 0;
@@ -555,6 +592,13 @@ private:
   static bool zEmit(void* ctx, const uint8_t* data, size_t len);
   uint32_t ownTargetId() const;
   void sendReport(uint8_t* out);
+  // OP_SACK_REPORT: next_expected, the held bitmap and the buffer depth.
+  size_t buildSackReport(uint8_t* out);
+  // Apply one in-order stream op, then any held ops it unblocks.
+  void applyInOrder(const uint8_t* body, uint16_t body_len, uint8_t op);
+  // Keep an op that arrived ahead of _expect. Returns false if it cannot be held.
+  bool holdOp(uint16_t seq, uint8_t op, const uint8_t* body, uint16_t body_len);
+  void clearHeld();
   bool sendHealthProbe();
   void rollbackToPrevious(const char* why);
   bool writePend();
