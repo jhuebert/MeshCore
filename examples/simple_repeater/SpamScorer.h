@@ -42,6 +42,10 @@
 #define SPAM_CONV_FLOOR    100       // a convicted line scores at least this: spam on sight, from any name
 #define SPAM_FAST_S        20        // a name resending its own sentence within this is a fast resend
 #define SPAM_FAST_W_S      3600      // fast resends by one name are counted over this window, across lines
+#define SPAM_FAST_FLOOR    5         // fast resends in the hour that make a repeat of the same line spam on sight
+#define SPAM_SELF_FLOOR    10        // one name's copies of a line in the body window that make the next spam on sight
+#define SPAM_WEEK_W        1024      // line-week sketch: 2 rows of 4-bit counters (1 KB)
+#define SPAM_WEEK_HALF_S   302400UL  // every counter is halved every 3.5 days, so a line fades over about a week
 #define SPAM_CONV_VERSION  1
 #define SPAM_CONV_BYTES    (2 + SPAM_CONV_MAX * 8)   // version, next slot, then {fp u32, seconds left u32}
 #define SPAM_FLAGGED_S     1800      // how long a flagged sender's replies are held
@@ -51,7 +55,7 @@
 #define SPAM_W_BODY_S      (6UL * 3600UL)
 #define SPAM_GAP_CAP_S     3600
 #define SPAM_NAMES_CAP     32
-#define SPAM_NUM_FEATURES  22
+#define SPAM_NUM_FEATURES  26
 
 // Name memory across reboots. The model leans on "never seen this sender name"
 // (the rotating-name campaigns), so an empty memory after a reboot makes every
@@ -85,6 +89,12 @@ class SpamScorer {
   Event ring[SPAM_RING];
   uint8_t new_bits[(SPAM_RING + 7) / 8];
   uint8_t fast_bits[(SPAM_RING + 7) / 8];   // the event was a fast resend of a sentence (fast_rep)
+  uint8_t shapes[SPAM_RING];                 // shapeByte(sender) per event
+  // Line-week sketch: how often a sentence (no mentions) was seen over about a
+  // week, any name. Count-min, 2 rows of 4-bit saturating counters. RAM only.
+  uint8_t week[2][SPAM_WEEK_W / 2];
+  bool week_set;
+  uint32_t week_at;   // next halving
   uint16_t head, used;
   BloomRing<2, SPAM_BLOOM_BITS / 8, SPAM_BLOOM_K> names;   // generations of sender-name hashes
   uint8_t cur;
@@ -113,7 +123,9 @@ class SpamScorer {
 
   bool bloomTest(uint32_t h, uint32_t now_s);
   void bloomSet(uint32_t h);
-  void record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast);
+  void record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast, uint8_t shape);
+  void weekClock(uint32_t now_s);     // halve the line-week sketch when due
+  uint8_t lineWeek(uint32_t w32);     // count so far, then add this copy
 
 public:
   SpamScorer();

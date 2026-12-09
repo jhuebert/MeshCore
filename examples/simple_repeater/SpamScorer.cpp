@@ -77,6 +77,10 @@ void SpamScorer::reset() {
   memset(ring, 0, sizeof(ring));
   memset(new_bits, 0, sizeof(new_bits));
   memset(fast_bits, 0, sizeof(fast_bits));
+  memset(shapes, 0, sizeof(shapes));
+  memset(week, 0, sizeof(week));
+  week_set = false;
+  week_at = 0;
   names.clearAll();
   head = used = 0;
   cur = 0;
@@ -146,8 +150,9 @@ void SpamScorer::bloomSet(uint32_t h) {
   names.set(cur, off);
 }
 
-void SpamScorer::record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast) {
+void SpamScorer::record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast, uint8_t shape) {
   ring[head].t = t;
+  shapes[head] = shape;
   ring[head].hub = hub;
   ring[head].name = name;
   ring[head].body = body;
@@ -157,6 +162,40 @@ void SpamScorer::record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, 
   else fast_bits[head >> 3] &= (uint8_t)~(1 << (head & 7));
   head = (uint16_t)((head + 1) % SPAM_RING);
   if (used < SPAM_RING) used++;
+}
+
+// Name length (to 31), any lowercase ASCII letter, any byte that is not an ASCII
+// letter or digit: throwaway names from one generator share a shape.
+static uint8_t shapeByte(const char* s, size_t n) {
+  bool low = false, sym = false;
+  for (size_t i = 0; i < n; i++) {
+    const uint8_t b = (uint8_t)s[i];
+    low |= b >= 'a' && b <= 'z';
+    sym |= !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9'));
+  }
+  return (uint8_t)((n < 31 ? n : 31) | (low ? 0x20 : 0) | (sym ? 0x40 : 0));
+}
+
+void SpamScorer::weekClock(uint32_t now_s) {
+  if (!week_set) { week_at = now_s + SPAM_WEEK_HALF_S; week_set = true; }
+  if (now_s >= week_at) {   // halve every counter: both nibbles of each byte
+    for (int r = 0; r < 2; r++)
+      for (int i = 0; i < SPAM_WEEK_W / 2; i++) week[r][i] = (uint8_t)((week[r][i] >> 1) & 0x77);
+    week_at = now_s + SPAM_WEEK_HALF_S;
+  }
+}
+
+uint8_t SpamScorer::lineWeek(uint32_t w32) {
+  const uint32_t ix[2] = { w32 % SPAM_WEEK_W, (uint32_t)(((uint64_t)w32 * 0x9E3779B1u) >> 12) % SPAM_WEEK_W };
+  uint8_t c = 15;
+  for (int r = 0; r < 2; r++) {
+    uint8_t& b = week[r][ix[r] >> 1];
+    const int sh = (ix[r] & 1) * 4;
+    const uint8_t v = (uint8_t)((b >> sh) & 0x0F);
+    if (v < c) c = v;
+    if (v < 15) b = (uint8_t)((b & ~(0x0F << sh)) | ((v + 1) << sh));
+  }
+  return c;
 }
 
 void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8_t hops, uint16_t payload_len,
@@ -178,6 +217,9 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   uint32_t line_new = is_new ? 1 : 0;     // posts of this line from new names, this one included
   uint32_t self_age = UINT32_MAX;         // age of this name's latest copy of this line
   uint32_t fast_prev = 0;                 // this name's fast resends in SPAM_FAST_W_S, any line
+  uint32_t name600 = 0, name1h = 0;       // this name's messages in SPAM_W_HUB_S / SPAM_W_HOUR_S, any line or hub
+  const uint8_t shape = shapeByte(sender, sender_len);
+  uint32_t hub_shape = 0;                 // other new names with this name's shape via this hub in the hour
   uint16_t names[SPAM_NAMES_CAP];
   int n_names = 0;
   for (uint16_t k = 0; k < used; k++) {
@@ -197,11 +239,18 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
       line_new += (new_bits[idx >> 3] >> (idx & 7)) & 1;
     }
     if (age <= SPAM_FAST_W_S && ring[idx].name == nh) fast_prev += (fast_bits[idx >> 3] >> (idx & 7)) & 1;
+    if (age <= SPAM_W_HOUR_S && ring[idx].name == nh) {
+      name1h++;
+      if (age <= SPAM_W_HUB_S) name600++;
+    }
     if (age <= SPAM_W_HOUR_S && ring[idx].hub == hub) {
       hub1h++;
       const uint32_t was_new = (new_bits[idx >> 3] >> (idx & 7)) & 1;
       new1h += was_new;
-      if (was_new && ring[idx].name != nh) new_other++;   // a regular's own posts never block learning them
+      if (was_new && ring[idx].name != nh) {   // a regular's own posts never block learning them
+        new_other++;
+        hub_shape += shapes[idx] == shape;
+      }
       if (gap == SPAM_GAP_CAP_S) gap = age < SPAM_GAP_CAP_S ? age : SPAM_GAP_CAP_S;
     }
     if (age <= SPAM_W_HUB_S) {
@@ -256,11 +305,17 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
     }
   }
 
-  // Fast resend: this name sent this sentence again within SPAM_FAST_S. Replies
-  // (@[name] first) and short text (tests, bot commands) never count, so bots
-  // answering people and radio tests stay out of it.
-  const bool reply = text_len >= 2 && text[0] == '@' && text[1] == '[';
-  const bool is_fast = sentence && !reply && self_age <= SPAM_FAST_S;
+  // Texts with a mention are left out of the line-week sketch, so bots answering
+  // people with a template stay out of it.
+  bool mention = false;
+  for (size_t i = 0; i + 2 <= text_len && !mention; i++) mention = text[i] == '@' && text[i + 1] == '[';
+  weekClock(now_s);
+  const uint8_t line_week = sentence && !mention ? lineWeek(w32) : 0;
+
+  // Fast resend: this name sent this sentence again within SPAM_FAST_S. Short
+  // text (tests, bot commands) never counts; replies do, so an @[name] prefix is
+  // no way round it.
+  const bool is_fast = sentence && self_age <= SPAM_FAST_S;
 
   bool url = false;
   for (size_t i = 0; i + 4 <= text_len && !url; i++) url = memcmp(&text[i], "http", 4) == 0;
@@ -287,9 +342,14 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   out[18] = (float)trans;
   out[19] = log1pf((float)self_rep);
   out[20] = line_conv ? 1.0f : 0.0f;
-  out[21] = log1pf((float)(fast_prev + (is_fast ? 1 : 0)));
+  // Only on a repeat: resends sent under a regular's name must not mark their own new lines.
+  out[21] = self_rep ? log1pf((float)(fast_prev + (is_fast ? 1 : 0))) : 0.0f;
+  out[22] = log1pf((float)name600);
+  out[23] = log1pf((float)name1h);
+  out[24] = log1pf((float)line_week);
+  out[25] = is_new ? log1pf((float)hub_shape) : 0.0f;
 
-  record(now_tick, hub, nh, bh, is_new, is_fast);
+  record(now_tick, hub, nh, bh, is_new, is_fast, shape);
 }
 
 uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8_t hops, uint16_t payload_len,
@@ -311,11 +371,25 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   }
   const float p = 1.0f / (1.0f + expf(-z));
   uint8_t s = (uint8_t)(p * 100.0f + 0.5f);
-  if (x[20] > 0.5f && s < SPAM_CONV_FLOOR) s = SPAM_CONV_FLOOR;   // a convicted line is spam on sight
+  // Spam on sight (spamref.floor_applies): a convicted line from a new name or
+  // while it is being pushed (this name reposting it, or 2+ earlier copies in the
+  // window), so three throwaway posts cannot silence a familiar name using a
+  // common line; SPAM_SELF_FLOOR copies of a sentence by one name (line_week
+  // counts sentence copies, so radio tests like "test" never are); or a name with
+  // SPAM_FAST_FLOOR fast resends repeating this same line (a regular's own new
+  // lines are never floored by resends sent under their name). x[] holds log1p
+  // of the counts, compared with log1p of the thresholds.
+  const bool is_new = x[10] > 0.5f, self_rep = x[19] > 0.5f;
+  const bool conv = x[20] > 0.5f && (is_new || self_rep || x[12] > 1.0f);
+  const bool flood = x[19] >= log1pf((float)SPAM_SELF_FLOOR) && x[24] > 0.0f;
+  if ((conv || flood || (x[21] >= log1pf((float)SPAM_FAST_FLOOR) && self_rep)) &&
+      s < SPAM_CONV_FLOOR)
+    s = SPAM_CONV_FLOOR;
   scored++;
   if (flags(s)) {
     flagged++;
-    if (sender_len) {   // hold replies to this sender for a while
+    if (sender_len && is_new) {   // hold replies to a new flagged sender for a while (a familiar name
+                                  // can be borrowed by an attacker to get replies to it held)
       recent[recent_next].name = fnv1a32((const uint8_t*)sender, sender_len);
       recent[recent_next].until_s = now_s + SPAM_FLAGGED_S;
       recent_next = (uint8_t)((recent_next + 1) % SPAM_FLAGGED_MAX);

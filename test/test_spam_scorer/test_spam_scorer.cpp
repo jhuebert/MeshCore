@@ -67,7 +67,7 @@ TEST(SpamScorer, OrdinaryChatScoresLow) {
                             "rain stopped in", "lost the link to" };
   const char* places[] = { "Leeds", "York", "Hull", "Wakefield", "Harrogate", "Selby", "Goole",
                            "Pontefract", "Otley", "Ilkley", "Keighley" };
-  uint8_t worst_chat = 0, worst_test = 0;
+  uint8_t worst_chat = 0, worst_test = 0, worst_early = 0;
   char msg[96];
   for (int i = 0; i < 200; i++, t += 90) {
     const char* n = names[(i * 3) % 5];
@@ -75,10 +75,13 @@ TEST(SpamScorer, OrdinaryChatScoresLow) {
     if (test) snprintf(msg, sizeof(msg), "test");
     else snprintf(msg, sizeof(msg), "%s %s %d", openers[(i * 5) % 8], places[(i * 7) % 11], i);
     uint8_t sc = s.score(t, (uint8_t)(0x20 + i % 4), 0x11, 5, 50, n, strlen(n), msg, strlen(msg));
-    if (i <= 20) continue;   // after names have been seen once
-    uint8_t& w = test ? worst_test : worst_chat;
+    // Five newcomers at once are learned one at a time (the learning rule), so
+    // for the first half hour some still chat as new names at several posts an
+    // hour: that may score up, but never to a drop.
+    uint8_t& w = test ? worst_test : i <= 40 ? worst_early : worst_chat;
     if (sc > w) w = sc;
   }
+  EXPECT_LT(worst_early, 80);
   EXPECT_LT(worst_chat, 30);
   // Each name repeats "test" at most 7 times in 6 h here, below the flood level
   // (10 repeats in 6 h is spam by policy): the score may rise, but never to a drop.
@@ -250,13 +253,15 @@ TEST(SpamScorer, FastResendsCountAcrossChangedText) {
   const char* b = "Bot Alert: failed to connect again";
   EXPECT_EQ(fastCount(s, 1000, "Alert Name", a), 0.0f);   // the first copy is not a resend
   for (int k = 1; k <= 5; k++) EXPECT_EQ(fastCount(s, 1000 + 8 * k, "Alert Name", a), (float)k);
-  EXPECT_EQ(fastCount(s, 1100, "Alert Name", b), 5.0f);   // new text: the count carries on
+  // New text: its first copy is no repeat, so it shows nothing (resends sent under
+  // a regular's name must not mark their own new lines); its repeat carries the count on.
+  EXPECT_EQ(fastCount(s, 1100, "Alert Name", b), 0.0f);
   EXPECT_EQ(fastCount(s, 1108, "Alert Name", b), 6.0f);
   EXPECT_EQ(fastCount(s, 1116, "Other Name", b), 0.0f);   // another name's copy is not its resend
   EXPECT_EQ(fastCount(s, 1100 + 3700, "Alert Name", "a fresh message after the hour"), 0.0f);   // the hour has passed
 }
 
-TEST(SpamScorer, SlowRepliesAndShortTextAreNotFastResends) {
+TEST(SpamScorer, SlowResendsAndShortTextAreNotFastResends) {
   SpamScorer s;
   const char* line = "anyone hear me from the hill today";
   for (int k = 0; k < 6; k++) feat(s, 1000 + 60 * k, "Dave", line, FAST);   // a minute apart: not fast
@@ -264,8 +269,8 @@ TEST(SpamScorer, SlowRepliesAndShortTextAreNotFastResends) {
   for (int k = 0; k < 6; k++) feat(s, 2000 + 4 * k, "Carol T114", "test", FAST);   // radio test: short text
   EXPECT_EQ(fastCount(s, 2030, "Carol T114", "test"), 0.0f);
   const char* reply = "@[Bob M0ABC] heard you here at three hops";
-  for (int k = 0; k < 6; k++) feat(s, 3000 + 4 * k, "Helper Bot", reply, FAST);   // a bot answering
-  EXPECT_EQ(fastCount(s, 3030, "Helper Bot", reply), 0.0f);
+  for (int k = 0; k < 6; k++) feat(s, 3000 + 4 * k, "Helper Bot", reply, FAST);   // a reply resent fast counts:
+  EXPECT_EQ(fastCount(s, 3030, "Helper Bot", reply), 6.0f);                       // an @[name] prefix is no way round
 }
 
 TEST(SpamScorer, ConvictedLineScoresAsSpamFromAnyName) {
@@ -333,10 +338,77 @@ TEST(SpamScorer, RestoredNamesSkipWarmUp) {
   EXPECT_TRUE(after.shouldDrop(sc));
 }
 
+static float count(float x) { return roundf(expm1f(x)); }   // inputs hold log1p of counts
+
+TEST(SpamScorer, NameRatesCountEveryLine) {
+  SpamScorer s;
+  char msg[48];
+  for (int k = 0; k < 5; k++) {
+    snprintf(msg, sizeof(msg), "different words each time number %c", 'a' + k);
+    feat(s, 1000 + 120 * k, "Busy Name", msg, 22);
+  }
+  EXPECT_EQ(count(feat(s, 1600, "Busy Name", "one more line from me", 22)), 5.0f);   // name_600
+  EXPECT_EQ(count(feat(s, 4000, "Busy Name", "and later another one", 22)), 0.0f);  // ten minutes have passed...
+  EXPECT_EQ(count(feat(s, 4010, "Busy Name", "and later another two", 23)), 7.0f);  // ...not the hour (name_1h)
+  EXPECT_EQ(count(feat(s, 4020, "Quiet Name", "hello there everyone", 23)), 0.0f);
+}
+
+static const int WEEK = 24;   // line_week input
+TEST(SpamScorer, LineWeekRemembersALineForDays) {
+  SpamScorer s;
+  const char* l = "come and join the other mesh today";
+  EXPECT_EQ(count(feat(s, 1000, "Name One", l, WEEK)), 0.0f);
+  EXPECT_EQ(count(feat(s, 1000 + 86400, "Name Two", l, WEEK)), 1.0f);       // a day later, any name
+  EXPECT_EQ(count(feat(s, 1000 + 2 * 86400, "Name Three", l, WEEK)), 2.0f);
+  const char* reply = "@[Name One] come and join the other mesh today";   // mentions are left out
+  EXPECT_EQ(count(feat(s, 1000 + 2 * 86400 + 60, "Helper Bot", reply, WEEK)), 0.0f);
+  // Halved after 3.5 days: three copies count as one.
+  EXPECT_EQ(count(feat(s, 1000 + 4 * 86400, "Name Four", l, WEEK)), 1.0f);
+}
+
+static const int SHAPE = 25;   // hub_shape_1h input
+TEST(SpamScorer, HubShapeCountsLookalikeNewNames) {
+  SpamScorer s;
+  feat(s, 900, "Alice", "morning all", SHAPE);
+  EXPECT_EQ(count(feat(s, 1000, "QX7ZP2AB", "hello from here", SHAPE)), 0.0f);
+  EXPECT_EQ(count(feat(s, 1020, "W3KD9LMC", "hello from there", SHAPE)), 1.0f);
+  EXPECT_EQ(count(feat(s, 1040, "B8RT4NEX", "hello from nowhere", SHAPE)), 2.0f);   // same shape, new, this hub
+  EXPECT_EQ(count(feat(s, 1060, "Carol Ann", "hello from York", SHAPE)), 0.0f);     // another shape
+  EXPECT_EQ(count(feat(s, 1080, "Alice", "hello all again", SHAPE)), 0.0f);         // a known name
+}
+
+TEST(SpamScorer, OwnersRulesAreSpamOnSight) {
+  SpamScorer s;
+  const char* l = "everyone should move to the other channel";
+  uint8_t last = 0;
+  for (int k = 0; k < 11; k++) last = s.score(1000 + 300 * k, 0x2A, 0x11, 3, 64, "Bot Name", 8, l, strlen(l));
+  EXPECT_EQ(last, SPAM_CONV_FLOOR);   // ten earlier copies by this name
+  const char* a = "Bot Alert: battery status low now";
+  for (int k = 0; k < 6; k++) last = s.score(9000 + 8 * k, 0x2C, 0x11, 3, 64, "Alert Name", 10, a, strlen(a));
+  EXPECT_EQ(last, SPAM_CONV_FLOOR);   // five fast resends, repeating this line
+  feat(s, 100, "Gill M0XYZ", "morning all", CONV);
+  for (int k = 0; k < 12; k++) last = s.score(20000 + 600 * k, 0x2D, 0x11, 3, 40, "Gill M0XYZ", 10, "Test", 4);
+  EXPECT_LT(last, 80);   // a stable name's radio tests are normal, however many
+}
+
+TEST(SpamScorer, RepliesAreHeldOnlyForNewFlaggedSenders) {
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  feat(s, 100, "Alice", "morning all", CONV);
+  const char* l = "everyone should move to the other channel";
+  for (int k = 0; k < 11; k++) s.score(1000 + 300 * k, 0x2A, 0x11, 3, 64, "Alice", 5, l, strlen(l));
+  const char* r1 = "@[Alice] please stop";
+  EXPECT_FALSE(s.mentionsFlagged(5000, r1, strlen(r1)));   // familiar: the name may be borrowed
+  EXPECT_EQ(s.score(5100, 0x2B, 0x11, 3, 64, "QX7ZP2AB", 8, l, strlen(l)), SPAM_CONV_FLOOR);   // convicted line, new name
+  const char* r2 = "@[QX7ZP2AB] please stop";
+  EXPECT_TRUE(s.mentionsFlagged(5200, r2, strlen(r2)));
+}
+
 TEST(SpamScorer, StateFitsBudget) {
-  // ring (4 KB) + new and fast bits + two 4 KB Bloom generations
-  // + flagged senders (128 B) + convicted lines (1 KB)
-  EXPECT_LE(sizeof(SpamScorer), 14300u);
+  // ring (4 KB) + new and fast bits + name shapes (512 B) + two 4 KB Bloom
+  // generations + line-week sketch (1 KB) + flagged
+  // senders (128 B) + convicted lines (1 KB)
+  EXPECT_LE(sizeof(SpamScorer), 15200u);
 }
 
 int main(int argc, char **argv) {

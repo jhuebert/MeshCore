@@ -43,7 +43,7 @@ filter spam drop         # once you are happy with what it flags
 
 ## How a message is scored
 
-The model is a 22-input, 16-hidden-unit network (about 370 weights, stored as
+The model is a 26-input, 16-hidden-unit network (about 450 weights, stored as
 8-bit values) running on
 things the repeater sees for itself:
 
@@ -54,13 +54,19 @@ things the repeater sees for itself:
   random throwaway names stand out here.
 - **The first repeater on the flood path (the "hub"):** how many messages and
   distinct names came through it in the last 10 minutes, how many of those
-  names were new in the last hour, and how long since its previous message.
+  names were new in the last hour, how many of those new names have the same
+  shape as this one (one generator tends to make names alike), and how long
+  since its previous message.
 - **The text:** its length, whether it carries a link, and how often the same
-  line (ignoring case, punctuation and numbers) was seen recently.
+  line (ignoring case, punctuation and numbers) was seen recently, and how
+  often this sentence was seen over about a week from any name.
 - **The packet:** payload length and hop count.
 
 - **The sender's own repeats:** how many times this same name sent this same
   line in the last 6 hours.
+- **The sender's rate:** how many messages this name sent in the last 10
+  minutes and the last hour, whatever the text, so changing a word in every
+  message does not hide a flood.
 - **Convicted lines:** whether the line was convicted earlier (see below).
 - **Fast resends:** how many times in the last hour this name sent one of its
   own sentences again within 20 seconds (see below).
@@ -78,9 +84,10 @@ so they are not mistaken for repeats of each other.
 
 ### Floods from one name
 
-A familiar name is not a free pass. The same line ten or more times in 6 hours
-from one name scores as a flood, and that includes bots answering the same
-thing over and over.
+A familiar name is not a free pass. Once one name has sent the same sentence ten
+times in 6 hours, its next copy scores 100, and that includes bots answering
+the same thing over and over. Short text such as `test` never counts here:
+radio testing from a stable name is normal.
 
 ### Convicted lines
 
@@ -91,9 +98,12 @@ Some lines come back days later under fresh names. The repeater remembers up to
 - 3 or more names sent it within 6 hours, with at least 2 of those posts from
   names the repeater had never seen.
 
-A later copy of a convicted line, from any name, is flagged from its first post:
-it scores 100 whatever the model says. A link shared by regulars is not convicted, because their names are
-familiar. Only the 32-bit fingerprint and an expiry are kept, never the text.
+A later copy of a convicted line scores 100 whatever the model says when it
+comes from a name the repeater does not know, or while the line is being pushed
+(the sender repeating it, or two or more copies in the last 6 hours). A regular
+using the line once is left to the model, so three throwaway posts cannot
+silence the regulars who use a common line. A link shared by regulars is not
+convicted, because their names are familiar. Only the 32-bit fingerprint and an expiry are kept, never the text.
 The list is saved to flash (`/spam_lines`) with the name memory and restored at
 boot with the time each line has left.
 
@@ -103,16 +113,20 @@ Some senders blast a sentence several times within a minute, then change the
 wording and do it again, so no single line repeats enough to count as a flood.
 The repeater counts each time a name resends one of its own sentences within
 20 seconds, over the last hour and across changes of text. A few fast resends
-raise the score; a run of them marks the name's messages for the rest of that
-hour.
+raise the score, and a name with five fast resends that repeats the same line
+again scores 100. The count is only applied to a repeat of a line: someone
+resending under a regular's name cannot mark the regular's own new messages.
 
 Short text (fewer than four words of three letters or more, such as `test`,
-`ping` or bot commands) and replies that start with `@[name]` never count, so
-radio tests and bots answering people are not affected.
+`ping` or bot commands) never counts, so radio tests are not affected. Replies
+that start with `@[name]` do count: a prefix is no way round the rule. A bot
+answering different people sends different lines, so it is not affected.
 
 ### Replies to a flagged sender
 
-When a message is flagged, its sender's name is remembered for 30 minutes.
+When a message from a name the repeater did not know is flagged, the name is
+remembered for 30 minutes. Familiar names are not: anyone can borrow a
+regular's name, and that must not get replies to the regular held.
 Messages that mention them (`@[name]`) in that time are **held**: dropped in
 `drop` mode, only counted in `shadow` mode, and never dropped during the
 warm-up. This stops bots and others from repeating a flood back onto the mesh
@@ -182,9 +196,11 @@ in RAM and reset on reboot.
 - **Each repeater sees its own slice of the mesh.** A repeater far from where a
   flood enters may see only part of a burst and score it lower than one next to
   the source.
-- **Memory:** about 14 KB of RAM (a 512-entry event ring, the two 4 KB Bloom
-  generations, 1 KB of convicted lines and the flagged-sender list), an 8 KB
-  names file and a 1 KB lines file.
+- **Memory:** about 15 KB of RAM (a 512-entry event ring with a name-shape
+  byte per entry, the two 4 KB Bloom generations, 1 KB of convicted lines, the
+  1 KB line-week sketch and the flagged-sender list), an 8 KB names file and a
+  1 KB lines file. The line-week sketch is not saved: it starts again after a
+  reboot.
 - **The first name of a burst is learned.** After a quiet spell, the first
   throwaway name a campaign sends is learned like any other newcomer, because
   nothing yet marks it as a burst. If the campaign reuses that one name later,
