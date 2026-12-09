@@ -239,6 +239,44 @@ TEST(SpamScorer, ConvictedLinesMoveAcrossAReboot) {
   EXPECT_EQ(after.convCount(20 + SPAM_CONV_S), 0u);   // the remaining time carried over, not reset
 }
 
+static const int FAST = 21;   // fast_rep input, log1p of the count
+static float fastCount(SpamScorer& s, uint32_t t, const char* name, const char* text) {
+  return roundf(expm1f(feat(s, t, name, text, FAST)));
+}
+
+TEST(SpamScorer, FastResendsCountAcrossChangedText) {
+  SpamScorer s;
+  const char* a = "Bot Alert: battery status low now";
+  const char* b = "Bot Alert: failed to connect again";
+  EXPECT_EQ(fastCount(s, 1000, "Alert Name", a), 0.0f);   // the first copy is not a resend
+  for (int k = 1; k <= 5; k++) EXPECT_EQ(fastCount(s, 1000 + 8 * k, "Alert Name", a), (float)k);
+  EXPECT_EQ(fastCount(s, 1100, "Alert Name", b), 5.0f);   // new text: the count carries on
+  EXPECT_EQ(fastCount(s, 1108, "Alert Name", b), 6.0f);
+  EXPECT_EQ(fastCount(s, 1116, "Other Name", b), 0.0f);   // another name's copy is not its resend
+  EXPECT_EQ(fastCount(s, 1100 + 3700, "Alert Name", "a fresh message after the hour"), 0.0f);   // the hour has passed
+}
+
+TEST(SpamScorer, SlowRepliesAndShortTextAreNotFastResends) {
+  SpamScorer s;
+  const char* line = "anyone hear me from the hill today";
+  for (int k = 0; k < 6; k++) feat(s, 1000 + 60 * k, "Dave", line, FAST);   // a minute apart: not fast
+  EXPECT_EQ(fastCount(s, 1400, "Dave", line), 0.0f);
+  for (int k = 0; k < 6; k++) feat(s, 2000 + 4 * k, "Carol T114", "test", FAST);   // radio test: short text
+  EXPECT_EQ(fastCount(s, 2030, "Carol T114", "test"), 0.0f);
+  const char* reply = "@[Bob M0ABC] heard you here at three hops";
+  for (int k = 0; k < 6; k++) feat(s, 3000 + 4 * k, "Helper Bot", reply, FAST);   // a bot answering
+  EXPECT_EQ(fastCount(s, 3030, "Helper Bot", reply), 0.0f);
+}
+
+TEST(SpamScorer, ConvictedLineScoresAsSpamFromAnyName) {
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  for (int i = 0; i < 11; i++) s.score(1000 + i * 60, 0x2A, 0x11, 3, 64, "Repost Account", 14, LINE, strlen(LINE));
+  feat(s, 5000, "Alice", "morning", CONV);
+  feat(s, 9000, "Alice", "evening", CONV);   // Alice is a regular now
+  EXPECT_EQ(s.score(9060, 0x21, 0x11, 2, 64, "Alice", 5, LINE, strlen(LINE)), SPAM_CONV_FLOOR);
+}
+
 TEST(SpamScorer, RestoredNamesKeepRegularsKnown) {
   SpamScorer before;
   nmNew(before, 1000, "Alice");
@@ -296,9 +334,9 @@ TEST(SpamScorer, RestoredNamesSkipWarmUp) {
 }
 
 TEST(SpamScorer, StateFitsBudget) {
-  // ring (4 KB) + new bits + two 4 KB Bloom generations
+  // ring (4 KB) + new and fast bits + two 4 KB Bloom generations
   // + flagged senders (128 B) + convicted lines (1 KB)
-  EXPECT_LE(sizeof(SpamScorer), 14200u);
+  EXPECT_LE(sizeof(SpamScorer), 14300u);
 }
 
 int main(int argc, char **argv) {

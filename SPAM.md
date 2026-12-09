@@ -43,7 +43,7 @@ filter spam drop         # once you are happy with what it flags
 
 ## How a message is scored
 
-The model is a 21-input, 16-hidden-unit network (about 350 weights, stored as
+The model is a 22-input, 16-hidden-unit network (about 370 weights, stored as
 8-bit values) running on
 things the repeater sees for itself:
 
@@ -62,6 +62,8 @@ things the repeater sees for itself:
 - **The sender's own repeats:** how many times this same name sent this same
   line in the last 6 hours.
 - **Convicted lines:** whether the line was convicted earlier (see below).
+- **Fast resends:** how many times in the last hour this name sent one of its
+  own sentences again within 20 seconds (see below).
 
 "The same line" means the same set of words: runs of three or more letters,
 in any order and any case, once a message has at least four of them. Counters,
@@ -89,11 +91,24 @@ Some lines come back days later under fresh names. The repeater remembers up to
 - 3 or more names sent it within 6 hours, with at least 2 of those posts from
   names the repeater had never seen.
 
-A later copy of a convicted line, from any name, counts against it from its
-first post. A link shared by regulars is not convicted, because their names are
+A later copy of a convicted line, from any name, is flagged from its first post:
+it scores 100 whatever the model says. A link shared by regulars is not convicted, because their names are
 familiar. Only the 32-bit fingerprint and an expiry are kept, never the text.
 The list is saved to flash (`/spam_lines`) with the name memory and restored at
 boot with the time each line has left.
+
+### Fast resends
+
+Some senders blast a sentence several times within a minute, then change the
+wording and do it again, so no single line repeats enough to count as a flood.
+The repeater counts each time a name resends one of its own sentences within
+20 seconds, over the last hour and across changes of text. A few fast resends
+raise the score; a run of them marks the name's messages for the rest of that
+hour.
+
+Short text (fewer than four words of three letters or more, such as `test`,
+`ping` or bot commands) and replies that start with `@[name]` never count, so
+radio tests and bots answering people are not affected.
 
 ### Replies to a flagged sender
 

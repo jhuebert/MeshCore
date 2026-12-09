@@ -76,6 +76,7 @@ SpamScorer::SpamScorer() : mode(SPAM_DEFAULT_MODE <= SPAM_MODE_DROP ? SPAM_DEFAU
 void SpamScorer::reset() {
   memset(ring, 0, sizeof(ring));
   memset(new_bits, 0, sizeof(new_bits));
+  memset(fast_bits, 0, sizeof(fast_bits));
   memset(bloom, 0, sizeof(bloom));
   head = used = 0;
   cur = 0;
@@ -151,13 +152,15 @@ void SpamScorer::bloomSet(uint32_t h) {
   }
 }
 
-void SpamScorer::record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new) {
+void SpamScorer::record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast) {
   ring[head].t = t;
   ring[head].hub = hub;
   ring[head].name = name;
   ring[head].body = body;
   if (is_new) new_bits[head >> 3] |= (uint8_t)(1 << (head & 7));
   else new_bits[head >> 3] &= (uint8_t)~(1 << (head & 7));
+  if (is_fast) fast_bits[head >> 3] |= (uint8_t)(1 << (head & 7));
+  else fast_bits[head >> 3] &= (uint8_t)~(1 << (head & 7));
   head = (uint16_t)((head + 1) % SPAM_RING);
   if (used < SPAM_RING) used++;
 }
@@ -179,6 +182,8 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   uint16_t line_names[SPAM_CONV_NAMES];   // distinct other names that sent this line in the window
   int n_line_names = 0;
   uint32_t line_new = is_new ? 1 : 0;     // posts of this line from new names, this one included
+  uint32_t self_age = UINT32_MAX;         // age of this name's latest copy of this line
+  uint32_t fast_prev = 0;                 // this name's fast resends in SPAM_FAST_W_S, any line
   uint16_t names[SPAM_NAMES_CAP];
   int n_names = 0;
   for (uint16_t k = 0; k < used; k++) {
@@ -187,14 +192,17 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
     if (age > SPAM_W_BODY_S) break;   // ring is in time order: nothing older matters
     if (ring[idx].body == bh) {
       body_rep++;
-      if (ring[idx].name == nh) self_rep++;   // the same name reposting this line
-      else if (n_line_names < SPAM_CONV_NAMES) {
+      if (ring[idx].name == nh) {   // the same name reposting this line
+        self_rep++;
+        if (self_age == UINT32_MAX) self_age = age;
+      } else if (n_line_names < SPAM_CONV_NAMES) {
         bool dup = false;
         for (int q = 0; q < n_line_names; q++) dup |= line_names[q] == ring[idx].name;
         if (!dup) line_names[n_line_names++] = ring[idx].name;
       }
       line_new += (new_bits[idx >> 3] >> (idx & 7)) & 1;
     }
+    if (age <= SPAM_FAST_W_S && ring[idx].name == nh) fast_prev += (fast_bits[idx >> 3] >> (idx & 7)) & 1;
     if (age <= SPAM_W_HOUR_S && ring[idx].hub == hub) {
       hub1h++;
       const uint32_t was_new = (new_bits[idx >> 3] >> (idx & 7)) & 1;
@@ -241,7 +249,8 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   // convict it now if this message completes a flood or a several-name push.
   uint32_t w32;
   bool line_conv = false;
-  if (words32(text, text_len, &w32)) {
+  const bool sentence = words32(text, text_len, &w32);
+  if (sentence) {
     for (int k = 0; k < SPAM_CONV_MAX && !line_conv; k++)
       line_conv = conv_until[k] && conv_fp[k] == w32 && conv_until[k] > now_s;
     if (self_rep >= SPAM_CONV_FLOOD || (n_line_names + 1 >= SPAM_CONV_NAMES && line_new >= SPAM_CONV_NEW)) {
@@ -252,6 +261,12 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
       conv_until[k] = now_s + SPAM_CONV_S;
     }
   }
+
+  // Fast resend: this name sent this sentence again within SPAM_FAST_S. Replies
+  // (@[name] first) and short text (tests, bot commands) never count, so bots
+  // answering people and radio tests stay out of it.
+  const bool reply = text_len >= 2 && text[0] == '@' && text[1] == '[';
+  const bool is_fast = sentence && !reply && self_age <= SPAM_FAST_S;
 
   bool url = false;
   for (size_t i = 0; i + 4 <= text_len && !url; i++) url = memcmp(&text[i], "http", 4) == 0;
@@ -278,8 +293,9 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   out[18] = (float)trans;
   out[19] = log1pf((float)self_rep);
   out[20] = line_conv ? 1.0f : 0.0f;
+  out[21] = log1pf((float)(fast_prev + (is_fast ? 1 : 0)));
 
-  record(now_tick, hub, nh, bh, is_new);
+  record(now_tick, hub, nh, bh, is_new, is_fast);
 }
 
 uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8_t hops, uint16_t payload_len,
@@ -300,7 +316,8 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
     if (a > 0) z += ((float)SPAM_W2Q[h] * SPAM_W2S) * a;
   }
   const float p = 1.0f / (1.0f + expf(-z));
-  const uint8_t s = (uint8_t)(p * 100.0f + 0.5f);
+  uint8_t s = (uint8_t)(p * 100.0f + 0.5f);
+  if (x[20] > 0.5f && s < SPAM_CONV_FLOOR) s = SPAM_CONV_FLOOR;   // a convicted line is spam on sight
   scored++;
   if (flags(s)) {
     flagged++;
