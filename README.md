@@ -27,6 +27,20 @@ each node about once per window.
 → Full guide, including the complete predicate reference and CLI commands:
 **[FILTER.md](./FILTER.md)**
 
+### 🧹 Spam scorer
+
+A small on-device model scores every decrypted Public and #hashtag message for
+flooding behaviour: sender names that rotate through random throwaways, bursts
+through one repeater, the same line sent again and again, one name posting
+fast however it rewords each message. It looks at how a
+message is sent, never at what it says. Run it in shadow mode to see what it
+would catch, then let it drop the floods. Explicit filter rules always win, and
+the repeater remembers the names it has seen across reboots so regulars are not
+mistaken for newcomers. Lines it has convicted as floods are remembered for a
+week, and replies to a flagged sender are held.
+
+→ Full guide: **[SPAM.md](./SPAM.md)**
+
 ### 🔋 Battery gate
 
 A configurable low-battery cut-off: below a set voltage the repeater stops

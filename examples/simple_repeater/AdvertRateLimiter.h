@@ -25,10 +25,11 @@
 #include <string.h>
 
 #include "PacketFilterConfig.h"
+#include "BloomRing.h"
 
 class AdvertRateLimiter {
-  // One bit array per time bucket, 32-bit words for the set/test probes.
-  uint32_t bits[FILTER_ADVERT_BUCKETS][FILTER_ADVERT_BUCKET_BYTES / 4];
+  // One bit array per time bucket.
+  BloomRing<FILTER_ADVERT_BUCKETS, FILTER_ADVERT_BUCKET_BYTES, FILTER_ADVERT_HASHES> bloom;
   uint16_t inserts[FILTER_ADVERT_BUCKETS]; // live admissions per bucket
   uint32_t last_epoch;  // time slice that `current` (and the ring) is on
   uint16_t hours;       // per-node advert repeat window; 0 = off
@@ -72,11 +73,6 @@ private:
   // that fell out of the window. A backwards jump, or a jump of a whole window
   // or more, clears everything.
   void advance(uint32_t now_min);
-  // Set the FILTER_ADVERT_HASHES bits at these offsets in one bucket, or test
-  // whether all of them are already set there.
-  bool probe(const uint32_t* offsets, int bucket, bool set);
-  // True if any bucket holds all the origin's probes (the Bloom membership test).
-  bool present(const uint32_t* offsets);
   // Slice length in minutes: the window divided into FILTER_ADVERT_BUCKETS - 1
   // parts, rounded up, so a full window is never shorter than `hours`.
   uint32_t sliceMinutes() const;
