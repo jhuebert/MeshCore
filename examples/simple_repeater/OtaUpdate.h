@@ -237,7 +237,11 @@
 #if OTA_SACK_DEPTH > 32
 #error "OTA_SACK_DEPTH is reported in a 32-bit bitmap: 32 at most"
 #endif
-#define OTA_LZ_MAX_DATA  120           // ≤ the companion's 176-byte frame
+#define OTA_LZ_MAX_DATA  124           // ≤ the companion's 176-byte frame; 124
+                                       // data bytes land the REQ plaintext on
+                                       // exactly 144 bytes (a 16-byte cipher
+                                       // block boundary), so raising the cap
+                                       // from 120 costs no extra airtime
 #define OTA_LZ_START     0x01
 #define OTA_LZ_END       0x02
 // Bits 2..4 of OP_LITERAL_Z.flags carry a codec id; 0 is raw DEFLATE, which is
@@ -292,6 +296,11 @@
 #define OTA_STATE_UNSUPPORTED 4
 // Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z.
 #define OTA_CODEC_DEFLATE  0x01
+// Bit in OP_STATUS_REPORT.codecs: OP_LITERAL_Z chunks up to the cipher-
+// boundary cap (OTA_LZ_MAX_DATA == 124) are accepted. Older firmware caps
+// at 120 and aborts staging on a larger chunk, so the app must not exceed
+// 120 unless this bit is set.
+#define OTA_CODEC_LZ124    0x02
 
 // OP_INFO_REPORT body size (before the OTA frame envelope: magic + op + crc)
 #define OTA_INFO_BODY      79           // wire_ver(1) + target(4) + slot(4) + max_literal(2) + features(4) + ver[32] + running sha256[32]

@@ -954,7 +954,8 @@ size_t OtaUpdate::buildStatusReport(uint8_t* out) {
   // No inflater on nRF52: OP_LITERAL_Z is refused, so do not advertise it.
   p[OTA_STATUS_CODECS_OFF] = 0;
 #else
-  p[OTA_STATUS_CODECS_OFF] = _io == nullptr ? 0 : OTA_CODEC_DEFLATE;
+  p[OTA_STATUS_CODECS_OFF] =
+      _io == nullptr ? 0 : (OTA_CODEC_DEFLATE | OTA_CODEC_LZ124);
 #endif
   putLe16(p + OTA_STATUS_EXT_LEN_OFF, 0);
   return finishReport(out, OTA_OP_STATUS_REPORT, OTA_STATUS_BODY_FIXED);
