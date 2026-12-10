@@ -259,6 +259,10 @@ protected:
     feed(pkt);
   }
 
+  // Feed one whole delta-stream block (deflated + chunked at
+  // OTA_LZ_MAX_DATA) starting at [seq]; returns the next seq.
+  uint16_t sendStreamBlock(const std::vector<uint8_t>& plain, uint16_t seq);
+
   void sendEnd(uint16_t seq) {
     auto pkt = frame(OTA_OP_END, seq, {});
     feed(pkt);
@@ -601,7 +605,8 @@ TEST_F(OtaTest, InfoReportAnswersWhenIdle) {
   EXPECT_EQ(le32From(body + 11),
             (uint32_t)(OTA_FEAT_DELTA | OTA_FEAT_APPLY | OTA_FEAT_BLOCK_HASH |
                        OTA_FEAT_STAGED_HASH | OTA_FEAT_STATUS | OTA_FEAT_PING |
-                       (OTA_SACK_DEPTH > 0 ? OTA_FEAT_SACK : 0)));
+                       (OTA_SACK_DEPTH > 0 ? OTA_FEAT_SACK : 0) |
+                       OTA_FEAT_STREAM));
   // The fake slot holds no ESP image, so the running sha is reported as
   // unknown (all zeros) rather than as a hash of erase fill.
   for (size_t k = 0; k < 32; k++) EXPECT_EQ(body[OTA_INFO_RUNNING_SHA_OFF + k], 0u);
@@ -702,6 +707,65 @@ static std::vector<uint8_t> literalZBody(uint32_t orig_len, uint16_t comp_total,
   return body;
 }
 
+uint16_t OtaTest::sendStreamBlock(const std::vector<uint8_t>& plain, uint16_t seq) {
+  auto comp = rawDeflate(plain);
+  size_t at = 0;
+  while (at < comp.size()) {
+    size_t n = comp.size() - at;
+    if (n > OTA_LZ_MAX_DATA) n = OTA_LZ_MAX_DATA;
+    uint8_t flags = (at == 0 ? OTA_LZ_START : 0) |
+                    (at + n == comp.size() ? OTA_LZ_END : 0);
+    std::vector<uint8_t> chunk(comp.begin() + at, comp.begin() + at + n);
+    feed(frame(OTA_OP_STREAM_CHUNK, seq++,
+               literalZBody((uint32_t)plain.size(), (uint16_t)comp.size(), flags,
+                            chunk)));
+    at += n;
+  }
+  return seq;
+}
+
+static void tokLe16(std::vector<uint8_t>& v, uint16_t x) {
+  v.push_back((uint8_t)(x & 0xFF));
+  v.push_back((uint8_t)(x >> 8));
+}
+
+static void tokLe32(std::vector<uint8_t>& v, uint32_t x) {
+  for (int i = 0; i < 4; i++) v.push_back((uint8_t)(x >> (8 * i)));
+}
+
+static std::vector<uint8_t> streamCopyTok(uint32_t off, uint16_t len) {
+  std::vector<uint8_t> v = {OTA_TOK_COPY};
+  tokLe32(v, off);
+  tokLe16(v, len);
+  return v;
+}
+
+static std::vector<uint8_t> streamLitTok(const std::vector<uint8_t>& data) {
+  std::vector<uint8_t> v = {OTA_TOK_LIT};
+  tokLe16(v, (uint16_t)data.size());
+  v.insert(v.end(), data.begin(), data.end());
+  return v;
+}
+
+static std::vector<uint8_t> streamPatchTok(
+    uint32_t off, uint16_t len,
+    const std::vector<std::pair<uint16_t, std::vector<uint8_t>>>& runs) {
+  std::vector<uint8_t> v = {OTA_TOK_PATCH};
+  tokLe32(v, off);
+  tokLe16(v, len);
+  v.push_back((uint8_t)runs.size());
+  for (const auto& r : runs) {
+    tokLe16(v, r.first);
+    tokLe16(v, (uint16_t)r.second.size());
+    v.insert(v.end(), r.second.begin(), r.second.end());
+  }
+  return v;
+}
+
+static void appendTok(std::vector<uint8_t>& dst, const std::vector<uint8_t>& tok) {
+  dst.insert(dst.end(), tok.begin(), tok.end());
+}
+
 TEST_F(OtaTest, CompressedLiteralOpsRebuildTheImage) {
   // A pseudo-random image whose deflate stream is larger than one op frame.
   std::vector<uint8_t> image(8192);
@@ -756,6 +820,147 @@ TEST_F(OtaTest, CompressedLiteralStreamWithMissingEndFailsStaging) {
              literalZBody(image.size(), comp.size(), OTA_LZ_START, chunk)));
   // No END flag and then OP_END: the unfinished stream must be refused.
   sendEnd(2);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+}
+
+TEST_F(OtaTest, StreamCopyAndLitTokensRebuildTheImage) {
+  auto source = testImage(520);
+  std::copy(source.begin(), source.end(), slot.source.begin());
+  std::vector<uint8_t> middle = {'h', 'e', 'l', 'l', 'o', ' ', 's', 't', 'r', 'e', 'a', 'm'};
+  std::vector<uint8_t> image(source.begin() + 10, source.begin() + 300);
+  image.insert(image.end(), middle.begin(), middle.end());
+  image.insert(image.end(), source.begin(), source.begin() + 100);
+  arm(image);
+  std::vector<uint8_t> plain;
+  appendTok(plain, streamCopyTok(10, 290));
+  appendTok(plain, streamLitTok(middle));
+  appendTok(plain, streamCopyTok(0, 100));
+  uint16_t seq = sendStreamBlock(plain, 1);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Staging);
+  sendEnd(seq);
+  ASSERT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_EQ(slot.staged, image);
+}
+
+TEST_F(OtaTest, StreamPatchTokenOverlaysRunsOnBaseSlice) {
+  auto source = testImage(520);
+  std::copy(source.begin(), source.end(), slot.source.begin());
+  std::vector<uint8_t> image(source.begin() + 200, source.begin() + 300);
+  image[10] = 1; image[11] = 2; image[12] = 3; image[13] = 4;
+  image[50] = 9; image[51] = 9;
+  arm(image);
+  std::vector<uint8_t> plain;
+  appendTok(plain,
+            streamPatchTok(200, 100,
+                           {{10, {1, 2, 3, 4}}, {50, {9, 9}}}));
+  uint16_t seq = sendStreamBlock(plain, 1);
+  sendEnd(seq);
+  ASSERT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_EQ(slot.staged, image);
+}
+
+TEST_F(OtaTest, StreamUnknownAndTruncatedTokensAbort) {
+  auto image = testImage(64);
+  arm(image);
+  sendStreamBlock({0x42, 1, 2, 3}, 1);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+}
+
+TEST_F(OtaTest, StreamTruncatedCopyTokenAborts) {
+  auto image = testImage(64);
+  arm(image);
+  sendStreamBlock({OTA_TOK_COPY, 1, 0}, 1);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+}
+
+TEST_F(OtaTest, StreamCopyPastRunningImageAborts) {
+  auto image = testImage(64);
+  arm(image);
+  std::vector<uint8_t> plain;
+  appendTok(plain, streamCopyTok((uint32_t)slot.source.size() - 10, 64));
+  sendStreamBlock(plain, 1);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+}
+
+TEST_F(OtaTest, StreamPatchRunsOutOfOrderAbort) {
+  auto source = testImage(520);
+  std::copy(source.begin(), source.end(), slot.source.begin());
+  auto image = testImage(64);
+  arm(image);
+  std::vector<uint8_t> plain;
+  appendTok(plain,
+            streamPatchTok(0, 100,
+                           {{50, {9, 9}}, {10, {1, 2, 3, 4}}}));
+  sendStreamBlock(plain, 1);
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+}
+
+TEST_F(OtaTest, StreamMidBlockAskAndResume) {
+  // A block too big for one chunk: after the first chunk the node has
+  // consumed the op but applied nothing; an ask reports the chunk seq and
+  // the rest of the block still lands.
+  std::vector<uint8_t> payload(3000);
+  for (size_t i = 0; i < payload.size(); i++) payload[i] = (uint8_t)(i * 31 + 7);
+  std::vector<uint8_t> plain;
+  appendTok(plain, streamLitTok(payload));
+  auto comp = rawDeflate(plain);
+  ASSERT_GT(comp.size(), (size_t)OTA_LZ_MAX_DATA);
+  arm(payload);
+  std::vector<uint8_t> first(comp.begin(), comp.begin() + OTA_LZ_MAX_DATA);
+  feed(frame(OTA_OP_STREAM_CHUNK, 1,
+             literalZBody((uint32_t)plain.size(), (uint16_t)comp.size(),
+                          OTA_LZ_START, first)));
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Staging);
+  EXPECT_TRUE(slot.staged.empty());
+  auto report = sendAsk();
+  ASSERT_EQ(report.size(), 7u);
+  EXPECT_EQ(report[3] | (report[4] << 8), 2);
+  uint16_t seq = 2;
+  size_t at = OTA_LZ_MAX_DATA;
+  while (at < comp.size()) {
+    size_t n = comp.size() - at;
+    if (n > OTA_LZ_MAX_DATA) n = OTA_LZ_MAX_DATA;
+    uint8_t flags = (at + n == comp.size() ? OTA_LZ_END : 0);
+    std::vector<uint8_t> chunk(comp.begin() + at, comp.begin() + at + n);
+    feed(frame(OTA_OP_STREAM_CHUNK, seq++,
+               literalZBody((uint32_t)plain.size(), (uint16_t)comp.size(),
+                            flags, chunk)));
+    at += n;
+  }
+  sendEnd(seq);
+  ASSERT_EQ(ota.state(), OtaUpdate::State::Ready);
+  EXPECT_EQ(slot.staged, payload);
+}
+
+TEST_F(OtaTest, StreamChunkThenPlainLiteralAborts) {
+  auto image = testImage(128);
+  arm(image);
+  std::vector<uint8_t> plain;
+  appendTok(plain, streamLitTok(std::vector<uint8_t>(64, 0x41)));
+  auto comp = rawDeflate(plain);
+  feed(frame(OTA_OP_STREAM_CHUNK, 1,
+             literalZBody((uint32_t)plain.size(), (uint16_t)comp.size(),
+                          OTA_LZ_START, comp)));
+  sendLiteral(2, {1, 2, 3});
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+}
+
+TEST_F(OtaTest, StreamOversizeBlockHeaderRefused) {
+  auto image = testImage(64);
+  arm(image);
+  feed(frame(OTA_OP_STREAM_CHUNK, 1,
+             literalZBody(OTA_STREAM_BLOCK_MAX + 1, 10, OTA_LZ_START,
+                          std::vector<uint8_t>(10, 0x55))));
+  EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
+}
+
+TEST_F(OtaTest, StreamBadDeflateAborts) {
+  auto image = testImage(64);
+  arm(image);
+  std::vector<uint8_t> garbage(20, 0xA5);
+  feed(frame(OTA_OP_STREAM_CHUNK, 1,
+             literalZBody(100, (uint16_t)garbage.size(),
+                          OTA_LZ_START | OTA_LZ_END, garbage)));
   EXPECT_EQ(ota.state(), OtaUpdate::State::Error);
 }
 
@@ -1556,7 +1761,8 @@ TEST_F(OtaTest, StatusReportAnswersWhenIdle) {
   EXPECT_EQ(le32From(b + 11),
             (uint32_t)(OTA_FEAT_DELTA | OTA_FEAT_APPLY | OTA_FEAT_BLOCK_HASH |
                        OTA_FEAT_STAGED_HASH | OTA_FEAT_STATUS | OTA_FEAT_PING |
-                       (OTA_SACK_DEPTH > 0 ? OTA_FEAT_SACK : 0)));
+                       (OTA_SACK_DEPTH > 0 ? OTA_FEAT_SACK : 0) |
+                       OTA_FEAT_STREAM));
   EXPECT_STREQ((const char*)(b + OTA_INFO_RUNNING_VER_OFF), "test-fw-1.0.0");
   EXPECT_EQ(le32From(b + OTA_STATUS_SESSION_OFF), 0u);     // no session yet
   EXPECT_EQ(b[OTA_STATUS_STATE_OFF], OTA_STATE_IDLE);

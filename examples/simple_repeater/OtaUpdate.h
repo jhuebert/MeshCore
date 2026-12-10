@@ -101,6 +101,25 @@
 //   OP_PING        0x12 payload[1..16]  echo the payload back over the same
 //                              REQ/RESPONSE path (any state, read-only)
 //   OP_PING_REPORT 0x13 payload[...]
+//   OP_STREAM_CHUNK 0x16 orig_len:u32 comp_len:u16 flags:u8 data[comp chunk]
+//                              one chunk of a block-atomic delta stream: the
+//                              same chunk framing as OP_LITERAL_Z (flags
+//                              bit0 = first chunk of a block, bit1 = last,
+//                              bits 2..4 codec 0 = raw DEFLATE), but the
+//                              inflated block is a token program, not image
+//                              bytes. Tokens apply in order to the staged
+//                              slot exactly like the ops they replace:
+//                                COPY  0xFF base_off:u32 len:u16
+//                                PATCH 0xFE base_off:u32 len:u16 run_count:u8
+//                                      (pos:u16 len:u16 bytes)×run_count
+//                                LIT   0x00 len:u16 bytes
+//                              PATCH overlays its runs (sorted by pos,
+//                              relative to the token start) on the base
+//                              slice. Nothing is written until the whole
+//                              block (≤ OTA_STREAM_BLOCK_MAX plain bytes)
+//                              has inflated. Advertised as OTA_FEAT_STREAM;
+//                              nodes without it drop the op unanswered (and
+//                              abort staging if it arrives inside a stream).
 //
 // Stability contract (this is what lets the format live for years):
 //   - Unknown ops and unknown OP_INFO bodies are dropped silently.
@@ -226,6 +245,16 @@
 #define OTA_OP_PING_REPORT 0x13
 #define OTA_OP_ASK_SACK   0x14
 #define OTA_OP_SACK_REPORT 0x15
+#define OTA_OP_STREAM_CHUNK 0x16
+// Delta-stream block limits: a block is at most 4 KiB of token plaintext,
+// carried as at most 8 KiB compressed (DEFLATE worst case is a stored block
+// a few bytes over the plain size; the cap trips only on a hostile header).
+#define OTA_STREAM_BLOCK_MAX 4096
+#define OTA_STREAM_COMP_CAP  8192
+// Token markers inside an inflated stream block.
+#define OTA_TOK_LIT   0x00
+#define OTA_TOK_PATCH 0xFE
+#define OTA_TOK_COPY  0xFF
 #define OTA_SACK_REPORT_LEN (3 + 2 + 4 + 1 + 2)
 
 // Selective acknowledgement: how many ops past next_expected the node holds
@@ -267,6 +296,7 @@
 #define OTA_FEAT_ONLINE_FETCH 0x00000040 // local staging from a release download
 #define OTA_FEAT_WIFI_OTA 0x00000080     // LoRa OTA ops served over WiFi HTTP
 #define OTA_FEAT_SACK     0x00000100     // OP_ASK_SACK / out-of-order buffering
+#define OTA_FEAT_STREAM   0x00000200     // OP_STREAM_CHUNK delta-stream blocks
 
 // Online OTA is observer-only firmware. The local staging API itself is
 // Arduino-free and host-tested; the advertised bit follows the real build.
@@ -537,6 +567,15 @@ private:
   uint32_t _zin_orig_total = 0;
   uint32_t _zin_stream_start = 0;       // staged offset when the stream began
   uint32_t _zin_comp_left = 0;          // compressed bytes still expected
+  // Delta-stream block being assembled (OP_STREAM_CHUNK). Buffers are
+  // allocated lazily on the first block-start and kept for the node's life;
+  // _stream_open says a block is between its START and END chunks.
+  uint8_t* _stream_buf = nullptr;       // compressed block, OTA_STREAM_COMP_CAP
+  uint8_t* _stream_plain = nullptr;     // inflated block, OTA_STREAM_BLOCK_MAX
+  uint32_t _stream_comp_got = 0;
+  uint32_t _stream_comp_total = 0;
+  uint32_t _stream_orig_total = 0;
+  bool _stream_open = false;
   uint8_t _running_sha[32] = {0};
   bool _running_sha_valid = false;
   uint32_t _running_len = 0;                // image length (header + digest)
@@ -597,8 +636,16 @@ private:
   void applyCopy(uint32_t base_off, uint16_t len);
   void applyLiteral(const uint8_t* data, uint16_t len);
   void applyLiteralZ(const uint8_t* body, uint16_t body_len);
+  void applyStreamChunk(const uint8_t* body, uint16_t body_len);
+  void applyStreamBlock(const uint8_t* plain, uint32_t len);
+  // Validate then apply one PATCH token's runs; returns run bytes consumed
+  // (0 when the token was malformed and staging was aborted).
+  uint32_t applyPatch(uint32_t base_off, uint16_t len, const uint8_t* runs,
+                      uint32_t runs_avail, uint8_t run_count);
+  void closeStream();                   // abandon any open stream block
   void closeInflater();                 // free the streaming decompressor
   static bool zEmit(void* ctx, const uint8_t* data, size_t len);
+  static bool streamEmit(void* ctx, const uint8_t* data, size_t len);
   uint32_t ownTargetId() const;
   void sendReport(uint8_t* out);
   // OP_SACK_REPORT: next_expected, the held bitmap and the buffer depth.
