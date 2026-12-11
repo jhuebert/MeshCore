@@ -921,6 +921,10 @@ TEST(Radio2Cli, SetPresetAndStatus) {
 
 // The scanning line must stay short as counters grow digits: a cut at the reply
 // bound would lose the preset at the end, which other tools parse from status.
+// The 139-char bound: text plus the 5-byte direct-reply header fills exactly
+// one 144-byte cipher block, a 150-byte raw frame at zero path bytes, under
+// the stock companion firmware's 173-byte log-forward limit with headroom
+// for path bytes.
 TEST(Radio2Cli, ScanningStatusKeepsPresetWithLargeCounters) {
   FakeDevice dev;
   Radio2 r(dev);
@@ -952,6 +956,16 @@ TEST(Radio2Cli, ScanningStatusKeepsPresetWithLargeCounters) {
   EXPECT_EQ(strstr(reply, "bdrop="), nullptr) << reply;
   EXPECT_EQ(strstr(reply, "drop="), nullptr) << reply;
   EXPECT_EQ(strstr(reply, "abrt="), nullptr) << reply;
+
+  // The pending form is the longest variant ("; apply=pending" adds 15 chars):
+  // it must keep the new preset whole at the same bound.
+  radio2CLI(r, false, false, "915,125,10,6", reply);
+  radio2CLI(r, false, false, "status", reply);
+  EXPECT_NE(strstr(reply, "apply=pending"), nullptr) << reply;
+  preset = strstr(reply, "; preset=915,125,10,6");
+  ASSERT_NE(preset, nullptr) << reply;
+  EXPECT_STREQ(preset, "; preset=915,125,10,6");
+  EXPECT_LE(strlen(reply), (size_t)139) << reply;
 }
 
 TEST(Radio2Cli, PolicyAndAdvert) {
