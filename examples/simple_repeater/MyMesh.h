@@ -102,7 +102,6 @@ public:
   bool hasCompletedReceive() const override { return radio_driver.hasCompletedReceive(); }
   bool isReceiveInProgress() override { return radio_driver.isReceiveInProgress(); }
   bool isInRecvMode() const override { return radio_driver.isInRecvMode(); }
-  int getNoiseFloor() const override { return radio_driver.getNoiseFloor(); }
   float captureCostSymbols() const override {
     return radio_driver.rxPowerSavingCaptureCostSymbols();
   }

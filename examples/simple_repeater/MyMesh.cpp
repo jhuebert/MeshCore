@@ -588,9 +588,8 @@ void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, ui
 
 bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   // A policy drop is a deliberate routing decision, evaluated before the
-  // battery/filter gates and counted on its own.
+  // battery/filter gates.
   if (!rx_forward_allowed) {
-    radio2.notePolicyDrop();
     return false;
   }
   // Fleet-channel packets bypass the battery gate (fleet.checkForward returns
@@ -863,7 +862,7 @@ void MyMesh::radio2QueueDuplicate(mesh::Packet* pkt, mesh::DispatcherAction acti
   uint8_t priority = (uint8_t)((action >> 24) - 1);
   uint32_t delay = action & 0xFFFFFF;
   mesh::Packet* copy = obtainNewPacket();
-  if (!copy) { radio2.noteBothDrop(); return; }
+  if (!copy) return;
   *copy = *pkt;
   copy->setTxProfile(origin ^ 1);
   sendPacket(copy, priority, delay);

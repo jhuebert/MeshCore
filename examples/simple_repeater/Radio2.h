@@ -54,7 +54,6 @@ struct Radio2Profile {
 struct Radio2Timing {
   bool usable;
   bool active_mode;
-  bool secondary_lossy;
   uint32_t primary_capture_us;
   uint32_t secondary_capture_us;
   uint32_t primary_bound_us;
@@ -77,7 +76,6 @@ public:
   virtual bool hasCompletedReceive() const = 0;
   virtual bool isReceiveInProgress() = 0;
   virtual bool isInRecvMode() const = 0;
-  virtual int getNoiseFloor() const = 0;
   virtual float captureCostSymbols() const = 0;
 };
 
@@ -142,22 +140,14 @@ public:
   void noteRx(uint8_t profile);
   void noteTx(uint8_t profile);
   void noteBoth() { both++; }
-  void noteBothDrop() { both_drop++; }
-  void notePolicyDrop() { policy_drop++; }
-  void noteAbort() { aborts++; }
 
   // status read-outs
-  int getNoiseFloor() const { return device.getNoiseFloor(); }
-  uint32_t getSwitchCount() const { return switches; }
   uint32_t getSwitchErrors() const { return switch_errors; }
   uint32_t getRxPrimary() const { return rx_primary; }
   uint32_t getRxSecondary() const { return rx_secondary; }
   uint32_t getTxPrimary() const { return tx_primary; }
   uint32_t getTxSecondary() const { return tx_secondary; }
   uint32_t getBoth() const { return both; }
-  uint32_t getBothDrop() const { return both_drop; }
-  uint32_t getPolicyDrop() const { return policy_drop; }
-  uint32_t getAborts() const { return aborts; }
 
   // persistence
   void save(FILESYSTEM* fs);
@@ -187,8 +177,8 @@ private:
 
   uint32_t rx_primary = 0, rx_secondary = 0;
   uint32_t tx_primary = 0, tx_secondary = 0;
-  uint32_t both = 0, both_drop = 0, policy_drop = 0, aborts = 0;
-  uint32_t switches = 0, switch_errors = 0;
+  uint32_t both = 0;
+  uint32_t switch_errors = 0;
 
   LazySave save_flag;
 

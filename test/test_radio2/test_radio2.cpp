@@ -23,7 +23,6 @@ public:
   bool in_progress = false;
   bool retune_ok = true;
   float capture = 6.0f;   // SX126x
-  int noise = -117;
   int retunes = 0;
 
   bool retune(float, float, uint8_t, uint8_t, bool) override {
@@ -33,7 +32,6 @@ public:
   bool hasCompletedReceive() const override { return completed; }
   bool isReceiveInProgress() override { return in_progress; }
   bool isInRecvMode() const override { return in_recv; }
-  int getNoiseFloor() const override { return noise; }
   float captureCostSymbols() const override { return capture; }
 };
 
@@ -414,7 +412,6 @@ TEST(Radio2Timing, ActiveAndIdleShares) {
   EXPECT_TRUE(t.active_mode);
   EXPECT_EQ(t.secondary_visit_us, 49152u);
   EXPECT_EQ(t.primary_visit_us, 4 * 49152u);
-  EXPECT_TRUE(t.secondary_lossy);
   EXPECT_EQ(t.secondary_max_airtime_us, 2320384u);   // one max-length SF10/125k packet
 
   g_mock_millis += RADIO2_ACTIVE_HOLD_MS + 1;
@@ -696,7 +693,6 @@ TEST(Radio2Scheduler, ActiveKeepsSecondaryReceive) {
   g_mock_millis += 50;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
-  EXPECT_EQ(r.getAborts(), 0u);
 
   // Completion is handed to the core before the scheduler may retune.
   dev.in_progress = false;
@@ -708,7 +704,6 @@ TEST(Radio2Scheduler, ActiveKeepsSecondaryReceive) {
   g_mock_millis += 2;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
-  EXPECT_EQ(r.getAborts(), 0u);
 }
 
 TEST(Radio2Scheduler, ActiveAbortsRunawaySecondaryReceive) {
@@ -734,7 +729,6 @@ TEST(Radio2Scheduler, ActiveAbortsRunawaySecondaryReceive) {
   g_mock_millis += (t.secondary_max_airtime_us + 999) / 1000 + 10;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
-  EXPECT_EQ(r.getAborts(), 1u);
 }
 
 TEST(Radio2Scheduler, IdleHoldsSecondaryReceive) {
@@ -753,7 +747,6 @@ TEST(Radio2Scheduler, IdleHoldsSecondaryReceive) {
   g_mock_millis += 100;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);   // held
-  EXPECT_EQ(r.getAborts(), 0u);
 }
 
 TEST(Radio2Scheduler, TxBlocksSwitching) {

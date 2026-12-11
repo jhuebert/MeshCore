@@ -125,8 +125,8 @@ void Radio2::resetToDefaults() {
   switch_failures = 0;
 
   rx_primary = rx_secondary = tx_primary = tx_secondary = 0;
-  both = both_drop = policy_drop = aborts = 0;
-  switches = switch_errors = 0;
+  both = 0;
+  switch_errors = 0;
   save_flag.reset();
 }
 
@@ -245,8 +245,6 @@ bool Radio2::timing(Radio2Timing* out) const {
   out->active_mode = usesActiveMode();
   out->primary_visit_us = primaryVisitUs(*out);
   out->secondary_visit_us = secondaryVisitUs(*out);
-  out->secondary_lossy = out->active_mode &&
-                         out->primary_visit_us > out->secondary_bound_us;
   out->secondary_max_airtime_us = profileMaxAirtimeUs(secondary);
   return out->usable;
 }
@@ -298,7 +296,6 @@ bool Radio2::switchTo(uint8_t profile, bool abort_receive, bool force) {
   switch_failures = 0;
   conflict_state = RADIO2_CONFLICT_NONE;
   current = profile;
-  switches++;
   return true;
 }
 
@@ -373,14 +370,13 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
     // A packet has started. Switching away now guarantees its loss, and the
     // primary only stands to miss one packet, so let it finish. The wait is
     // bounded by the largest packet the secondary preset can carry: a receive
-    // that never completes is abandoned (and counted) rather than holding the
-    // primary indefinitely.
+    // that never completes is abandoned rather than holding the primary
+    // indefinitely.
     if (secondary_rx_deadline_ms == 0) {
       secondary_rx_deadline_ms = now + usToMs(t.secondary_max_airtime_us) + 1;
     }
     if ((int32_t)(now - secondary_rx_deadline_ms) < 0) return;
     if (switchTo(RADIO_PROFILE_PRIMARY, true)) {
-      noteAbort();
       secondary_rx_deadline_ms = 0;
       phase = PHASE_PRIMARY;
       phase_end_ms = now + usToMs(primaryVisitUs(t));
