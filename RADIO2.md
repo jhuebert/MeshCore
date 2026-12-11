@@ -56,7 +56,7 @@ power behaviour. The preset and policy you save are simply remembered.
 
    ```text
    radio2 status
-   > on; at=primary; mode=active; split=80/20; nf=-117; sw=3; swf=0; rx=4/9; tx=1/6; both=0; bdrop=0; drop=0; abrt=0; preset=915,125,10,5
+   > on; at=primary; mode=active; swf=0; rx=4/9; tx=1/6; both=0; preset=915,125,10,5
    ```
 
 5. Pick what should cross:
@@ -216,7 +216,7 @@ broadcast flood packet.
 A full status line looks like:
 
 ```text
-on; at=primary; mode=idle; split=39/61; nf=-117; sw=12; swf=0; rx=4/9; tx=1/6; both=0; bdrop=0; drop=0; abrt=0; preset=915,125,10,5
+on; at=primary; mode=idle; swf=0; rx=4/9; tx=1/6; both=0; preset=915,125,10,5
 ```
 
 | Field | Meaning |
@@ -227,16 +227,10 @@ on; at=primary; mode=idle; split=39/61; nf=-117; sw=12; swf=0; rx=4/9; tx=1/6; b
 | `at=primary` / `at=radio2` | Which preset the radio is listening on right now. |
 | `mode=active` | The primary was heard in the last 30 seconds; primary gets priority. |
 | `mode=idle` | The primary has been quiet for 30 seconds; secondary gets its maximum safe share. |
-| `lossy` | On the active-mode status line: the primary visit is long enough that a secondary preamble may not survive it. This is expected in active mode. |
-| `split=P/S` | Percentage of listening time given to primary and secondary in the current mode. |
-| `nf` | The shared noise floor. There is one floor for both presets, as before. |
-| `sw` / `swf` | Successful retunes / failed retunes. |
+| `swf` | Failed retunes. |
 | `rx=P/S` | Packets received on primary / secondary. |
 | `tx=P/S` | Transmissions attempted on primary / secondary. |
 | `both` | Duplicate copies queued by a `both` policy. |
-| `bdrop` | Duplicate copies that could not be queued because the packet pool was full. |
-| `drop` | Packets not repeated because of a `drop` policy. |
-| `abrt` | Secondary receives abandoned because they ran past the one-packet airtime bound. |
 
 Other forms:
 
@@ -361,7 +355,7 @@ bounded periods.
   to finish, in both modes. Switching away mid-packet would lose it, and the
   primary stands to miss only that one packet. The wait is bounded by the
   largest packet the secondary preset can carry; a receive that somehow exceeds
-  that bound is abandoned and counted as `abrt`.
+  that bound is abandoned.
 - **Transmit:** the radio never abandons a transmission to switch presets. The
   scheduler waits for it. A transmit targeted at a preset retunes first, then
   sends.
@@ -511,7 +505,7 @@ presets.
 The battery gate and fleet behaviour are unchanged:
 
 - a policy `drop` is a deliberate routing decision, checked before the battery
-  gate and the forwarding filter check, and counted as a policy drop. Decrypted
+  gate and the forwarding filter check. Decrypted
   group content still passes through the filter’s content rules (the same as
   stock), and fleet jobs still run;
 - fleet-channel group traffic still relays while the battery gate is suspended;
@@ -523,7 +517,8 @@ The battery gate and fleet behaviour are unchanged:
 
 There is one shared noise floor, as before. There is no per-preset floor. While
 the radio is visiting both presets, `int.thresh` (if enabled) sees the shared
-value and may be approximate. `radio2 status` shows the current value.
+value and may be approximate. The repeater stats summary carries the same
+shared value.
 
 ### MQTT observer
 
