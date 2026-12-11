@@ -20,12 +20,14 @@
 #endif
 
 // Streaming raw-DEFLATE decompressor. ESP32 uses the miniz implementation in
-// ROM (zero flash cost); native tests use the host's zlib. Both consume the
-// same raw DEFLATE bytes produced by the app. nRF52 builds carry no inflater
-// by design (no ROM miniz, and a 32 KB dictionary is too much next to the
-// radio), so they advertise no DEFLATE codec and refuse OP_LITERAL_Z. Other
-// firmware targets have no OTA slot, so their OTA ops are inert and need no
-// decompressor.
+// ROM (zero flash cost, 32 KiB window); native tests use the host's zlib.
+// Dual-slot nRF52 builds vendor uzlib's inflate-only tinflate.c (zlib
+// license, see uzlib-LICENSE.txt) behind a 4 KiB ring: the app must encode
+// streams for those nodes with windowBits=12, negotiated by the
+// OTA_CODEC_DEFLATE_4K status bit (older apps see no DEFLATE bit there and
+// keep sending raw literals, which still update the node). QSPI nRF52
+// builds carry no inflater and refuse OP_LITERAL_Z. Other firmware targets
+// have no OTA slot, so their OTA ops are inert and need no decompressor.
 #if defined(ESP32)
 #define OTA_HAS_INFLATER
 #include <rom/miniz.h>
@@ -33,6 +35,28 @@ struct ZInflater {
   tinfl_decompressor d;
   uint8_t* scratch;
   size_t dict_ofs = 0;   // write position in the 32 KB wrapping dictionary
+  bool done = false;
+};
+#elif defined(NRF52_OTA)
+#define OTA_HAS_INFLATER
+#define OTA_HAS_UZLIB_INFLATER
+#define OTA_NRF_Z_DICT_SIZE 4096u     // windowBits=12 ring; larger distances rejected
+#define OTA_NRF_Z_OUT_CHUNK 1024u     // emitted output chunk (scratch allocation)
+#define OTA_NRF_Z_PENDING_CAP 8192u   // unconsumed compressed-input tail cap
+#include "uzlib.h"
+// tinf_compat.h (pulled in by uzlib.h) renames fields such as readSource;
+// undo those macros so they cannot rename members of this file's classes.
+#undef readSource
+#undef destSize
+#undef destStart
+struct ZInflater {
+  uzlib_uncomp d;
+  uzlib_uncomp snap;       // rollback snapshot of d (see zFeed)
+  uint8_t* scratch = nullptr;    // OTA_NRF_Z_OUT_CHUNK output bytes
+  uint8_t* dict = nullptr;       // OTA_NRF_Z_DICT_SIZE ring
+  uint8_t* snap_dict = nullptr;  // rollback copy of dict
+  uint8_t* pending = nullptr;    // compressed input not yet consumed
+  size_t pending_len = 0;
   bool done = false;
 };
 #elif !defined(ARDUINO)
@@ -54,7 +78,35 @@ struct ZInflater {
 typedef bool (*ZEmit)(void* ctx, const uint8_t* data, size_t len);
 
 static ZInflater* zInit() {
-#ifdef OTA_HAS_INFLATER
+#ifdef OTA_HAS_UZLIB_INFLATER
+  auto* z = new ZInflater();
+  if (z == nullptr) return nullptr;
+  z->dict = (uint8_t*)malloc(OTA_NRF_Z_DICT_SIZE);
+  z->snap_dict = (uint8_t*)malloc(OTA_NRF_Z_DICT_SIZE);
+  z->scratch = (uint8_t*)malloc(OTA_NRF_Z_OUT_CHUNK);
+  z->pending = (uint8_t*)malloc(OTA_NRF_Z_PENDING_CAP);
+  if (z->dict == nullptr || z->snap_dict == nullptr ||
+      z->scratch == nullptr || z->pending == nullptr) {
+    free(z->dict);
+    free(z->snap_dict);
+    free(z->scratch);
+    free(z->pending);
+    delete z;
+    return nullptr;
+  }
+  memset(z->dict, 0, OTA_NRF_Z_DICT_SIZE);
+  memset(&z->d, 0, sizeof(z->d));
+  uzlib_init();
+  uzlib_uncompress_init(&z->d, z->dict, OTA_NRF_Z_DICT_SIZE);
+  z->d.source = nullptr;
+  z->d.source_limit = nullptr;
+  z->d.source_read_cb = nullptr;
+  z->d.dest_start = nullptr;
+  z->d.dest = nullptr;
+  z->d.dest_limit = nullptr;
+  z->d.checksum_type = TINF_CHKSUM_NONE;
+  return z;
+#elif defined(OTA_HAS_INFLATER)
   auto* z = new ZInflater();
   if (z == nullptr) return nullptr;
   // A DEFLATE window is up to 32 KB; both decoders need that much scratch.
@@ -101,6 +153,70 @@ static bool zFeed(ZInflater* z, const uint8_t* in, size_t in_len,
     if (chunk == 0 && out_left == 0) break;
   } while (in_ofs < in_len || st == TINFL_STATUS_HAS_MORE_OUTPUT);
   return true;
+#elif defined(OTA_HAS_UZLIB_INFLATER)
+  // uzlib cannot resume mid-symbol when a chunk ends: its bit reader
+  // would consume phantom zero bytes past the input. So each attempt to
+  // decode one output chunk snapshots the decoder state and the ring;
+  // an attempt that runs out of input (eof, or an error it caused) is
+  // rolled back whole and retried when the next chunk lands. Committed
+  // segments are the ones that filled the output chunk (or finished)
+  // without touching EOF. The pending tail therefore stays at a few
+  // hundred bytes for any well-formed stream; the cap only trips on a
+  // stream that cannot make progress. scratch_cap is the legacy 32768
+  // from the call sites and is deliberately not trusted: the uzlib
+  // branch owns its smaller output chunk.
+  (void)scratch_cap;
+  if (z == nullptr || scratch == nullptr ||
+      (in == nullptr && in_len > 0)) {
+    return false;
+  }
+  if (z->done) return false;  // stream finished; a new one starts via zInit
+  // Top up the pending tail and decode in turn, so one call accepts any
+  // chunk size: a rollback leaves the unconsumed tail in pending, and
+  // the loop refills it from this same call before giving up.
+  size_t in_off = 0;
+  while (!z->done) {
+    if (in_off < in_len) {
+      if (z->pending_len == OTA_NRF_Z_PENDING_CAP) return false;
+      size_t take = in_len - in_off;
+      const size_t room = OTA_NRF_Z_PENDING_CAP - z->pending_len;
+      if (take > room) take = room;
+      memcpy(z->pending + z->pending_len, in + in_off, take);
+      z->pending_len += take;
+      in_off += take;
+    }
+    z->snap = z->d;
+    memcpy(z->snap_dict, z->dict, OTA_NRF_Z_DICT_SIZE);
+    z->d.source = z->pending;
+    z->d.source_limit = z->pending + z->pending_len;
+    z->d.source_read_cb = nullptr;
+    z->d.eof = false;
+    z->d.dest_start = scratch;
+    z->d.dest = scratch;
+    z->d.dest_limit = scratch + OTA_NRF_Z_OUT_CHUNK;
+    const int rc = uzlib_uncompress(&z->d);
+    const size_t produced = (size_t)(z->d.dest - scratch);
+    const size_t consumed = (size_t)(z->d.source - z->pending);
+    if (rc < 0 || z->d.eof) {
+      if (!z->d.eof) return false;  // genuine data/dictionary error
+      z->d = z->snap;
+      memcpy(z->dict, z->snap_dict, OTA_NRF_Z_DICT_SIZE);
+      if (in_off < in_len) continue;  // refill from this call and retry
+      return more;  // ran out of input: wait for the next chunk, or fail if final
+    }
+    if (produced > 0 && !emit(ctx, scratch, produced)) return false;
+    if (consumed > 0 && consumed < z->pending_len) {
+      memmove(z->pending, z->pending + consumed, z->pending_len - consumed);
+    }
+    z->pending_len -= consumed;
+    if (rc == TINF_DONE) {
+      z->done = true;
+      break;
+    }
+    if (produced == 0 && consumed == 0) return false;  // no progress possible
+    if (in_off >= in_len && z->pending_len == 0) return more;
+  }
+  return true;
 #elif defined(OTA_HAS_INFLATER)
   z->s.next_in = const_cast<Bytef*>(in);
   z->s.avail_in = in_len;
@@ -125,7 +241,11 @@ static bool zFeed(ZInflater* z, const uint8_t* in, size_t in_len,
 
 static void zFree(ZInflater* z) {
   if (z == nullptr) return;
-#if defined(OTA_HAS_INFLATER) && !defined(ESP32)
+#if defined(OTA_HAS_UZLIB_INFLATER)
+  free(z->dict);
+  free(z->snap_dict);
+  free(z->pending);
+#elif defined(OTA_HAS_INFLATER) && !defined(ESP32)
   if (z->started) inflateEnd(&z->s);
 #endif
   free(z->scratch);
@@ -923,7 +1043,8 @@ uint32_t OtaUpdate::features() const {
   bits |= OTA_FEAT_SACK;
 #endif
 #ifdef OTA_HAS_INFLATER
-  bits |= OTA_FEAT_STREAM;  // needs the inflater; nRF52 builds have neither
+  bits |= OTA_FEAT_STREAM;  // needs an inflater (ESP32 ROM, host zlib, or
+                            // the vendored uzlib on dual-slot nRF52)
 #endif
   return bits;
 }
@@ -960,8 +1081,14 @@ size_t OtaUpdate::buildStatusReport(uint8_t* out) {
   putLe32(p + OTA_STATUS_SIZE_OFF, _size);
   putLe32(p + OTA_STATUS_WRITTEN_OFF, _written);
   putLe16(p + OTA_STATUS_EXPECT_OFF, _expect);
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-  // No inflater on nRF52: OP_LITERAL_Z is refused, so do not advertise it.
+#if defined(OTA_HAS_UZLIB_INFLATER)
+  // 4 KiB-window DEFLATE only (see OTA_CODEC_DEFLATE_4K): deliberately
+  // not the 32 KiB bit, so an older app keeps sending raw literals to
+  // these nodes instead of streams this ring would have to refuse.
+  p[OTA_STATUS_CODECS_OFF] =
+      _io == nullptr ? 0 : (OTA_CODEC_LZ124 | OTA_CODEC_DEFLATE_4K);
+#elif defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  // No inflater on QSPI nRF52: OP_LITERAL_Z is refused, so do not advertise it.
   p[OTA_STATUS_CODECS_OFF] = 0;
 #else
   p[OTA_STATUS_CODECS_OFF] =

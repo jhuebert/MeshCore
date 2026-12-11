@@ -324,13 +324,21 @@
 #define OTA_STATE_READY       2
 #define OTA_STATE_ERROR       3
 #define OTA_STATE_UNSUPPORTED 4
-// Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z.
+// Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z, with a
+// full 32 KiB window (ESP32 ROM miniz, host zlib).
 #define OTA_CODEC_DEFLATE  0x01
 // Bit in OP_STATUS_REPORT.codecs: OP_LITERAL_Z chunks up to the cipher-
 // boundary cap (OTA_LZ_MAX_DATA == 124) are accepted. Older firmware caps
 // at 120 and aborts staging on a larger chunk, so the app must not exceed
 // 120 unless this bit is set.
 #define OTA_CODEC_LZ124    0x02
+// Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z with a
+// 4 KiB window only (the vendored uzlib inflater on dual-slot nRF52).
+// Mutually exclusive with OTA_CODEC_DEFLATE: an app must encode streams
+// for such a node with windowBits=12, and must not treat this bit as
+// the 32 KiB DEFLATE bit. Older apps check only OTA_CODEC_DEFLATE, so
+// they keep sending raw literals to these nodes and updates still work.
+#define OTA_CODEC_DEFLATE_4K 0x04
 
 // OP_INFO_REPORT body size (before the OTA frame envelope: magic + op + crc)
 #define OTA_INFO_BODY      79           // wire_ver(1) + target(4) + slot(4) + max_literal(2) + features(4) + ver[32] + running sha256[32]
