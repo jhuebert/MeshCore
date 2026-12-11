@@ -33,7 +33,12 @@
  *
  * MeshCore alterations: dict_filled tracking (see uzlib.h), its
  * initialization in uzlib_uncompress_init, and the filled-length
- * distance check in tinf_inflate_block_data below.
+ * distance check in tinf_inflate_block_data below. Also MeshCore:
+ * negative-symbol rejection after tinf_decode_symbol (it returns
+ * TINF_DATA_ERROR on a >15-bit code overrun, which the checks below
+ * must not read as a literal or index dist_bits/dist_base with), and
+ * the code-length symbol range check in tinf_decode_trees. A cast in
+ * uzlib_uncompress_init lets the file also compile as C++ (host test).
  */
 
 #include <assert.h>
@@ -367,7 +372,10 @@ static int tinf_decode_trees(TINF_DATA *d, TINF_TREE *lt, TINF_TREE *dt)
          lbase = 11;
          break;
       default:
-         /* values 0-15 represent the actual code lengths */
+         /* values 0-15 represent the actual code lengths; anything
+            larger is a corrupted tree, and lengths[] feeds
+            tinf_build_tree's table[length] index */
+         if (sym > 15) return TINF_DATA_ERROR;
          lengths[num++] = sym;
          /* continue the for loop */
          continue;
@@ -419,6 +427,9 @@ static int tinf_inflate_block_data(TINF_DATA *d, TINF_TREE *lt, TINF_TREE *dt)
         if (d->eof) {
             return TINF_DATA_ERROR;
         }
+        if (sym < 0) {
+            return TINF_DATA_ERROR;
+        }
 
         /* literal byte */
         if (sym < 256) {
@@ -441,7 +452,7 @@ static int tinf_inflate_block_data(TINF_DATA *d, TINF_TREE *lt, TINF_TREE *dt)
         d->curlen = tinf_read_bits(d, length_bits[sym], length_base[sym]);
 
         dist = tinf_decode_symbol(d, dt);
-        if (dist >= 30) {
+        if (dist < 0 || dist >= 30) {
             return TINF_DATA_ERROR;
         }
 
@@ -560,7 +571,7 @@ void uzlib_uncompress_init(TINF_DATA *d, void *dict, unsigned int dictLen)
    d->bfinal = 0;
    d->btype = -1;
    d->dict_size = dictLen;
-   d->dict_ring = dict;
+   d->dict_ring = (unsigned char*)dict;
    d->dict_idx = 0;
    d->dict_filled = 0;
    d->curlen = 0;
