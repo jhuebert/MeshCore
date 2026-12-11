@@ -927,6 +927,41 @@ TEST(Radio2Cli, SetPresetAndStatus) {
   EXPECT_LE(strlen(reply), (size_t)CLI_REPLY_MAX - 1);
 }
 
+// The scanning line must stay short as counters grow digits: a cut at the reply
+// bound would lose the preset at the end, which other tools parse from status.
+TEST(Radio2Cli, ScanningStatusKeepsPresetWithLargeCounters) {
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  char reply[CLI_REPLY_MAX];
+
+  radio2CLI(r, false, false, "915,125,10,5", reply);
+  g_mock_millis += RADIO2_APPLY_DELAY_MS;
+  r.loop(&scheduler_fs, true);
+  ASSERT_TRUE(r.isScanning());
+
+  for (int i = 0; i < 200000; i++) {
+    r.noteRx(RADIO_PROFILE_PRIMARY);
+    r.noteRx(RADIO_PROFILE_SECONDARY);
+    r.noteTx(RADIO_PROFILE_PRIMARY);
+    r.noteTx(RADIO_PROFILE_SECONDARY);
+    r.noteBoth();
+  }
+  radio2CLI(r, false, false, "status", reply);
+  const char* preset = strstr(reply, "; preset=915,125,10,5");
+  ASSERT_NE(preset, nullptr) << reply;
+  EXPECT_STREQ(preset, "; preset=915,125,10,5");
+  EXPECT_EQ(strstr(reply, "..."), nullptr) << reply;
+  EXPECT_LE(strlen(reply), (size_t)139) << reply;
+  EXPECT_EQ(strstr(reply, "lossy"), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "split="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "nf="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "sw="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "bdrop="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "drop="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "abrt="), nullptr) << reply;
+}
+
 TEST(Radio2Cli, PolicyAndAdvert) {
   FakeDevice dev;
   Radio2 r(dev);

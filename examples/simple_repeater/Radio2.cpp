@@ -652,31 +652,22 @@ static void radio2Status(Radio2& r, char* reply) {
   }
 
   Radio2Timing t;
-  bool usable = r.timing(&t);
-  unsigned pct = 50;
-  if (usable) {
-    uint32_t total = t.primary_visit_us + t.secondary_visit_us;
-    if (total > 0) pct = (unsigned)((uint64_t)t.primary_visit_us * 100 / total);
-  }
+  r.timing(&t);
 
+  // Keep this line short: it is cut to CLI_REPLY_MAX, and the preset at the end
+  // must survive on long-uptime nodes whose counters have grown digits.
   char line[256];
   CliBuf buf(line, sizeof(line));
   buf.add("on");
   if (r.hasPendingApply()) buf.add("; apply=pending");
   buf.add("; at=%s", r.currentProfile() == RADIO_PROFILE_SECONDARY ? "radio2" : "primary");
   buf.add("; mode=%s", t.active_mode ? "active" : "idle");
-  if (t.secondary_lossy) buf.add("; lossy");
-  buf.add("; split=%u/%u", pct, 100 - pct);
-  buf.add("; nf=%d", r.getNoiseFloor());
-  buf.add("; sw=%lu; swf=%lu", (unsigned long)r.getSwitchCount(),
-          (unsigned long)r.getSwitchErrors());
+  buf.add("; swf=%lu", (unsigned long)r.getSwitchErrors());
   buf.add("; rx=%lu/%lu", (unsigned long)r.getRxPrimary(),
           (unsigned long)r.getRxSecondary());
   buf.add("; tx=%lu/%lu", (unsigned long)r.getTxPrimary(),
           (unsigned long)r.getTxSecondary());
-  buf.add("; both=%lu; bdrop=%lu; drop=%lu; abrt=%lu", (unsigned long)r.getBoth(),
-          (unsigned long)r.getBothDrop(), (unsigned long)r.getPolicyDrop(),
-          (unsigned long)r.getAborts());
+  buf.add("; both=%lu", (unsigned long)r.getBoth());
   buf.add("; preset=%s", preset);
   cliCutReply(reply, CLI_REPLY_MAX, line);
 }
