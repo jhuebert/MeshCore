@@ -505,7 +505,7 @@ presets.
 The battery gate and fleet behaviour are unchanged:
 
 - a policy `drop` is a deliberate routing decision, checked before the battery
-  gate and the forwarding filter check, and counted as a policy drop. Decrypted
+  gate and the forwarding filter check. Decrypted
   group content still passes through the filter’s content rules (the same as
   stock), and fleet jobs still run;
 - fleet-channel group traffic still relays while the battery gate is suspended;

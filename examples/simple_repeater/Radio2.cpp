@@ -240,13 +240,12 @@ bool Radio2::timing(Radio2Timing* out) const {
   profileTiming(primary, capture_symbols, &out->primary_capture_us, &out->primary_bound_us);
   profileTiming(secondary, capture_symbols, &out->secondary_capture_us, &out->secondary_bound_us);
 
-  out->usable = out->secondary_capture_us <= out->primary_bound_us &&
-                out->primary_capture_us <= out->secondary_bound_us;
   out->active_mode = usesActiveMode();
   out->primary_visit_us = primaryVisitUs(*out);
   out->secondary_visit_us = secondaryVisitUs(*out);
   out->secondary_max_airtime_us = profileMaxAirtimeUs(secondary);
-  return out->usable;
+  return out->secondary_capture_us <= out->primary_bound_us &&
+         out->primary_capture_us <= out->secondary_bound_us;
 }
 
 bool Radio2::usesActiveMode() const {

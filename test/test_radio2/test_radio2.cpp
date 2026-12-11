@@ -336,7 +336,6 @@ TEST(Radio2Timing, KnownPresetMath) {
   EXPECT_EQ(t.secondary_capture_us, 49152u);
   EXPECT_EQ(t.primary_bound_us, 73920u);
   EXPECT_EQ(t.secondary_bound_us, 73920u);
-  EXPECT_TRUE(t.usable);
 }
 
 TEST(Radio2Timing, UserPairOnSx126x) {

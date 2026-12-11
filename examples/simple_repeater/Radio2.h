@@ -52,7 +52,6 @@ struct Radio2Profile {
 };
 
 struct Radio2Timing {
-  bool usable;
   bool active_mode;
   uint32_t primary_capture_us;
   uint32_t secondary_capture_us;
