@@ -90,14 +90,15 @@
 //   OP_STATUS      0x10          structured session/status/capability query
 //   OP_STATUS_REPORT 0x11        identity block + session id + progress +
 //                              codec mask + a length-prefixed TLV extension
+//                              block. Answered in every state, like OP_INFO.
 //   OP_ASK_SACK    0x14          like OP_ASK, answered with OP_SACK_REPORT
-//                              (only when OTA_FEAT_SACK is advertised)
+//                              (only when OTA_FEAT_SACK is advertised, and
+//                              only while a session is staged or ready)
 //   OP_SACK_REPORT 0x15 next_expected:u16 held:u32 depth:u8
 //                              (repeater → app, inside RESPONSE). Bit i of
 //                              `held` set = seq next_expected+1+i is buffered;
 //                              depth = how many ops past next_expected the
 //                              node will buffer (bits at or past it are 0)
-//                              block. Answered in every state, like OP_INFO.
 //   OP_PING        0x12 payload[1..16]  echo the payload back over the same
 //                              REQ/RESPONSE path (any state, read-only)
 //   OP_PING_REPORT 0x13 payload[...]
@@ -168,7 +169,8 @@
 // Ops are applied strictly in order: an op applies only when seq ==
 // next_expected. Without OTA_FEAT_SACK anything else is dropped and the app's
 // recovery from a lost op is "re-send from next_expected". With it, a stream
-// op (COPY, LITERAL, LITERAL_Z, END) up to OTA_SACK_DEPTH seqs ahead is held in
+// op (COPY, LITERAL, LITERAL_Z, STREAM_CHUNK, END) up to OTA_SACK_DEPTH seqs
+// ahead is held in
 // RAM and applied, in order, as soon as the gap before it fills; OP_SACK_REPORT
 // tells the app which ones are held, so it re-sends only the missing seqs. On a
 // lossy relay that turns one lost op from "the rest of the window again" into

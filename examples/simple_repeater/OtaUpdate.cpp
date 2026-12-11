@@ -37,9 +37,10 @@ struct ZInflater {
   size_t dict_ofs = 0;   // write position in the 32 KB wrapping dictionary
   bool done = false;
 };
-#elif defined(NRF52_OTA)
+#elif defined(NRF52_OTA) || defined(OTA_HOST_UZLIB)
 #define OTA_HAS_INFLATER
-#define OTA_HAS_UZLIB_INFLATER
+#define OTA_HAS_UZLIB_INFLATER  // OTA_HOST_UZLIB: the native_ota_uzlib test
+                                // env compiles this branch on the host
 #define OTA_NRF_Z_DICT_SIZE 4096u     // windowBits=12 ring; larger distances rejected
 #define OTA_NRF_Z_OUT_CHUNK 1024u     // emitted output chunk (scratch allocation)
 #define OTA_NRF_Z_PENDING_CAP 8192u   // unconsumed compressed-input tail cap
@@ -1423,12 +1424,19 @@ bool OtaUpdate::holdOp(uint16_t seq, uint8_t op, const uint8_t* body, uint16_t b
   const uint16_t ahead = (uint16_t)(seq - _expect);   // wraps for seqs behind _expect
   if (ahead == 0 || ahead > OTA_SACK_DEPTH) return false;
   // Only the stream ops the in-order path knows; anything else would abort the
-  // session there, and must not be kept around to do it later.
-  if (op != OTA_OP_COPY && op != OTA_OP_LITERAL && op != OTA_OP_LITERAL_Z &&
-      op != OTA_OP_STREAM_CHUNK && op != OTA_OP_END) return false;
+  // session there, and must not be kept around to do it later. The compressed
+  // ops are held only where an inflater exists to apply them.
+  if (op != OTA_OP_COPY && op != OTA_OP_LITERAL && op != OTA_OP_END) {
+#ifdef OTA_HAS_INFLATER
+    if (op != OTA_OP_LITERAL_Z && op != OTA_OP_STREAM_CHUNK) return false;
+#else
+    return false;
+#endif
+  }
   if (body_len > sizeof(_held[0].body)) return false;
+  // A re-send of a seq already held overwrites it (last wins): a held op has
+  // applied nothing yet, so the newest copy is the sender's current intent.
   HeldOp& h = _held[seq % OTA_SACK_DEPTH];
-  if (h.used && h.seq == seq) return true;   // a re-send of one already held
   h.used = true;
   h.op = op;
   h.seq = seq;
@@ -1496,7 +1504,7 @@ void OtaUpdate::handleStart(const uint8_t* body, uint16_t len) {
 void OtaUpdate::applyOp(const uint8_t* body, uint16_t body_len, uint8_t op) {
   switch (op) {
     case OTA_OP_COPY:
-      if (_stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
+      if (_inflater != nullptr || _stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
       if (body_len != 6) { abortStaging(OTA_ERR_BOUNDS); return; }
       applyCopy(le32(body), le16(body + 4));
       return;
@@ -1527,6 +1535,7 @@ void OtaUpdate::applyOp(const uint8_t* body, uint16_t body_len, uint8_t op) {
         if (!_io->endWrite()) { abortStaging(OTA_ERR_END); return; }
       }
       _state = State::Ready;
+      clearHeld();   // ops held past END have no session left to drain into
       return;
     default:
       abortStaging(OTA_ERR_BOUNDS);   // unknown op in the stream
@@ -1573,6 +1582,11 @@ bool OtaUpdate::zEmit(void* ctx, const uint8_t* data, size_t len) {
 }
 
 void OtaUpdate::applyLiteralZ(const uint8_t* body, uint16_t body_len) {
+#ifndef OTA_HAS_INFLATER
+  (void)body; (void)body_len;
+  abortStaging(OTA_ERR_COMPRESS);   // no inflater on this build: refuse fast
+  return;
+#else
   if (_stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
   if (body_len < 8) { abortStaging(OTA_ERR_BOUNDS); return; }
   const uint32_t orig_len = le32(body);
@@ -1625,6 +1639,7 @@ void OtaUpdate::applyLiteralZ(const uint8_t* body, uint16_t body_len) {
     }
     closeInflater();
   }
+#endif  // OTA_HAS_INFLATER
 }
 
 void OtaUpdate::closeStream() {
@@ -1649,6 +1664,11 @@ bool OtaUpdate::streamEmit(void* ctx, const uint8_t* data, size_t len) {
 }
 
 void OtaUpdate::applyStreamChunk(const uint8_t* body, uint16_t body_len) {
+#ifndef OTA_HAS_INFLATER
+  (void)body; (void)body_len;
+  abortStaging(OTA_ERR_COMPRESS);   // no inflater: refuse before buffering
+  return;
+#else
   if (_inflater != nullptr) { abortStaging(OTA_ERR_COMPRESS); return; }
   if (body_len < 8) { abortStaging(OTA_ERR_BOUNDS); return; }
   const uint32_t orig_len = le32(body);
@@ -1719,6 +1739,7 @@ void OtaUpdate::applyStreamChunk(const uint8_t* body, uint16_t body_len) {
   }
   closeStream();  // the block is consumed; its tokens apply below
   applyStreamBlock(_stream_plain, ctx.len);
+#endif  // OTA_HAS_INFLATER
 }
 
 void OtaUpdate::applyStreamBlock(const uint8_t* plain, uint32_t len) {
