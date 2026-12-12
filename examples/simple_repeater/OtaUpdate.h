@@ -91,9 +91,36 @@
 //   OP_STATUS_REPORT 0x11        identity block + session id + progress +
 //                              codec mask + a length-prefixed TLV extension
 //                              block. Answered in every state, like OP_INFO.
+//   OP_ASK_SACK    0x14          like OP_ASK, answered with OP_SACK_REPORT
+//                              (only when OTA_FEAT_SACK is advertised, and
+//                              only while a session is staged or ready)
+//   OP_SACK_REPORT 0x15 next_expected:u16 held:u32 depth:u8
+//                              (repeater → app, inside RESPONSE). Bit i of
+//                              `held` set = seq next_expected+1+i is buffered;
+//                              depth = how many ops past next_expected the
+//                              node will buffer (bits at or past it are 0)
 //   OP_PING        0x12 payload[1..16]  echo the payload back over the same
 //                              REQ/RESPONSE path (any state, read-only)
 //   OP_PING_REPORT 0x13 payload[...]
+//   OP_STREAM_CHUNK 0x16 orig_len:u32 comp_len:u16 flags:u8 data[comp chunk]
+//                              one chunk of a block-atomic delta stream: the
+//                              same chunk framing as OP_LITERAL_Z (flags
+//                              bit0 = first chunk of a block, bit1 = last,
+//                              bits 2..4 codec 0 = raw DEFLATE), but the
+//                              inflated block is a token program, not image
+//                              bytes. Tokens apply in order to the staged
+//                              slot exactly like the ops they replace:
+//                                COPY  0xFF base_off:u32 len:u16
+//                                PATCH 0xFE base_off:u32 len:u16 run_count:u8
+//                                      (pos:u16 len:u16 bytes)×run_count
+//                                LIT   0x00 len:u16 bytes
+//                              PATCH overlays its runs (sorted by pos,
+//                              relative to the token start) on the base
+//                              slice. Nothing is written until the whole
+//                              block (≤ OTA_STREAM_BLOCK_MAX plain bytes)
+//                              has inflated. Advertised as OTA_FEAT_STREAM;
+//                              nodes without it drop the op unanswered (and
+//                              abort staging if it arrives inside a stream).
 //
 // Stability contract (this is what lets the format live for years):
 //   - Unknown ops and unknown OP_INFO bodies are dropped silently.
@@ -139,10 +166,15 @@
 // The inner CRC stays on the OP_* frames: it lets the engine reject a
 // mangled frame before touching flash, without trusting the carrier.
 //
-// Ops are strictly in order: an op applies only when seq == next_expected;
-// anything else is dropped. DIRECT routing delivers in order per path, so
-// this costs nothing on the wire and no reassembly buffer is needed. The
-// app's recovery from a lost op is "re-send from next_expected".
+// Ops are applied strictly in order: an op applies only when seq ==
+// next_expected. Without OTA_FEAT_SACK anything else is dropped and the app's
+// recovery from a lost op is "re-send from next_expected". With it, a stream
+// op (COPY, LITERAL, LITERAL_Z, STREAM_CHUNK, END) up to OTA_SACK_DEPTH seqs
+// ahead is held in
+// RAM and applied, in order, as soon as the gap before it fills; OP_SACK_REPORT
+// tells the app which ones are held, so it re-sends only the missing seqs. On a
+// lossy relay that turns one lost op from "the rest of the window again" into
+// "that op again". Nothing reaches flash out of order either way.
 //
 // The report frame comes back through the stock REQ reply routing (the client's
 // stored out_path, or a flood when none is known), exactly like a status
@@ -213,7 +245,34 @@
 #define OTA_OP_STATUS_REPORT 0x11
 #define OTA_OP_PING       0x12
 #define OTA_OP_PING_REPORT 0x13
-#define OTA_LZ_MAX_DATA  120           // ≤ the companion's 176-byte frame
+#define OTA_OP_ASK_SACK   0x14
+#define OTA_OP_SACK_REPORT 0x15
+#define OTA_OP_STREAM_CHUNK 0x16
+// Delta-stream block limits: a block is at most 4 KiB of token plaintext,
+// carried as at most 8 KiB compressed (DEFLATE worst case is a stored block
+// a few bytes over the plain size; the cap trips only on a hostile header).
+#define OTA_STREAM_BLOCK_MAX 4096
+#define OTA_STREAM_COMP_CAP  8192
+// Token markers inside an inflated stream block.
+#define OTA_TOK_LIT   0x00
+#define OTA_TOK_PATCH 0xFE
+#define OTA_TOK_COPY  0xFF
+#define OTA_SACK_REPORT_LEN (3 + 2 + 4 + 1 + 2)
+
+// Selective acknowledgement: how many ops past next_expected the node holds
+// in RAM (each slot keeps one op body, ~180 bytes). 0 builds the feature out.
+// The held bitmap is 32 bits wide, so the depth is capped there.
+#ifndef OTA_SACK_DEPTH
+#define OTA_SACK_DEPTH 16
+#endif
+#if OTA_SACK_DEPTH > 32
+#error "OTA_SACK_DEPTH is reported in a 32-bit bitmap: 32 at most"
+#endif
+#define OTA_LZ_MAX_DATA  124           // ≤ the companion's 176-byte frame; 124
+                                       // data bytes land the REQ plaintext on
+                                       // exactly 144 bytes (a 16-byte cipher
+                                       // block boundary), so raising the cap
+                                       // from 120 costs no extra airtime
 #define OTA_LZ_START     0x01
 #define OTA_LZ_END       0x02
 // Bits 2..4 of OP_LITERAL_Z.flags carry a codec id; 0 is raw DEFLATE, which is
@@ -238,6 +297,8 @@
 #define OTA_FEAT_PING      0x00000020   // OP_PING is implemented
 #define OTA_FEAT_ONLINE_FETCH 0x00000040 // local staging from a release download
 #define OTA_FEAT_WIFI_OTA 0x00000080     // LoRa OTA ops served over WiFi HTTP
+#define OTA_FEAT_SACK     0x00000100     // OP_ASK_SACK / out-of-order buffering
+#define OTA_FEAT_STREAM   0x00000200     // OP_STREAM_CHUNK delta-stream blocks
 
 // Online OTA is observer-only firmware. The local staging API itself is
 // Arduino-free and host-tested; the advertised bit follows the real build.
@@ -265,8 +326,21 @@
 #define OTA_STATE_READY       2
 #define OTA_STATE_ERROR       3
 #define OTA_STATE_UNSUPPORTED 4
-// Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z.
+// Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z, with a
+// full 32 KiB window (ESP32 ROM miniz, host zlib).
 #define OTA_CODEC_DEFLATE  0x01
+// Bit in OP_STATUS_REPORT.codecs: OP_LITERAL_Z chunks up to the cipher-
+// boundary cap (OTA_LZ_MAX_DATA == 124) are accepted. Older firmware caps
+// at 120 and aborts staging on a larger chunk, so the app must not exceed
+// 120 unless this bit is set.
+#define OTA_CODEC_LZ124    0x02
+// Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z with a
+// 4 KiB window only (the vendored uzlib inflater on dual-slot nRF52).
+// Mutually exclusive with OTA_CODEC_DEFLATE: an app must encode streams
+// for such a node with windowBits=12, and must not treat this bit as
+// the 32 KiB DEFLATE bit. Older apps check only OTA_CODEC_DEFLATE, so
+// they keep sending raw literals to these nodes and updates still work.
+#define OTA_CODEC_DEFLATE_4K 0x04
 
 // OP_INFO_REPORT body size (before the OTA frame envelope: magic + op + crc)
 #define OTA_INFO_BODY      79           // wire_ver(1) + target(4) + slot(4) + max_literal(2) + features(4) + ver[32] + running sha256[32]
@@ -478,6 +552,18 @@ private:
   uint8_t _err = OTA_ERR_NONE;
   PendingArm _pending;
   uint16_t _expect = 1;                     // next seq to apply (OP_START = 0)
+#if OTA_SACK_DEPTH > 0
+  // Ops that arrived ahead of _expect, slot = seq % OTA_SACK_DEPTH. Seqs held
+  // are always in (_expect, _expect + OTA_SACK_DEPTH], so no two share a slot.
+  struct HeldOp {
+    bool used;
+    uint8_t op;
+    uint16_t seq;
+    uint16_t len;
+    uint8_t body[OTA_MAX_LITERAL + 2];   // the largest op body: OP_LITERAL
+  };
+  HeldOp _held[OTA_SACK_DEPTH] = {};
+#endif
   // Random per-arm id reported by OP_STATUS: lets an app tell a phone restart
   // (same session still staged) from a repeater restart (staged bytes orphaned).
   uint32_t _session_id = 0;
@@ -491,6 +577,15 @@ private:
   uint32_t _zin_orig_total = 0;
   uint32_t _zin_stream_start = 0;       // staged offset when the stream began
   uint32_t _zin_comp_left = 0;          // compressed bytes still expected
+  // Delta-stream block being assembled (OP_STREAM_CHUNK). Buffers are
+  // allocated lazily on the first block-start and kept for the node's life;
+  // _stream_open says a block is between its START and END chunks.
+  uint8_t* _stream_buf = nullptr;       // compressed block, OTA_STREAM_COMP_CAP
+  uint8_t* _stream_plain = nullptr;     // inflated block, OTA_STREAM_BLOCK_MAX
+  uint32_t _stream_comp_got = 0;
+  uint32_t _stream_comp_total = 0;
+  uint32_t _stream_orig_total = 0;
+  bool _stream_open = false;
   uint8_t _running_sha[32] = {0};
   bool _running_sha_valid = false;
   uint32_t _running_len = 0;                // image length (header + digest)
@@ -551,10 +646,25 @@ private:
   void applyCopy(uint32_t base_off, uint16_t len);
   void applyLiteral(const uint8_t* data, uint16_t len);
   void applyLiteralZ(const uint8_t* body, uint16_t body_len);
+  void applyStreamChunk(const uint8_t* body, uint16_t body_len);
+  void applyStreamBlock(const uint8_t* plain, uint32_t len);
+  // Validate then apply one PATCH token's runs; returns run bytes consumed
+  // (0 when the token was malformed and staging was aborted).
+  uint32_t applyPatch(uint32_t base_off, uint16_t len, const uint8_t* runs,
+                      uint32_t runs_avail, uint8_t run_count);
+  void closeStream();                   // abandon any open stream block
   void closeInflater();                 // free the streaming decompressor
   static bool zEmit(void* ctx, const uint8_t* data, size_t len);
+  static bool streamEmit(void* ctx, const uint8_t* data, size_t len);
   uint32_t ownTargetId() const;
   void sendReport(uint8_t* out);
+  // OP_SACK_REPORT: next_expected, the held bitmap and the buffer depth.
+  size_t buildSackReport(uint8_t* out);
+  // Apply one in-order stream op, then any held ops it unblocks.
+  void applyInOrder(const uint8_t* body, uint16_t body_len, uint8_t op);
+  // Keep an op that arrived ahead of _expect. Returns false if it cannot be held.
+  bool holdOp(uint16_t seq, uint8_t op, const uint8_t* body, uint16_t body_len);
+  void clearHeld();
   bool sendHealthProbe();
   void rollbackToPrevious(const char* why);
   bool writePend();

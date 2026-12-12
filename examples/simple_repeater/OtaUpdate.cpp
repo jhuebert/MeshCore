@@ -20,12 +20,14 @@
 #endif
 
 // Streaming raw-DEFLATE decompressor. ESP32 uses the miniz implementation in
-// ROM (zero flash cost); native tests use the host's zlib. Both consume the
-// same raw DEFLATE bytes produced by the app. nRF52 builds carry no inflater
-// by design (no ROM miniz, and a 32 KB dictionary is too much next to the
-// radio), so they advertise no DEFLATE codec and refuse OP_LITERAL_Z. Other
-// firmware targets have no OTA slot, so their OTA ops are inert and need no
-// decompressor.
+// ROM (zero flash cost, 32 KiB window); native tests use the host's zlib.
+// Dual-slot nRF52 builds vendor uzlib's inflate-only tinflate.c (zlib
+// license, see uzlib-LICENSE.txt) behind a 4 KiB ring: the app must encode
+// streams for those nodes with windowBits=12, negotiated by the
+// OTA_CODEC_DEFLATE_4K status bit (older apps see no DEFLATE bit there and
+// keep sending raw literals, which still update the node). QSPI nRF52
+// builds carry no inflater and refuse OP_LITERAL_Z. Other firmware targets
+// have no OTA slot, so their OTA ops are inert and need no decompressor.
 #if defined(ESP32)
 #define OTA_HAS_INFLATER
 #include <rom/miniz.h>
@@ -33,6 +35,29 @@ struct ZInflater {
   tinfl_decompressor d;
   uint8_t* scratch;
   size_t dict_ofs = 0;   // write position in the 32 KB wrapping dictionary
+  bool done = false;
+};
+#elif defined(NRF52_OTA) || defined(OTA_HOST_UZLIB)
+#define OTA_HAS_INFLATER
+#define OTA_HAS_UZLIB_INFLATER  // OTA_HOST_UZLIB: the native_ota_uzlib test
+                                // env compiles this branch on the host
+#define OTA_NRF_Z_DICT_SIZE 4096u     // windowBits=12 ring; larger distances rejected
+#define OTA_NRF_Z_OUT_CHUNK 1024u     // emitted output chunk (scratch allocation)
+#define OTA_NRF_Z_PENDING_CAP 8192u   // unconsumed compressed-input tail cap
+#include "uzlib.h"
+// tinf_compat.h (pulled in by uzlib.h) renames fields such as readSource;
+// undo those macros so they cannot rename members of this file's classes.
+#undef readSource
+#undef destSize
+#undef destStart
+struct ZInflater {
+  uzlib_uncomp d;
+  uzlib_uncomp snap;       // rollback snapshot of d (see zFeed)
+  uint8_t* scratch = nullptr;    // OTA_NRF_Z_OUT_CHUNK output bytes
+  uint8_t* dict = nullptr;       // OTA_NRF_Z_DICT_SIZE ring
+  uint8_t* snap_dict = nullptr;  // rollback copy of dict
+  uint8_t* pending = nullptr;    // compressed input not yet consumed
+  size_t pending_len = 0;
   bool done = false;
 };
 #elif !defined(ARDUINO)
@@ -54,7 +79,35 @@ struct ZInflater {
 typedef bool (*ZEmit)(void* ctx, const uint8_t* data, size_t len);
 
 static ZInflater* zInit() {
-#ifdef OTA_HAS_INFLATER
+#ifdef OTA_HAS_UZLIB_INFLATER
+  auto* z = new ZInflater();
+  if (z == nullptr) return nullptr;
+  z->dict = (uint8_t*)malloc(OTA_NRF_Z_DICT_SIZE);
+  z->snap_dict = (uint8_t*)malloc(OTA_NRF_Z_DICT_SIZE);
+  z->scratch = (uint8_t*)malloc(OTA_NRF_Z_OUT_CHUNK);
+  z->pending = (uint8_t*)malloc(OTA_NRF_Z_PENDING_CAP);
+  if (z->dict == nullptr || z->snap_dict == nullptr ||
+      z->scratch == nullptr || z->pending == nullptr) {
+    free(z->dict);
+    free(z->snap_dict);
+    free(z->scratch);
+    free(z->pending);
+    delete z;
+    return nullptr;
+  }
+  memset(z->dict, 0, OTA_NRF_Z_DICT_SIZE);
+  memset(&z->d, 0, sizeof(z->d));
+  uzlib_init();
+  uzlib_uncompress_init(&z->d, z->dict, OTA_NRF_Z_DICT_SIZE);
+  z->d.source = nullptr;
+  z->d.source_limit = nullptr;
+  z->d.source_read_cb = nullptr;
+  z->d.dest_start = nullptr;
+  z->d.dest = nullptr;
+  z->d.dest_limit = nullptr;
+  z->d.checksum_type = TINF_CHKSUM_NONE;
+  return z;
+#elif defined(OTA_HAS_INFLATER)
   auto* z = new ZInflater();
   if (z == nullptr) return nullptr;
   // A DEFLATE window is up to 32 KB; both decoders need that much scratch.
@@ -101,6 +154,70 @@ static bool zFeed(ZInflater* z, const uint8_t* in, size_t in_len,
     if (chunk == 0 && out_left == 0) break;
   } while (in_ofs < in_len || st == TINFL_STATUS_HAS_MORE_OUTPUT);
   return true;
+#elif defined(OTA_HAS_UZLIB_INFLATER)
+  // uzlib cannot resume mid-symbol when a chunk ends: its bit reader
+  // would consume phantom zero bytes past the input. So each attempt to
+  // decode one output chunk snapshots the decoder state and the ring;
+  // an attempt that runs out of input (eof, or an error it caused) is
+  // rolled back whole and retried when the next chunk lands. Committed
+  // segments are the ones that filled the output chunk (or finished)
+  // without touching EOF. The pending tail therefore stays at a few
+  // hundred bytes for any well-formed stream; the cap only trips on a
+  // stream that cannot make progress. scratch_cap is the legacy 32768
+  // from the call sites and is deliberately not trusted: the uzlib
+  // branch owns its smaller output chunk.
+  (void)scratch_cap;
+  if (z == nullptr || scratch == nullptr ||
+      (in == nullptr && in_len > 0)) {
+    return false;
+  }
+  if (z->done) return false;  // stream finished; a new one starts via zInit
+  // Top up the pending tail and decode in turn, so one call accepts any
+  // chunk size: a rollback leaves the unconsumed tail in pending, and
+  // the loop refills it from this same call before giving up.
+  size_t in_off = 0;
+  while (!z->done) {
+    if (in_off < in_len) {
+      if (z->pending_len == OTA_NRF_Z_PENDING_CAP) return false;
+      size_t take = in_len - in_off;
+      const size_t room = OTA_NRF_Z_PENDING_CAP - z->pending_len;
+      if (take > room) take = room;
+      memcpy(z->pending + z->pending_len, in + in_off, take);
+      z->pending_len += take;
+      in_off += take;
+    }
+    z->snap = z->d;
+    memcpy(z->snap_dict, z->dict, OTA_NRF_Z_DICT_SIZE);
+    z->d.source = z->pending;
+    z->d.source_limit = z->pending + z->pending_len;
+    z->d.source_read_cb = nullptr;
+    z->d.eof = false;
+    z->d.dest_start = scratch;
+    z->d.dest = scratch;
+    z->d.dest_limit = scratch + OTA_NRF_Z_OUT_CHUNK;
+    const int rc = uzlib_uncompress(&z->d);
+    const size_t produced = (size_t)(z->d.dest - scratch);
+    const size_t consumed = (size_t)(z->d.source - z->pending);
+    if (rc < 0 || z->d.eof) {
+      if (!z->d.eof) return false;  // genuine data/dictionary error
+      z->d = z->snap;
+      memcpy(z->dict, z->snap_dict, OTA_NRF_Z_DICT_SIZE);
+      if (in_off < in_len) continue;  // refill from this call and retry
+      return more;  // ran out of input: wait for the next chunk, or fail if final
+    }
+    if (produced > 0 && !emit(ctx, scratch, produced)) return false;
+    if (consumed > 0 && consumed < z->pending_len) {
+      memmove(z->pending, z->pending + consumed, z->pending_len - consumed);
+    }
+    z->pending_len -= consumed;
+    if (rc == TINF_DONE) {
+      z->done = true;
+      break;
+    }
+    if (produced == 0 && consumed == 0) return false;  // no progress possible
+    if (in_off >= in_len && z->pending_len == 0) return more;
+  }
+  return true;
 #elif defined(OTA_HAS_INFLATER)
   z->s.next_in = const_cast<Bytef*>(in);
   z->s.avail_in = in_len;
@@ -125,7 +242,11 @@ static bool zFeed(ZInflater* z, const uint8_t* in, size_t in_len,
 
 static void zFree(ZInflater* z) {
   if (z == nullptr) return;
-#if defined(OTA_HAS_INFLATER) && !defined(ESP32)
+#if defined(OTA_HAS_UZLIB_INFLATER)
+  free(z->dict);
+  free(z->snap_dict);
+  free(z->pending);
+#elif defined(OTA_HAS_INFLATER) && !defined(ESP32)
   if (z->started) inflateEnd(&z->s);
 #endif
   free(z->scratch);
@@ -756,7 +877,13 @@ static void otaLog(const char* line) {
 // --------------------------------------------------------------- session
 
 OtaUpdate::OtaUpdate() = default;
-OtaUpdate::~OtaUpdate() { resetSession(); }
+OtaUpdate::~OtaUpdate() {
+  resetSession();
+  free(_stream_buf);
+  free(_stream_plain);
+  _stream_buf = nullptr;
+  _stream_plain = nullptr;
+}
 void OtaUpdate::begin(FILESYSTEM* fs, BatteryGate* gate, mesh::MainBoard* board, const char* firmware_version, mesh::RNG* rng) {
   _fs = fs;
   _gate = gate;
@@ -847,6 +974,7 @@ void OtaUpdate::onTxResult(const mesh::Packet* pkt, bool ok) {
 
 void OtaUpdate::resetSession() {
   closeInflater();
+  closeStream();
   if (_io != nullptr) _io->abortWrite();
   _state = State::Idle;
   _err = OTA_ERR_NONE;
@@ -855,6 +983,7 @@ void OtaUpdate::resetSession() {
   _expect = 1;
   _session_id = 0;
   _local_source = false;
+  clearHeld();
 }
 
 void OtaUpdate::abortStaging(uint8_t err) {
@@ -872,6 +1001,7 @@ void OtaUpdate::armSession(uint32_t size, const uint8_t sha[32]) {
   _size = size;
   _written = 0;
   _expect = 1;
+  clearHeld();
   _session_id = 0;
   if (_rng != nullptr) {
     _rng->random((uint8_t*)&_session_id, sizeof(_session_id));
@@ -910,6 +1040,13 @@ uint32_t OtaUpdate::features() const {
 #ifdef OTA_HAS_WIFI_OTA
   bits |= OTA_FEAT_WIFI_OTA;
 #endif
+#if OTA_SACK_DEPTH > 0
+  bits |= OTA_FEAT_SACK;
+#endif
+#ifdef OTA_HAS_INFLATER
+  bits |= OTA_FEAT_STREAM;  // needs an inflater (ESP32 ROM, host zlib, or
+                            // the vendored uzlib on dual-slot nRF52)
+#endif
   return bits;
 }
 
@@ -945,11 +1082,18 @@ size_t OtaUpdate::buildStatusReport(uint8_t* out) {
   putLe32(p + OTA_STATUS_SIZE_OFF, _size);
   putLe32(p + OTA_STATUS_WRITTEN_OFF, _written);
   putLe16(p + OTA_STATUS_EXPECT_OFF, _expect);
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-  // No inflater on nRF52: OP_LITERAL_Z is refused, so do not advertise it.
+#if defined(OTA_HAS_UZLIB_INFLATER)
+  // 4 KiB-window DEFLATE only (see OTA_CODEC_DEFLATE_4K): deliberately
+  // not the 32 KiB bit, so an older app keeps sending raw literals to
+  // these nodes instead of streams this ring would have to refuse.
+  p[OTA_STATUS_CODECS_OFF] =
+      _io == nullptr ? 0 : (OTA_CODEC_LZ124 | OTA_CODEC_DEFLATE_4K);
+#elif defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  // No inflater on QSPI nRF52: OP_LITERAL_Z is refused, so do not advertise it.
   p[OTA_STATUS_CODECS_OFF] = 0;
 #else
-  p[OTA_STATUS_CODECS_OFF] = _io == nullptr ? 0 : OTA_CODEC_DEFLATE;
+  p[OTA_STATUS_CODECS_OFF] =
+      _io == nullptr ? 0 : (OTA_CODEC_DEFLATE | OTA_CODEC_LZ124);
 #endif
   putLe16(p + OTA_STATUS_EXT_LEN_OFF, 0);
   return finishReport(out, OTA_OP_STATUS_REPORT, OTA_STATUS_BODY_FIXED);
@@ -1205,7 +1349,7 @@ size_t OtaUpdate::onFrame(const uint8_t* frame, size_t n, uint8_t* report_out, s
   // dropped silently so a future app can add ops without breaking this node.
   if (op == OTA_OP_NOP || op == OTA_OP_REPORT || op == OTA_OP_INFO_REPORT ||
       op == OTA_OP_STAGED_HASH_REPORT || op == OTA_OP_STATUS_REPORT ||
-      op == OTA_OP_PING_REPORT) return 0;
+      op == OTA_OP_PING_REPORT || op == OTA_OP_SACK_REPORT) return 0;
 
   // A local download owns this session. Refuse every stream op, including
   // OP_START, so a pending LoRa arm cannot overwrite the image being written.
@@ -1218,6 +1362,14 @@ size_t OtaUpdate::onFrame(const uint8_t* frame, size_t n, uint8_t* report_out, s
     sendReport(report_out);
     return 7;
   }
+#if OTA_SACK_DEPTH > 0
+  if (op == OTA_OP_ASK_SACK) {
+    if (!stagingArmed()) return 0;
+    if (n != 5) return 0;   // OP_ASK_SACK carries no body
+    if (report_out == nullptr || report_cap < OTA_SACK_REPORT_LEN) return 0;
+    return buildSackReport(report_out);
+  }
+#endif
 
   // An op frame carries a seq word; anything shorter cannot be one and is
   // dropped rather than read past its end.
@@ -1238,11 +1390,85 @@ size_t OtaUpdate::onFrame(const uint8_t* frame, size_t n, uint8_t* report_out, s
   // written to again, so a stray op or a retransmitted OP_END is a no-op
   // rather than something that could scrap a finished transfer.
   if (_state != State::Staging) return 0;
-  if (seq != _expect) return 0;   // strictly in-order delivery; everything else is a gap or a dup
+  if (seq != _expect) {
+    // Ahead of a gap: hold it if selective ack is built in, else drop it. A
+    // seq at or behind _expect is a duplicate of an applied op.
+    holdOp(seq, op, body, body_len);
+    return 0;
+  }
 
+  applyInOrder(body, body_len, op);
+  return 0;
+}
+
+void OtaUpdate::applyInOrder(const uint8_t* body, uint16_t body_len, uint8_t op) {
   applyOp(body, body_len, op);
   if (_state != State::Error) _expect++;   // Ready (OP_END) and Staging both advance
-  return 0;
+#if OTA_SACK_DEPTH > 0
+  // Drain what this op unblocked. Each held op goes through the same applyOp
+  // path in seq order, so the flash sees exactly the in-order stream. A failed
+  // op (Error) or the verified end (Ready) stops the drain; resetSession()
+  // has then emptied the buffer or the session takes no more ops.
+  while (_state == State::Staging) {
+    HeldOp& h = _held[_expect % OTA_SACK_DEPTH];
+    if (!h.used || h.seq != _expect) break;
+    h.used = false;   // freed before use: applyOp may reset the session
+    applyOp(h.body, h.len, h.op);
+    if (_state != State::Error) _expect++;
+  }
+#endif
+}
+
+bool OtaUpdate::holdOp(uint16_t seq, uint8_t op, const uint8_t* body, uint16_t body_len) {
+#if OTA_SACK_DEPTH > 0
+  const uint16_t ahead = (uint16_t)(seq - _expect);   // wraps for seqs behind _expect
+  if (ahead == 0 || ahead > OTA_SACK_DEPTH) return false;
+  // Only the stream ops the in-order path knows; anything else would abort the
+  // session there, and must not be kept around to do it later. The compressed
+  // ops are held only where an inflater exists to apply them.
+  if (op != OTA_OP_COPY && op != OTA_OP_LITERAL && op != OTA_OP_END) {
+#ifdef OTA_HAS_INFLATER
+    if (op != OTA_OP_LITERAL_Z && op != OTA_OP_STREAM_CHUNK) return false;
+#else
+    return false;
+#endif
+  }
+  if (body_len > sizeof(_held[0].body)) return false;
+  // A re-send of a seq already held overwrites it (last wins): a held op has
+  // applied nothing yet, so the newest copy is the sender's current intent.
+  HeldOp& h = _held[seq % OTA_SACK_DEPTH];
+  h.used = true;
+  h.op = op;
+  h.seq = seq;
+  h.len = body_len;
+  memcpy(h.body, body, body_len);
+  return true;
+#else
+  (void)seq; (void)op; (void)body; (void)body_len;
+  return false;
+#endif
+}
+
+void OtaUpdate::clearHeld() {
+#if OTA_SACK_DEPTH > 0
+  for (auto& h : _held) h.used = false;
+#endif
+}
+
+size_t OtaUpdate::buildSackReport(uint8_t* out) {
+  uint8_t* p = out + 3;
+  putLe16(p, _expect);
+  uint32_t held = 0;
+#if OTA_SACK_DEPTH > 0
+  for (uint16_t i = 0; i < OTA_SACK_DEPTH; i++) {
+    const uint16_t seq = (uint16_t)(_expect + 1 + i);
+    const HeldOp& h = _held[seq % OTA_SACK_DEPTH];
+    if (h.used && h.seq == seq) held |= (uint32_t)1 << i;
+  }
+#endif
+  putLe32(p + 2, held);
+  p[6] = (uint8_t)OTA_SACK_DEPTH;
+  return finishReport(out, OTA_OP_SACK_REPORT, 7);
 }
 
 void OtaUpdate::handleStart(const uint8_t* body, uint16_t len) {
@@ -1278,11 +1504,12 @@ void OtaUpdate::handleStart(const uint8_t* body, uint16_t len) {
 void OtaUpdate::applyOp(const uint8_t* body, uint16_t body_len, uint8_t op) {
   switch (op) {
     case OTA_OP_COPY:
+      if (_inflater != nullptr || _stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
       if (body_len != 6) { abortStaging(OTA_ERR_BOUNDS); return; }
       applyCopy(le32(body), le16(body + 4));
       return;
     case OTA_OP_LITERAL: {
-      if (_inflater != nullptr) { abortStaging(OTA_ERR_COMPRESS); return; }
+      if (_inflater != nullptr || _stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
       if (body_len < 2) { abortStaging(OTA_ERR_BOUNDS); return; }
       uint16_t dlen = le16(body);
       if (body_len != (uint16_t)(2 + dlen)) { abortStaging(OTA_ERR_BOUNDS); return; }
@@ -1292,8 +1519,11 @@ void OtaUpdate::applyOp(const uint8_t* body, uint16_t body_len, uint8_t op) {
     case OTA_OP_LITERAL_Z:
       applyLiteralZ(body, body_len);
       return;
+    case OTA_OP_STREAM_CHUNK:
+      applyStreamChunk(body, body_len);
+      return;
     case OTA_OP_END:
-      if (_inflater != nullptr) { abortStaging(OTA_ERR_COMPRESS); return; }
+      if (_inflater != nullptr || _stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
       if (body_len != 0) { abortStaging(OTA_ERR_BOUNDS); return; }
       if (_written != _size) { abortStaging(OTA_ERR_BOUNDS); return; }
       {
@@ -1305,6 +1535,7 @@ void OtaUpdate::applyOp(const uint8_t* body, uint16_t body_len, uint8_t op) {
         if (!_io->endWrite()) { abortStaging(OTA_ERR_END); return; }
       }
       _state = State::Ready;
+      clearHeld();   // ops held past END have no session left to drain into
       return;
     default:
       abortStaging(OTA_ERR_BOUNDS);   // unknown op in the stream
@@ -1351,6 +1582,12 @@ bool OtaUpdate::zEmit(void* ctx, const uint8_t* data, size_t len) {
 }
 
 void OtaUpdate::applyLiteralZ(const uint8_t* body, uint16_t body_len) {
+#ifndef OTA_HAS_INFLATER
+  (void)body; (void)body_len;
+  abortStaging(OTA_ERR_COMPRESS);   // no inflater on this build: refuse fast
+  return;
+#else
+  if (_stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
   if (body_len < 8) { abortStaging(OTA_ERR_BOUNDS); return; }
   const uint32_t orig_len = le32(body);
   const uint16_t comp_total = le16(body + 4);
@@ -1402,6 +1639,182 @@ void OtaUpdate::applyLiteralZ(const uint8_t* body, uint16_t body_len) {
     }
     closeInflater();
   }
+#endif  // OTA_HAS_INFLATER
+}
+
+void OtaUpdate::closeStream() {
+  _stream_open = false;
+  _stream_comp_got = 0;
+  _stream_comp_total = 0;
+  _stream_orig_total = 0;
+}
+
+struct StreamEmitCtx {
+  uint8_t* buf;
+  uint32_t cap;
+  uint32_t len;
+};
+
+bool OtaUpdate::streamEmit(void* ctx, const uint8_t* data, size_t len) {
+  auto* e = static_cast<StreamEmitCtx*>(ctx);
+  if (len > e->cap - e->len) return false;
+  memcpy(e->buf + e->len, data, len);
+  e->len += (uint32_t)len;
+  return true;
+}
+
+void OtaUpdate::applyStreamChunk(const uint8_t* body, uint16_t body_len) {
+#ifndef OTA_HAS_INFLATER
+  (void)body; (void)body_len;
+  abortStaging(OTA_ERR_COMPRESS);   // no inflater: refuse before buffering
+  return;
+#else
+  if (_inflater != nullptr) { abortStaging(OTA_ERR_COMPRESS); return; }
+  if (body_len < 8) { abortStaging(OTA_ERR_BOUNDS); return; }
+  const uint32_t orig_len = le32(body);
+  const uint16_t comp_total = le16(body + 4);
+  const uint8_t flags = body[6];
+  const uint16_t dlen = body_len - 7;
+  // Same chunk contract as OP_LITERAL_Z: codec 0 (raw DEFLATE) only, data
+  // within the per-chunk cap, totals consistent across the block's chunks.
+  if (((flags & OTA_LZ_CODEC_MASK) >> OTA_LZ_CODEC_SHIFT) != 0) {
+    abortStaging(OTA_ERR_COMPRESS);
+    return;
+  }
+  if (dlen == 0 || dlen > OTA_LZ_MAX_DATA) {
+    abortStaging(OTA_ERR_BOUNDS);
+    return;
+  }
+  if (flags & OTA_LZ_START) {
+    if (_stream_open) { abortStaging(OTA_ERR_COMPRESS); return; }
+    if (orig_len == 0 || orig_len > OTA_STREAM_BLOCK_MAX ||
+        comp_total == 0 || comp_total > OTA_STREAM_COMP_CAP) {
+      abortStaging(OTA_ERR_BOUNDS);
+      return;
+    }
+    if (_stream_buf == nullptr) {
+      _stream_buf = (uint8_t*)malloc(OTA_STREAM_COMP_CAP);
+      _stream_plain = (uint8_t*)malloc(OTA_STREAM_BLOCK_MAX);
+      if (_stream_buf == nullptr || _stream_plain == nullptr) {
+        free(_stream_buf);
+        free(_stream_plain);
+        _stream_buf = nullptr;
+        _stream_plain = nullptr;
+        abortStaging(OTA_ERR_COMPRESS);
+        return;
+      }
+    }
+    _stream_open = true;
+    _stream_comp_got = 0;
+    _stream_comp_total = comp_total;
+    _stream_orig_total = orig_len;
+  } else if (!_stream_open || comp_total != _stream_comp_total ||
+             orig_len != _stream_orig_total) {
+    abortStaging(OTA_ERR_COMPRESS);
+    return;
+  }
+  if (dlen > _stream_comp_total - _stream_comp_got) {
+    abortStaging(OTA_ERR_BOUNDS);
+    return;
+  }
+  memcpy(_stream_buf + _stream_comp_got, body + 7, dlen);
+  _stream_comp_got += dlen;
+  if ((flags & OTA_LZ_END) == 0) return;
+  if (_stream_comp_got != _stream_comp_total) {
+    abortStaging(OTA_ERR_COMPRESS);
+    return;
+  }
+  // Block complete: inflate into RAM, then apply its tokens. Nothing has
+  // been written for this block yet, so a bad block scraps cleanly.
+  auto* z = zInit();
+  if (z == nullptr) { abortStaging(OTA_ERR_COMPRESS); return; }
+  StreamEmitCtx ctx{_stream_plain, OTA_STREAM_BLOCK_MAX, 0};
+  const bool fed = zFeed(z, _stream_buf, _stream_comp_got, z->scratch, 32768,
+                        false, streamEmit, &ctx);
+  const bool done = z->done;
+  zFree(z);
+  if (!fed || !done || ctx.len != _stream_orig_total) {
+    abortStaging(OTA_ERR_COMPRESS);
+    return;
+  }
+  closeStream();  // the block is consumed; its tokens apply below
+  applyStreamBlock(_stream_plain, ctx.len);
+#endif  // OTA_HAS_INFLATER
+}
+
+void OtaUpdate::applyStreamBlock(const uint8_t* plain, uint32_t len) {
+  uint32_t at = 0;
+  while (at < len) {
+    if (_state != State::Staging) return;  // a token aborted the apply
+    const uint8_t tok = plain[at];
+    if (tok == OTA_TOK_COPY) {
+      if (len - at < 7) { abortStaging(OTA_ERR_BOUNDS); return; }
+      applyCopy(le32(plain + at + 1), le16(plain + at + 5));
+      at += 7;
+    } else if (tok == OTA_TOK_PATCH) {
+      if (len - at < 8) { abortStaging(OTA_ERR_BOUNDS); return; }
+      const uint32_t off = le32(plain + at + 1);
+      const uint16_t tlen = le16(plain + at + 5);
+      const uint8_t rc = plain[at + 7];
+      const uint32_t consumed =
+          applyPatch(off, tlen, plain + at + 8, len - at - 8, rc);
+      if (_state != State::Staging) return;
+      at += 8 + consumed;
+    } else if (tok == OTA_TOK_LIT) {
+      if (len - at < 3) { abortStaging(OTA_ERR_BOUNDS); return; }
+      const uint16_t tlen = le16(plain + at + 1);
+      if (tlen == 0 || len - at < 3u + tlen) {
+        abortStaging(OTA_ERR_BOUNDS);
+        return;
+      }
+      applyLiteral(plain + at + 3, tlen);
+      at += 3 + tlen;
+    } else {
+      abortStaging(OTA_ERR_BOUNDS);  // unknown token in the stream
+      return;
+    }
+  }
+}
+
+uint32_t OtaUpdate::applyPatch(uint32_t base_off, uint16_t len,
+                               const uint8_t* runs, uint32_t runs_avail,
+                               uint8_t run_count) {
+  if ((uint64_t)base_off + len > _io->sourceSize() ||
+      (uint64_t)_written + len > _size) {
+    abortStaging(OTA_ERR_BOUNDS);
+    return 0;
+  }
+  // Validate every run before writing any of the token: runs are sorted by
+  // pos, non-overlapping, inside the token, and their bytes are present.
+  uint32_t at = 0;
+  uint32_t prev_end = 0;
+  for (uint32_t i = 0; i < run_count; i++) {
+    if (runs_avail - at < 4) { abortStaging(OTA_ERR_BOUNDS); return 0; }
+    const uint16_t pos = le16(runs + at);
+    const uint16_t rlen = le16(runs + at + 2);
+    if (rlen == 0 || pos < prev_end || (uint32_t)pos + rlen > len ||
+        runs_avail - at < 4u + rlen) {
+      abortStaging(OTA_ERR_BOUNDS);
+      return 0;
+    }
+    prev_end = pos + rlen;
+    at += 4 + rlen;
+  }
+  // Apply: base segments between runs, run bytes in place.
+  uint32_t cursor = 0;
+  at = 0;
+  for (uint32_t i = 0; i < run_count; i++) {
+    const uint16_t pos = le16(runs + at);
+    const uint16_t rlen = le16(runs + at + 2);
+    if (pos > cursor) applyCopy(base_off + cursor, pos - cursor);
+    if (_state != State::Staging) return 0;
+    applyLiteral(runs + at + 4, rlen);
+    if (_state != State::Staging) return 0;
+    cursor = pos + rlen;
+    at += 4 + rlen;
+  }
+  if (cursor < len) applyCopy(base_off + cursor, len - cursor);
+  return at;
 }
 
 void OtaUpdate::sendReport(uint8_t* out) {
