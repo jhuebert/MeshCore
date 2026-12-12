@@ -15,6 +15,10 @@
   `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
   DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT
   button. Later updates are LoRa only. See [OTA.md](./OTA.md).
+- **DEFLATE on QSPI nRF52 OTA.** QSPI repeater builds now inflate DEFLATE
+  like the dual-slot builds (4 KiB window, negotiated by the `0x04` codec
+  bit), and also advertise 124-byte LZ chunks and delta streaming. Older
+  apps keep sending raw literals. No wire-format change.
 - **Radio2 deferred apply is bounded.** `radio2 off` used to wait for the outbound queue to drain before retuning to the primary preset. A reply the companion never acknowledged could keep that queue busy forever, leaving the node stuck on the secondary preset and unresponsive until a power cycle. The change now applies about ten seconds after the command even if a packet is still queued. See [RADIO2.md](./RADIO2.md).
 - **Radio2 status line is shorter.** The scanning status reply no longer carries `lossy`, `split`, `nf`, `sw`, `bdrop`, `drop` or `abrt`. Counters grow digits with uptime, and on a long-uptime node the line could reach the reply cap and lose the `preset=` field at the end, which MeshCoreRepeaterManager parses from status. `split` remains in `radio2 timing` and the noise floor in the stats summary. See [RADIO2.md](./RADIO2.md).
 - **Online OTA follows redirects and tolerates long headers.** GitHub release downloads redirect to `objects.githubusercontent.com` and send a large `Content-Security-Policy` header. The fetch now follows the redirect and no longer overflows its line buffer on a long header.

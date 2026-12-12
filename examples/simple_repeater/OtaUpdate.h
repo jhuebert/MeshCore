@@ -335,7 +335,7 @@
 // 120 unless this bit is set.
 #define OTA_CODEC_LZ124    0x02
 // Bit in OP_STATUS_REPORT.codecs: raw DEFLATE via OP_LITERAL_Z with a
-// 4 KiB window only (the vendored uzlib inflater on dual-slot nRF52).
+// 4 KiB window only (the vendored uzlib inflater on nRF52 OTA builds).
 // Mutually exclusive with OTA_CODEC_DEFLATE: an app must encode streams
 // for such a node with windowBits=12, and must not treat this bit as
 // the 32 KiB DEFLATE bit. Older apps check only OTA_CODEC_DEFLATE, so
