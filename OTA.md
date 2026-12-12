@@ -155,7 +155,9 @@ stripped dual slot: `-Oz`, no display, no GPS and no BSEC IAQ, so the image
 fits the 96 page cap. GPS clock
 setting is replaced by mesh clock sync, and raw BME680 telemetry stays
 available without BSEC. The phone side and the `ota` CLI are identical on
-both tracks, and the wire format does not change.
+both tracks, and the wire format does not change. Both tracks inflate
+raw DEFLATE (4 KiB window on nRF52) and accept 124-byte LZ chunks; the
+app negotiates each capability from the `OP_INFO` report.
 
 ### Installing the seed (USB, one time)
 

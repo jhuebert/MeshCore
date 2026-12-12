@@ -21,13 +21,13 @@
 
 // Streaming raw-DEFLATE decompressor. ESP32 uses the miniz implementation in
 // ROM (zero flash cost, 32 KiB window); native tests use the host's zlib.
-// Dual-slot nRF52 builds vendor uzlib's inflate-only tinflate.c (zlib
-// license, see uzlib-LICENSE.txt) behind a 4 KiB ring: the app must encode
-// streams for those nodes with windowBits=12, negotiated by the
-// OTA_CODEC_DEFLATE_4K status bit (older apps see no DEFLATE bit there and
-// keep sending raw literals, which still update the node). QSPI nRF52
-// builds carry no inflater and refuse OP_LITERAL_Z. Other firmware targets
-// have no OTA slot, so their OTA ops are inert and need no decompressor.
+// nRF52 OTA builds (dual-slot and QSPI) vendor uzlib's inflate-only
+// tinflate.c (zlib license, see uzlib-LICENSE.txt) behind a 4 KiB ring:
+// the app must encode streams for those nodes with windowBits=12,
+// negotiated by the OTA_CODEC_DEFLATE_4K status bit (older apps see no
+// DEFLATE bit there and keep sending raw literals, which still update the
+// node). Other firmware targets have no OTA slot, so their OTA ops are
+// inert and need no decompressor.
 #if defined(ESP32)
 #define OTA_HAS_INFLATER
 #include <rom/miniz.h>
@@ -37,7 +37,7 @@ struct ZInflater {
   size_t dict_ofs = 0;   // write position in the 32 KB wrapping dictionary
   bool done = false;
 };
-#elif defined(NRF52_OTA) || defined(OTA_HOST_UZLIB)
+#elif defined(NRF52_OTA) || defined(NRF52_OTA_QSPI) || defined(OTA_HOST_UZLIB)
 #define OTA_HAS_INFLATER
 #define OTA_HAS_UZLIB_INFLATER  // OTA_HOST_UZLIB: the native_ota_uzlib test
                                 // env compiles this branch on the host
@@ -1045,7 +1045,7 @@ uint32_t OtaUpdate::features() const {
 #endif
 #ifdef OTA_HAS_INFLATER
   bits |= OTA_FEAT_STREAM;  // needs an inflater (ESP32 ROM, host zlib, or
-                            // the vendored uzlib on dual-slot nRF52)
+                            // the vendored uzlib on nRF52 OTA builds)
 #endif
   return bits;
 }
@@ -1088,9 +1088,6 @@ size_t OtaUpdate::buildStatusReport(uint8_t* out) {
   // these nodes instead of streams this ring would have to refuse.
   p[OTA_STATUS_CODECS_OFF] =
       _io == nullptr ? 0 : (OTA_CODEC_LZ124 | OTA_CODEC_DEFLATE_4K);
-#elif defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-  // No inflater on QSPI nRF52: OP_LITERAL_Z is refused, so do not advertise it.
-  p[OTA_STATUS_CODECS_OFF] = 0;
 #else
   p[OTA_STATUS_CODECS_OFF] =
       _io == nullptr ? 0 : (OTA_CODEC_DEFLATE | OTA_CODEC_LZ124);
