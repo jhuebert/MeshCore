@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 #include <Arduino.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "ForkConfig.h"
@@ -224,7 +225,10 @@ TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {
     ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
     forkA.save(&a.fs);
   }
-  std::vector<uint8_t> junk = { 'J', 'U', 'N', 'K', 0x2A };
+  // A long deterministic payload: the preserved bytes must come back
+  // exactly, not whatever the heap happened to hold.
+  std::vector<uint8_t> junk;
+  for (int i = 0; i < 300; i++) junk.push_back((uint8_t)(i * 37 + 11));
   appendTopField(a.fs.files["/fork_cfg"], 0x8001, junk);
 
   Fixture b;
@@ -232,10 +236,27 @@ TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {
   ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
   forkB.begin(&b.fs);
   expectSomeValues(b);
+  const std::vector<uint8_t> before = b.fs.files["/fork_cfg"];
+  b.batt.setThresholds(3100, 3300);   // ensures the save below really rewrites
   forkB.save(&b.fs);   // a save by firmware that does not know the field
   const std::vector<uint8_t>& out = b.fs.files["/fork_cfg"];
-  std::string text(out.begin(), out.end());
-  EXPECT_NE(text.find("JUNK"), std::string::npos);
+  EXPECT_NE(out, before);
+  EXPECT_NE(std::search(out.begin(), out.end(), junk.begin(), junk.end()), out.end());
+
+  // The saved file (preserved field included) must itself load and re-save.
+  Fixture c;
+  c.copyFilesFrom(b);
+  ForkConfig forkC(c.filter, c.batt, c.fleet, c.bot, c.clock, c.radio2, c.ham);
+  forkC.begin(&c.fs);
+  EXPECT_TRUE(forkC.loaded());
+  EXPECT_EQ(c.batt.getSuspendMilliVolts(), 3100);   // b's saved values carried over
+  EXPECT_EQ(c.batt.getResumeMilliVolts(), 3300);
+  const std::vector<uint8_t> beforeC = c.fs.files["/fork_cfg"];
+  c.batt.setThresholds(3200, 3400);
+  forkC.save(&c.fs);
+  EXPECT_NE(c.fs.files["/fork_cfg"], beforeC);
+  const std::vector<uint8_t>& out2 = c.fs.files["/fork_cfg"];
+  EXPECT_NE(std::search(out2.begin(), out2.end(), junk.begin(), junk.end()), out2.end());
 }
 
 TEST(ForkConfig, CorruptFieldFallsBackToBackup) {
@@ -378,6 +399,103 @@ TEST(ForkConfig, ExcessElementsEndPrefixAtCapacity) {
   EXPECT_TRUE(fork.loaded());
   EXPECT_EQ(f.filter.getNumChannels(), FILTER_MAX_CHANNELS);
   EXPECT_EQ(f.filter.getNumRules(), FILTER_MAX_RULES);
+}
+
+TEST(ForkConfig, MalformedNestedFieldResetsOnlyThatFeature) {
+  // Battery suspend field claims 100 bytes inside a 6-byte message (top-level
+  // CRC is still correct over those bytes). The battery feature must reset
+  // and the fleet field after it must still load.
+  std::vector<uint8_t> badBatt = { 2, 0, 100, 0, 0x34, 0x0D };
+  std::vector<uint8_t> fleetMsg;
+  appendField(fleetMsg, 1, { 1 });
+  appendField(fleetMsg, 3, { 'o', 'p', 's' });
+  appendField(fleetMsg, 2, std::vector<uint8_t>(16, 0));
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_BATTERY, badBatt);
+  appendTopField(file, FORK_FIELD_FLEET, fleetMsg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  EXPECT_FALSE(f.batt.isEnabled());
+  EXPECT_EQ(f.batt.getSuspendMilliVolts(), 0);
+  EXPECT_TRUE(f.fleet.isEnabled());
+  ASSERT_EQ(f.fleet.getTagCount(), 1);
+  EXPECT_STREQ(f.fleet.getTag(0), "ops");
+}
+
+TEST(ForkConfig, DuplicateZeroAndOverflowRegistrationRejected) {
+  Fixture f;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  TinyFeature tinies[8];
+  fork.addFeature(0x8001, tinies[0]);
+  EXPECT_TRUE(tinies[0].managed);
+  fork.addFeature(0x8001, tinies[1]);   // duplicate id
+  EXPECT_FALSE(tinies[1].managed);
+  fork.addFeature(0, tinies[2]);        // id 0 is invalid
+  EXPECT_FALSE(tinies[2].managed);
+  fork.addFeature(0x8002, tinies[3]);
+  fork.addFeature(0x8003, tinies[4]);
+  fork.addFeature(0x8004, tinies[5]);
+  fork.addFeature(0x8005, tinies[6]);   // 12 codecs total: full
+  EXPECT_TRUE(tinies[6].managed);
+  fork.addFeature(0x8006, tinies[7]);   // past capacity
+  EXPECT_FALSE(tinies[7].managed);
+}
+
+TEST(ForkConfig, LegacyFilesRemovedAfterRetrySaveSucceeds) {
+  Fixture a;
+  a.batt.setEnabled(true);
+  a.batt.setThresholds(3400, 3600);
+  a.batt.save(&a.fs);
+  ASSERT_TRUE(a.fs.exists("/batt_cfg"));
+
+  Fixture b;
+  b.copyFilesFrom(a);
+  b.fs.fail_open = true;   // the migration write at begin() fails
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  EXPECT_TRUE(forkB.loaded());
+  EXPECT_TRUE(b.fs.exists("/batt_cfg"));   // kept: nothing committed yet
+  EXPECT_FALSE(b.fs.exists("/fork_cfg"));
+
+  b.fs.fail_open = false;
+  g_mock_millis += 3001;
+  forkB.loop(&b.fs);       // rising edge: timer restarts
+  g_mock_millis += 3001;
+  forkB.loop(&b.fs);       // due: retry save commits and removes legacy
+  EXPECT_TRUE(b.fs.exists("/fork_cfg"));
+  EXPECT_FALSE(b.fs.exists("/batt_cfg"));
+  EXPECT_EQ(b.batt.getSuspendMilliVolts(), 3400);
+}
+
+TEST(ForkConfig, MalformedRuleElementEndsPrefixKeepsChannels) {
+  // First rule element has a nested header claiming 100 bytes inside a
+  // 6-byte element; the valid channel before it and the valid rule after
+  // it must not drag the whole filter down with it (prefix semantics).
+  std::vector<uint8_t> badRule = { 1, 0, 100, 0, 1, FILTER_ACT_DROP };
+  std::vector<uint8_t> msg;
+  std::vector<uint8_t> chan;
+  appendField(chan, 1, { 'P', 'u', 'b', 'l', 'i', 'c' });
+  appendField(chan, 2, std::vector<uint8_t>(16, 0));
+  appendField(msg, 3, chan);
+  appendField(msg, 4, badRule);
+  std::vector<uint8_t> goodRule;
+  appendField(goodRule, 1, { 1 });
+  appendField(goodRule, 2, { FILTER_ACT_DROP });
+  appendField(msg, 4, goodRule);
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  EXPECT_EQ(f.filter.getNumChannels(), 1);
+  EXPECT_EQ(f.filter.getNumRules(), 0);   // malformed element ends the prefix
 }
 
 int main(int argc, char **argv) {

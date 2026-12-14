@@ -975,9 +975,11 @@ you write firmware or tooling that touches the file.
 - **Downgrading works within the unified format.** An earlier unified
   firmware loads every field it knows and ignores the rest (new fields
   inside a known feature are lost on that firmware's next save; whole new
-  features are preserved verbatim). Downgrading to pre-unification firmware
+  features are preserved verbatim within a bounded stash of 4 fields,
+  2048 B each, 4096 B total). Downgrading to pre-unification firmware
   resets fork config (that firmware ignores `/fork_cfg`), but the file is
-  preserved and wins again on re-upgrade.
+  preserved and wins again on re-upgrade; changes made while downgraded go
+  to that firmware's legacy files and are superseded by `/fork_cfg`.
 
 ## Writing sender/text patterns
 

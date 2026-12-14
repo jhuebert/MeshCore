@@ -31,7 +31,7 @@ ForkConfig::ForkConfig(FilterRules& filter, BatteryGate& batt, FleetManager& fle
                        ChatBot& bot, MeshClockSync& clock, Radio2& radio2, HamMode& ham)
     : filter_(filter), batt_(batt), fleet_(fleet), bot_(bot), clock_(clock),
       radio2_(radio2), ham_(ham), num_codecs_(0), loaded_(false),
-      prev_any_dirty_(false), num_unknowns_(0), unknown_bytes_(0) {
+      prev_any_dirty_(false), legacy_pending_(false), num_unknowns_(0), unknown_bytes_(0) {
   for (int i = 0; i < FORK_UNKNOWN_MAX_FIELDS; i++) unknowns_[i].data = NULL;
   addFeature(FORK_FIELD_FILTER, filter_);
   addFeature(FORK_FIELD_BATTERY, batt_);
@@ -56,12 +56,14 @@ void ForkConfig::freeUnknowns() {
   unknown_bytes_ = 0;
 }
 
-void ForkConfig::addCodec(uint16_t id, void* ctx, ForkWriteFn w, ForkReadFn r,
+bool ForkConfig::addCodec(uint16_t id, void* ctx, ForkWriteFn w, ForkReadFn r,
                           ForkResetFn reset, ForkDirtyFn d, ForkClearFn c) {
-  if (num_codecs_ >= (int)(sizeof(codecs_) / sizeof(codecs_[0]))) return;
+  if (id == 0 || findCodec(id) != NULL) return false;
+  if (num_codecs_ >= (int)(sizeof(codecs_) / sizeof(codecs_[0]))) return false;
   ForkCodec& codec = codecs_[num_codecs_++];
   codec.id = id; codec.ctx = ctx; codec.write = w; codec.read = r;
   codec.reset = reset; codec.dirty = d; codec.clearDirty = c;
+  return true;
 }
 
 const ForkCodec* ForkConfig::findCodec(uint16_t id) const {
@@ -168,7 +170,23 @@ bool ForkConfig::scanContainer(File& f, ScanMode mode) {
     if (mode != SCAN_FRAME && codec != NULL) {
       ok = codec->read(in, end, mode == SCAN_DECODE, codec->ctx);
     }
-    if (!in.skipTo(end)) ok = false;
+    if (in.failed()) ok = false;
+    if (stash != NULL) {
+      // Capture the payload verbatim into the stash (the pump still feeds
+      // the CRC), in small reads like skip(); lands exactly on `end`.
+      uint32_t remaining = len;
+      uint8_t* dst = stash + 4;
+      while (remaining > 0) {
+        uint32_t chunk = remaining < 32 ? remaining : 32;
+        if (!in.readRaw(dst, chunk)) { ok = false; break; }
+        dst += chunk;
+        remaining -= chunk;
+      }
+    } else if (!in.recoverTo(end)) {
+      // Resync past a codec that failed mid-message, so one malformed
+      // field resets only its own feature instead of the rest of the file.
+      ok = false;
+    }
     uint16_t want = in.crc();
     in.crcEnd();
     uint8_t tb[2];
@@ -220,18 +238,23 @@ void ForkConfig::begin(FILESYSTEM* fs) {
   importLegacyConfigs(fs, filter_, batt_, fleet_, bot_, clock_, radio2_, ham_);
   loaded_ = true;
   clearAllDirty();
+  // Removed by saveNow() once a unified write commits, including a retry
+  // from loop() if this first attempt fails.
+  legacy_pending_ = true;
   save_flag_.markDirty();
-  if (saveNow(fs)) {
-    removeLegacyConfigs(fs);
-  } else {
-    save_flag_.retryLater();
-  }
+  if (!saveNow(fs)) save_flag_.retryLater();
 }
 
 bool ForkConfig::saveNow(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, FORK_CFG_FILE, forkWriteContainerCb, this,
                        forkValidateWritebackCb, this, forkValidateFrameCb, this);
-  if (ok) clearAllDirty();
+  if (ok) {
+    clearAllDirty();
+    if (legacy_pending_) {
+      legacy_pending_ = false;
+      removeLegacyConfigs(fs);
+    }
+  }
   return ok;
 }
 

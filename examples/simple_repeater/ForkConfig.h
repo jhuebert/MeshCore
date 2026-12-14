@@ -206,6 +206,14 @@ public:
     if (target < pos_) { failed_ = true; return false; }
     return skip(target - pos_);
   }
+  // Resync to a known boundary after a codec failed at it (for example a
+  // nested header claiming bytes past its message): clears failed_ and
+  // skips the remainder, so the caller can treat the rest of a message or
+  // file normally. A short-read/EOF failure simply fails again in skip().
+  bool recoverTo(uint32_t target) {
+    failed_ = false;
+    return skipTo(target);
+  }
   // Field header (u16 id + u16 length) within a message ending at `end`.
   // False (and failed_) if the header or its claimed value crosses the
   // message end.
@@ -215,7 +223,7 @@ public:
     if (!pump(hb, 4)) return false;
     id = (uint16_t)hb[0] | ((uint16_t)hb[1] << 8);
     len = (uint16_t)hb[2] | ((uint16_t)hb[3] << 8);
-    if (len > end - pos_) { failed_ = true; return false; }
+    if (id == 0 || len > end - pos_) { failed_ = true; return false; }
     return true;
   }
   // Next field header in a message, for the usual codec loop:
@@ -334,13 +342,17 @@ public:
   // Adding a field to an existing feature needs no registration: pick the
   // next unused id in that message scope, add one write line and one read
   // case in the feature's codec.
-  void addCodec(uint16_t id, void* ctx, ForkWriteFn w, ForkReadFn r,
+  // Returns false (and registers nothing) for id 0, a duplicate id, or a
+  // full table; addFeature then leaves the feature unmanaged, so its own
+  // save path keeps working instead of being silently dropped.
+  bool addCodec(uint16_t id, void* ctx, ForkWriteFn w, ForkReadFn r,
                 ForkResetFn reset, ForkDirtyFn d, ForkClearFn c);
   template <typename T>
   void addFeature(uint16_t id, T& obj) {
-    addCodec(id, &obj, forkCallWrite<T>, forkCallRead<T>, forkCallReset<T>,
-             forkCallDirty<T>, forkCallClear<T>);
-    obj.setForkManaged(true);
+    if (addCodec(id, &obj, forkCallWrite<T>, forkCallRead<T>, forkCallReset<T>,
+                 forkCallDirty<T>, forkCallClear<T>)) {
+      obj.setForkManaged(true);
+    }
   }
 
   void begin(FILESYSTEM* fs);
@@ -364,6 +376,7 @@ private:
   LazySave save_flag_;
   bool loaded_;
   bool prev_any_dirty_;
+  bool legacy_pending_;   // legacy files still to remove after the first unified save
 
   // Verbatim unknown top-level fields (whole encoded field incl. CRC),
   // rewritten untouched on every save. Bounded: the MQTT field is the

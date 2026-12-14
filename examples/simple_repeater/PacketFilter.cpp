@@ -1047,8 +1047,14 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         memset(&dst, 0, sizeof(dst));
         bool invalid = false;
         bool okRead = forkReadChannel(in, childEnd, dst, invalid);
-        if (!in.skipTo(childEnd)) okRead = false;
-        if (!okRead) { wholeInvalid = true; break; }
+        if (!okRead) {
+          // Malformed framing inside the element: resync to its end and
+          // treat the element as invalid, like a semantic rejection.
+          if (!in.recoverTo(childEnd)) { wholeInvalid = true; break; }
+          invalid = true;
+        } else if (!in.skipTo(childEnd)) {
+          wholeInvalid = true; break;
+        }
         if (!badChans && !invalid && validChannel(&dst) && nchans < FILTER_MAX_CHANNELS) {
           mesh::Utils::sha256(&dst.hash, sizeof(dst.hash), dst.secret, dst.secret_len);
           if (apply) channels[nchans] = dst;
@@ -1065,8 +1071,12 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         memset(&dst, 0, sizeof(dst));
         bool invalid = false;
         bool okRead = forkReadRule(in, childEnd, dst, invalid);
-        if (!in.skipTo(childEnd)) okRead = false;
-        if (!okRead) { wholeInvalid = true; break; }
+        if (!okRead) {
+          if (!in.recoverTo(childEnd)) { wholeInvalid = true; break; }
+          invalid = true;
+        } else if (!in.skipTo(childEnd)) {
+          wholeInvalid = true; break;
+        }
         if (!badRules && !invalid && validRule(&dst) && nrules < FILTER_MAX_RULES) {
           if (apply) rules[nrules] = dst;
           nrules++;
