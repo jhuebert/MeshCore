@@ -678,7 +678,6 @@ static void addTrusted(MeshClockSync& c, int id) {
 }
 
 static const uint32_t MONO0 = 1000000UL;
-static const uint32_t TIMEOUT_MS = (uint32_t)MESHCLOCK_TIMEOUT_HOURS * 3600UL * 1000UL;
 
 TEST_F(ClockTest, TrustedSingleStepsAlone) {
   clock.setEnabled(true);
@@ -779,7 +778,7 @@ TEST_F(ClockTest, TrustedReplayIgnored) {
   EXPECT_EQ(set_calls, 1u);
 }
 
-TEST_F(ClockTest, TrustedStepClearsBothStores) {
+TEST_F(ClockTest, TrustedStepClearsMeshBatch) {
   clock.setEnabled(true);
   clock.setMode(MeshClockSync::MODE_AUTO);
   addTrusted(clock, 1);

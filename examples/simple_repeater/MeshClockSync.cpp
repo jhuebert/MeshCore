@@ -52,6 +52,15 @@ static bool validMode(uint8_t mode) {
   return mode <= (uint8_t)MeshClockSync::MODE_AUTO;
 }
 
+// Absolute difference of two epochs, modular: correct across the 2038 wrap
+// within the same ±68 year ambiguity the RTC already has. The one deadband
+// computation, shared by the mesh and trusted decisions.
+static uint32_t clockAbsDiff(uint32_t a, uint32_t b) {
+  const int32_t delta = (int32_t)(a - b);
+  uint32_t d = (uint32_t)delta;
+  return delta < 0 ? 0u - d : d;
+}
+
 // Mesh decision math over predicted "now" candidates: median (not mean, so
 // a minority of wrong clocks cannot drag the result), inlier count (answers
 // "is there a cluster?" without a standard deviation an extreme value would
@@ -265,21 +274,17 @@ void MeshClockSync::onAdvert(uint32_t advert_ts, const uint8_t* pub_key, uint32_
     // agree within it never thrash the clock; the latest trusted advert
     // heard wins when they do not. A trusted advert never seeds the mesh
     // batch: a pinned key is on the trusted path only.
-    const int32_t delta = (int32_t)(advert_ts - local_now);   // wraps like the RTC
-    uint32_t d = (uint32_t)delta;
-    if (delta < 0) d = 0u - d;
-    last_delta = delta;
-    if (d <= min_diff) {
+    last_delta = (int32_t)(advert_ts - local_now);   // wraps like the RTC
+    if (clockAbsDiff(advert_ts, local_now) <= min_diff) {
       last_result = IN_SYNC;
-      src_state = SRC_TRUSTED;
-      clear();   // samples gathered under the old clock must not decide later
-      return;
+    } else if (set_fn == NULL) {
+      return;   // no clock service wired: nothing to claim
+    } else {
+      set_fn(set_ctx, advert_ts);
+      last_result = SET_CLOCK;
     }
-    if (set_fn == NULL) return;   // no clock service wired: nothing to claim
-    set_fn(set_ctx, advert_ts);
-    last_result = SET_CLOCK;
     src_state = SRC_TRUSTED;
-    clear();
+    clear();   // samples gathered under the old clock must not decide later
     return;
   } else if (mode == MODE_TRUSTED) {
     return;   // only pinned keys decide in trusted mode
@@ -328,14 +333,9 @@ void MeshClockSync::evaluate(uint32_t local_now, bool allow_step) {
     return;
   }
 
-  // defensive floor check on the result
-  if ((int32_t)(ev.median - buildFloor()) < 0) {
-    last_result = NO_CONSENSUS;
-    clear();
-    return;
-  }
-
-  if (ev.inliers < min_agree) {
+  // No consensus: not enough agreeing sources (the median itself also gets
+  // the defensive floor check). The batch is dropped either way.
+  if ((int32_t)(ev.median - buildFloor()) < 0 || ev.inliers < min_agree) {
     last_result = NO_CONSENSUS;
     clear();
     return;
@@ -344,9 +344,8 @@ void MeshClockSync::evaluate(uint32_t local_now, bool allow_step) {
   // deadband vs the node's own clock: a difference of min_diff or less is in
   // sync (the knob is the minimum difference that counts as out of sync, and
   // MESHCLOCK.md says "within 60 s" for the default)
-  const uint32_t d = ev.median > local_now ? ev.median - local_now : local_now - ev.median;
   last_delta = ev.median_delta;
-  if (d <= min_diff) {
+  if (clockAbsDiff(ev.median, local_now) <= min_diff) {
     last_result = IN_SYNC;
     clear();
     return;

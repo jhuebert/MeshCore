@@ -1,4 +1,4 @@
-// MeshClockSyncConfig.h — build-time tunables for mesh clock sync
+// MeshClockSyncConfig.h: build-time tunables for mesh clock sync
 // (MeshClockSync.h/.cpp). All values have an #ifndef default; override via
 // build_flags (e.g. in platformio.local.ini: -DMESHCLOCK_SLOTS=15) or by
 // editing the defaults below. See MESHCLOCK.md for the user manual.
@@ -10,7 +10,7 @@
 // fills, decides once, then clears, so there is no separate time window or
 // second threshold. This is both the shipped default and the compile-time
 // upper bound the sample array is sized for; at runtime it can be lowered
-// (with the quorum below) via `clock mesh slots` — see MESHCLOCK.md.
+// (with the quorum below) via `clock mesh slots`, see MESHCLOCK.md.
 // 33 is odd, so the median is the single middle value.
 #ifndef MESHCLOCK_SLOTS
   #define MESHCLOCK_SLOTS 33
@@ -61,7 +61,7 @@
 #define MESHCLOCK_CFG_VERSION 3
 
 // hard floor for the runtime batch size (`clock mesh slots`); a smaller batch
-// has no median worth taking. Not a tunable — a range bound the CLI and the
+// has no median worth taking. Not a tunable: a range bound the CLI and the
 // loader both enforce.
 #define MESHCLOCK_SLOTS_MIN 3
 
