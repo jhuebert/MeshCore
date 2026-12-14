@@ -498,7 +498,7 @@ TEST_F(ClockTest, DeadbandZeroAlwaysSteps) {
   EXPECT_EQ(set_epoch, TRUE_NOW + 5);
 }
 
-// ---------------------------------------------------- v1 -> v2 migration
+// ---------------------------------------------------- v1/v2 -> v3 migration
 
 TEST_F(ClockTest, V1ConfigMigrates) {
   writeV1File(fs, /*enabled=*/1, MESHCLOCK_CFG_FILE);
@@ -509,13 +509,13 @@ TEST_F(ClockTest, V1ConfigMigrates) {
   EXPECT_EQ(clock.getToleranceSecs(), MESHCLOCK_TOLERANCE_SECS);
   EXPECT_EQ(clock.getMinDiffSecs(), MESHCLOCK_MIN_DIFF_SECS);
 
-  flushSave();   // the migration save writes v2
+  flushSave();   // the migration save writes v3
   ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
   EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE][0], MESHCLOCK_CFG_VERSION);
 
   MeshClockSync loaded;
   loaded.begin(&fs);
-  EXPECT_TRUE(loaded.isEnabled());   // the migrated record loads as v2
+  EXPECT_TRUE(loaded.isEnabled());   // the migrated record loads as v3
 }
 
 TEST_F(ClockTest, V1DisabledFlagCarries) {
@@ -542,10 +542,10 @@ TEST_F(ClockTest, CorruptV1CanonicalFallsBackToV1Backup) {
   EXPECT_TRUE(loaded.isEnabled());   // recovered from the v1 backup
 }
 
-TEST_F(ClockTest, CorruptV2FallsBackToV1Backup) {
+TEST_F(ClockTest, CorruptV3FallsBackToV1Backup) {
   writeV1File(fs, /*enabled=*/1, MESHCLOCK_CFG_FILE);
   clock.begin(&fs);   // loads v1, marks dirty for the migration save
-  flushSave();        // v2 canonical promoted; the v1 bytes move to the backup
+  flushSave();        // v3 canonical promoted; the v1 bytes move to the backup
   ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
 
   // corrupt the canonical with a CRC-valid but impossible knob pair
@@ -575,6 +575,45 @@ TEST_F(ClockTest, InvalidV3RecordRejected) {
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());   // nothing usable: defaults
   EXPECT_EQ(loaded.getSlots(), MESHCLOCK_SLOTS);
+}
+
+TEST_F(ClockTest, InvalidV3TrustedFieldsRejected) {
+  clock.setEnabled(true);
+  clock.setMode(MeshClockSync::MODE_AUTO);
+  clock.setTimeoutHours(36);
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, 1);
+  ASSERT_TRUE(clock.addTrustedKey(key));
+  flushSave();
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
+  const std::vector<uint8_t> good = fs.files[MESHCLOCK_CFG_FILE];
+
+  // Each mutation recomputes the CRC, so the field range check (not the
+  // checksum) is what rejects the record. Offsets follow MeshClockCfg:
+  // mode 2, trusted_count 5, tolerance 6, timeout_hours 10.
+  struct Case { const char* name; int off; uint8_t val; int off2; uint8_t val2; };
+  const Case cases[] = {
+    { "unknown mode",       2, 3,   0, 0 },
+    { "trusted count > max", 5, 4,   0, 0 },
+    { "zero tolerance",     6, 0,   7, 0 },
+    { "timeout below range", 10, 0,  0, 0 },
+    { "timeout above range", 10, 169, 11, 0 },
+  };
+  for (const Case& c : cases) {
+    std::vector<uint8_t> rec = good;
+    rec[c.off] = c.val;
+    if (c.off2 != 0) rec[c.off2] = c.val2;
+    uint16_t crc = crc16_ccitt(rec.data(), 108);
+    memcpy(&rec[108], &crc, 2);
+    fs.files[MESHCLOCK_CFG_FILE] = rec;
+
+    MeshClockSync loaded;
+    loaded.begin(&fs);
+    EXPECT_FALSE(loaded.isEnabled()) << c.name;
+    EXPECT_EQ(loaded.getMode(), MeshClockSync::MODE_MESH) << c.name;
+    EXPECT_EQ(loaded.getTimeoutHours(), MESHCLOCK_TIMEOUT_HOURS) << c.name;
+    EXPECT_EQ(loaded.getTrustedCount(), 0) << c.name;
+  }
 }
 
 // --------------------------------------------------------------- CLI knobs

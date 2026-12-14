@@ -69,5 +69,19 @@ static_assert(MESHCLOCK_MIN_AGREE >= 2 && MESHCLOCK_MIN_AGREE <= MESHCLOCK_SLOTS
               "MESHCLOCK_MIN_AGREE must be within the batch");
 static_assert(MESHCLOCK_SLOTS_MIN >= 2 && MESHCLOCK_SLOTS_MIN <= MESHCLOCK_SLOTS,
               "MESHCLOCK_SLOTS_MIN must be within the batch");
+// The shipped defaults are also the persisted record's initial values, so a
+// build-time override outside the loader's ranges would save a record the
+// loader then rejects (and the staged save would retry forever). Fail at
+// compile time instead: these are the same bounds the setters enforce.
+static_assert(MESHCLOCK_SLOTS <= 255, "MESHCLOCK_SLOTS must fit the uint8 record field");
+static_assert(MESHCLOCK_TOLERANCE_SECS >= 1 && MESHCLOCK_TOLERANCE_SECS <= 65535,
+              "MESHCLOCK_TOLERANCE_SECS must be 1..65535");
+static_assert(MESHCLOCK_MIN_DIFF_SECS >= 0 && MESHCLOCK_MIN_DIFF_SECS <= 65535,
+              "MESHCLOCK_MIN_DIFF_SECS must be 0..65535");
+static_assert(MESHCLOCK_TIMEOUT_HOURS >= MESHCLOCK_TIMEOUT_MIN_HOURS &&
+              MESHCLOCK_TIMEOUT_HOURS <= MESHCLOCK_TIMEOUT_MAX_HOURS,
+              "MESHCLOCK_TIMEOUT_HOURS must be within the CLI timeout range");
+static_assert(MESHCLOCK_TRUSTED_MAX >= 1 && MESHCLOCK_TRUSTED_MAX <= 255,
+              "MESHCLOCK_TRUSTED_MAX must be 1..255");
 
 #endif // _MESH_CLOCK_SYNC_CONFIG_H

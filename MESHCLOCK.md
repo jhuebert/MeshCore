@@ -91,9 +91,11 @@ sets the clock behind true time by its transit delay (usually seconds).
 
 A replay guard remembers the highest advert timestamp seen per trusted key
 and ignores adverts at or below it, so a captured trusted advert replayed
-days later cannot roll the clock back. A first-ever replay against a fresh
-node that has never heard the key is indistinguishable from a legitimate late
-flood copy, so set the node's time out of band first (see Recommended setup).
+days later cannot roll the clock back once the key has been heard. A
+first-ever replay against a fresh node that has never heard the key is
+indistinguishable from a legitimate late flood copy: setting the node's time
+out of band first does not separate the two, because a replayed advert beyond
+the deadband steps a correctly set clock just the same.
 
 Any trusted decision (step or in-sync) and any mesh step clears the mesh
 batch, because samples gathered under the old clock must not decide under
@@ -117,9 +119,10 @@ fleet channel needs its battery-gate exemption.
 
 ### Recommended setup
 
-1. Set the node's time out of band first (serial `time` command), so a fresh
-   node cannot be poisoned by the mesh before the trusted source is heard,
-   nor by a replayed trusted advert at first contact.
+1. Set the node's time out of band first (serial `time` command), so honest
+   sources start in-sync instead of stepping a fallback clock before the
+   trusted source is heard. This does not protect against a first-contact
+   replayed trusted advert (see above).
 2. Pin your GPS- or NTP-backed node(s): `clock mesh trusted add
    <64-hex-pubkey>`. One well-run node is enough; pin spares only for
    availability if it goes down. Check the list with
@@ -291,7 +294,7 @@ save.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MESHCLOCK_SLOTS` | 33 | distinct sources held per batch (= the quorum size); also the runtime upper bound |
+| `MESHCLOCK_SLOTS` | 33 | distinct sources held per batch; also the runtime upper bound |
 | `MESHCLOCK_MIN_AGREE` | 22 | agreeing sources required to step the clock |
 | `MESHCLOCK_TOLERANCE_SECS` | 60 | how close a source must be to the median to agree |
 | `MESHCLOCK_MIN_DIFF_SECS` | 60 | below this difference the clock is left alone |
@@ -318,8 +321,8 @@ recommended.
   clock source.
 - In `auto`, a fresh node can still be poisoned by the mesh before the trusted
   source is first heard, and in `trusted` a fresh node can be poisoned at first
-  contact by a replayed trusted advert. Set the time out of band first (see
-  Recommended setup).
+  contact by a replayed trusted advert. Setting the time out of band first
+  does not prevent either; it only makes honest sources in-sync.
 - Trusted is per advert and absolute while heard: a pinned key whose clock
   breaks (for example its NTP is unreachable for days, so it drifts past the
   deadband) steps its followers until another trusted advert supersedes it.
