@@ -31,12 +31,23 @@ struct HamAdvertName {
       : text(name), budget(MAX_ADVERT_DATA_SIZE - 1 - (with_position ? 8 : 0)) {}
 };
 
+class ForkReader;
+class ForkWriter;
+
 class HamMode {
 public:
   HamMode();
 
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { resetToDefaults(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
+
   // Flushes lazy saves and watches the active-state transition. Does not transmit.
   void loop(uint32_t now, FILESYSTEM* fs, HamAdvertName node_name);
 
@@ -126,6 +137,7 @@ private:
   bool was_active;
 
   LazySave save_flag;
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
   void resetToDefaults();
   int8_t activePower(const mesh::Packet* pkt, int8_t normal);

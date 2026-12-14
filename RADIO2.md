@@ -2,8 +2,8 @@
 
 Give a repeater a second LoRa preset. The same transceiver time-shares between
 the normal preset (`radio`) and the new one (`radio2`), so the node can hear two
-networks, but only one at a time. The primary preset is protected; the second
-one is a bonus.
+networks, but only one at a time. While radio2 is on, the two presets share the
+radio equally; the primary preset remains the fallback whenever radio2 is off.
 
 **Off by default.** With `radio2` off, the repeater behaves like stock
 firmware: no extra radio activity, no extra timers, and no change to sleep or
@@ -13,10 +13,12 @@ power behaviour. The preset and policy you save are simply remembered.
 
 ## What it does
 
-- **One radio, two presets.** The repeater listens on the primary preset most of
-  the time, visits the secondary preset for short windows, and returns home.
-- **Primary wins.** Traffic on the primary preset always gets priority. When the
-  primary has been quiet for a while, the secondary gets a larger share.
+- **One radio, two presets.** The repeater alternates between the primary and
+  the secondary preset, visiting each in turn.
+- **Equal share.** Neither preset gets priority and there is no busy or quiet
+  mode: visit lengths are calculated from the two presets alone, so each preset
+  is missed about as often as the other. See
+  [How listening time is shared](#how-listening-time-is-shared).
 - **Broadcast flood only.** Adverts, group text and group data heard as flood
   traffic can be repeated on the other preset. Direct messages, ACKs, path
   returns and traces never cross.
@@ -26,10 +28,10 @@ power behaviour. The preset and policy you save are simply remembered.
 - **Useful for:**
   - joining two nearby communities that use different radio presets;
   - repeating adverts and group traffic between two presets;
-  - listening to a second preset without giving up the primary network.
-- **Not a second receiver.** It cannot hear both presets at once. A packet on
-  the secondary preset can be missed while the radio is listening on the
-  primary: that is the price of one transceiver.
+  - serving two networks from one repeater.
+- **Not a second receiver.** It cannot hear both presets at once. A packet can
+  be missed while the radio is listening on the other preset or transmitting:
+  that is the price of one transceiver.
 
 ## Quick start
 
@@ -56,7 +58,7 @@ power behaviour. The preset and policy you save are simply remembered.
 
    ```text
    radio2 status
-   > on; at=primary; mode=active; swf=0; rx=4/9; tx=1/6; both=0; preset=915,125,10,5
+   > on; at=primary; swf=0; rx=4/9; tx=1/6; both=0; preset=915,125,10,5
    ```
 
 5. Pick what should cross:
@@ -108,16 +110,14 @@ Two rules apply:
 - **The pair must be scannable.** The visit lengths are calculated so a
   primary preamble can still be caught after a secondary visit, and a secondary
   preamble can still be caught after a primary visit. Very fast presets, or
-  pairs with very different airtime, can fail this test and are refused rather
-  than silently degrading the primary.
+  pairs with very different airtime, can fail this test and are refused.
 
-`radio2 timing` shows the numbers the scheduler will use. Values depend on the
-current mode; this example is idle mode (`mode=idle`, after 30 seconds without
-primary traffic):
+`radio2 timing` shows the numbers the scheduler will use. They depend only on
+the two presets and the measured retune time, not on recent traffic:
 
 ```text
 radio2 timing
-> primary=49ms; secondary=73ms; split=39/61; switch=3ms; mode=idle
+> primary=61ms; secondary=61ms; split=50/50; switch=3ms
 ```
 
 If the pair cannot be used, the reply names the bound that failed. It may be
@@ -133,8 +133,13 @@ symbols than an SX126x, so a pair that is accepted on one can be refused on the
 other. `unusable: no preset configured` means no secondary preset has been set
 yet.
 
-The switch time defaults to a conservative 3 ms. Retuning is hardware-specific;
-the default is deliberately not aggressive.
+The `switch=` value is this node's learned retune time. It starts at a
+conservative 3 ms after every boot and adapts to the retunes the node actually
+performs, kept in RAM only. If the learned time grows past what the configured
+pair can fully support, scanning continues with visits capped at the pair's
+ceiling and the reply gains a `lossy` flag; some packets may then be missed on
+either preset. A pair whose presets are very different can sit in that state, so
+check `radio2 timing` if both networks seem degraded.
 
 ## Command reference
 
@@ -216,7 +221,7 @@ broadcast flood packet.
 A full status line looks like:
 
 ```text
-on; at=primary; mode=idle; swf=0; rx=4/9; tx=1/6; both=0; preset=915,125,10,5
+on; at=primary; swf=0; rx=4/9; tx=1/6; both=0; preset=915,125,10,5
 ```
 
 | Field | Meaning |
@@ -225,8 +230,6 @@ on; at=primary; mode=idle; swf=0; rx=4/9; tx=1/6; both=0; preset=915,125,10,5
 | `preset=F,BW,SF,CR` | Configured secondary preset (frequency MHz, bandwidth kHz, spreading factor, coding rate). Present on every status line. |
 | `apply=pending` | The RF change is waiting for the deferred apply. |
 | `at=primary` / `at=radio2` | Which preset the radio is listening on right now. |
-| `mode=active` | The primary was heard in the last 30 seconds; primary gets priority. |
-| `mode=idle` | The primary has been quiet for 30 seconds; secondary gets its maximum safe share. |
 | `swf` | Failed retunes. |
 | `rx=P/S` | Packets received on primary / secondary. |
 | `tx=P/S` | Transmissions attempted on primary / secondary. |
@@ -339,22 +342,25 @@ this version, so a rule that drops a sender drops it on both.
 
 ## How listening time is shared
 
-The primary preset is the node's home. The radio visits the secondary only for
-bounded periods.
+While radio2 is on, neither preset is home ground for scheduling. The radio
+alternates between the two presets in bounded visits, and returns to the
+primary only when radio2 is off, paused, or cannot scan.
 
-- **Active mode:** for 30 seconds after any primary packet, the primary gets a
-  long visit and the secondary gets a short one. The secondary may miss packets
-  that start between visits. This is the “primary is busy” mode.
-- **Idle mode:** after 30 seconds without a primary packet, the primary gets the
-  minimum visit needed to catch a preamble and the secondary gets the largest
-  share that still lets a primary preamble survive to the next primary visit.
-- **Primary in progress:** if a primary packet is already being received when a
-  secondary visit would start, the visit is deferred. Primary traffic always
-  wins.
-- **Secondary in progress:** once a secondary packet has started, it is allowed
-  to finish, in both modes. Switching away mid-packet would lose it, and the
-  primary stands to miss only that one packet. The wait is bounded by the
-  largest packet the secondary preset can carry; a receive that somehow exceeds
+- **Equal visits.** Each visit is at least long enough to catch a preamble on
+  that preset, and at most short enough that a preamble on the other preset
+  survives until the next visit. When one common visit length fits both
+  limits, both visits use the shortest common safe length, the longer of the
+  two capture times. Shorter visits mean more visits per preamble, so a packet
+  whose sync word would otherwise land during the other visit still gets
+  another chance; a longer visit only buys margin below the bound while
+  stretching the scan cycle toward the preamble length. When no common length
+  fits, the visits take the closest safe lengths instead: the split can skew
+  toward one preset, but neither preamble is modeled lost. `radio2 timing`
+  shows the resulting visits and split for your pair.
+- **Packet in progress.** Once a packet has started on either preset, it is
+  allowed to finish: switching away mid-packet would lose it, and the other
+  preset stands to miss only that one packet. The wait is bounded by the
+  largest packet the current preset can carry; a receive that somehow exceeds
   that bound is abandoned.
 - **Transmit:** the radio never abandons a transmission to switch presets. The
   scheduler waits for it. A transmit targeted at a preset retunes first, then
@@ -362,7 +368,9 @@ bounded periods.
 
 There is no way to listen on both presets at once. The visit lengths are chosen
 so the *preamble* of a packet on the other preset survives until the next visit,
-not so the whole packet is heard.
+not so the whole packet is heard. They are also kept as short as the pair
+allows, so the scan cycle stays under the preamble length and every packet gets
+more than one chance to be seen.
 
 ## Common setups
 
@@ -528,8 +536,12 @@ preset a packet arrived on.
 
 ## Persistence and restarts
 
-- radio2 saves its settings in its own file, `/radio2_cfg`.
+- radio2 saves its settings in the unified fork config file, `/fork_cfg` (radio2 field).
 - The preset, policy, advert setting and enabled flag survive reboots.
+- The learned retune time is RAM only: it resets to the 3 ms default at boot
+  and adapts as retunes are measured (a slower radio registers on the first
+  retune; a faster one takes a few hundred retunes to release). It is never
+  saved.
 - Saves are staged with a backup; a torn write falls back to the last good copy.
 - `radio2 off` keeps the preset and policy.
 - The RF change is deferred by about two seconds and waits for the outbound
@@ -551,30 +563,31 @@ preset a packet arrived on.
 | Filters | both presets equally |
 | RXPS | must be off |
 | Powersaving | allowed (nRF52/ESP32) |
-| Active hold | 30 seconds |
-| Retune estimate | 3 ms |
+| Retune estimate | 3 ms at boot, then learned on this node (RAM only) |
 | Deferred apply | about 2 seconds, 10 s bound |
 | Overlap guard | 6 kHz |
 
 ## Limits and tradeoffs
 
-- **One transceiver.** The node cannot receive both presets at once. The
-  secondary is a bonus and may miss traffic.
-- **Primary protection can cost a primary packet.** A secondary packet that has
-  started is allowed to finish, up to one maximum-length packet, so the primary
-  can be blind for that long. The scheduler still prefers the primary between
-  packets.
-- **Idle hold lets secondary traffic finish.** In idle mode a long secondary
-  packet is allowed to finish too, which can extend the primary's blind time
-  after a long primary silence.
+- **One transceiver.** The node cannot receive both presets at once. A packet
+  can be missed while the radio is on the other preset or transmitting. The
+  shortest-safe visits keep the scan cycle short, but real-world losses
+  (retune overhead, transmit time, noise) still apply to both presets.
+- **A packet in progress holds the radio.** A packet that has started on
+  either preset is allowed to finish, up to one maximum-length packet for
+  that preset, so the other preset can be blind for that long. A receive
+  exceeding the bound is abandoned.
 - **Only broadcast flood crosses.** Direct messages, ACKs, path returns,
   traces and unicast flood DMs stay on their origin preset.
 - **No per-preset filters or noise floor** in this version.
 - **`both` duplicates traffic.** Use one bridge or `other` where possible.
 - **`powersaving` saves nothing on non-nRF52/ESP32 boards** when radio2 is
   scanning.
-- **Retune time is a conservative estimate.** Hardware may be faster or slower;
-  the 3 ms default is deliberately safe.
+- **Retune time is learned, bounded by the pair.** Each node measures its own
+  retunes and adapts, starting from a conservative 3 ms. If a radio turns out
+  slower than the configured pair wants, `radio2 timing` reports `lossy` and
+  visits stay at the pair's ceiling; choose a slower or closer pair to clear
+  it.
 
 ## Troubleshooting
 
@@ -590,8 +603,9 @@ preset a packet arrived on.
 | `apply=pending` | Deferred apply waiting | Wait about two seconds; a stuck reply clears within about ten. |
 | Nothing crosses | Policy is `same`, or the packet is not broadcast flood | Check the policy and the packet class. |
 | Replies arrive on the “wrong” preset | The reply should follow origin | Check that the request was heard on the preset you expect. |
-| Secondary traffic is often missed | Active mode, or presets very different | Keep primary traffic lower, or accept that the secondary is best-effort. |
+| Traffic is missed on either preset | Packet started while the radio was on the other preset or transmitting, or presets very different | Check `radio2 timing`; a closer/slower pair narrows the modeled loss. |
 | `radio2 timing` says unusable | Pair too fast or too different | Choose a slower/closer pair. |
+| `radio2 timing` shows `lossy` | This node's retunes are slower than the pair wants at its ceiling | Scanning continues; choose a slower/closer pair to clear `lossy`. |
 
 ## Safety and operational notes
 

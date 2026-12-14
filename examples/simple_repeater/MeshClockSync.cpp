@@ -3,6 +3,7 @@
 
 #include "MeshClockSync.h"
 #include "BuildEpoch.h"
+#include "ForkConfig.h"
 #include "CliUtil.h"
 
 #include <stddef.h>
@@ -140,7 +141,7 @@ void MeshClockSync::loop(FILESYSTEM* fs, uint32_t mono_ms) {
   if (src_state == SRC_TRUSTED && (uint32_t)(mono_ms - last_trusted_mono) > timeoutMs()) {
     src_state = SRC_MESH;   // mesh median may step again (auto mode)
   }
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 void MeshClockSync::setClockFn(void (*fn)(void* ctx, uint32_t epoch), void* ctx) {
@@ -499,6 +500,91 @@ void MeshClockSync::save(FILESYSTEM* fs) {
   else save_flag.retryLater();
 }
 
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1 enabled (u8), 2 slots (u8), 3 min_agree (u8), 4 tolerance (u16),
+// 5 min_diff (u16), 6 mode (u8), 7 timeout_hours (u16), 8 trusted key
+// (bytes, one PUB_KEY_SIZE field per key in slot order; the count is the
+// number of occurrences). Defaults are the reset() compile-time knobs.
+
+bool MeshClockSync::forkWrite(ForkWriter& out) {
+  if (!out.boolf(1, enabled) || !out.u8f(2, slots) || !out.u8f(3, min_agree) ||
+      !out.u16f(4, tolerance) || !out.u16f(5, min_diff) ||
+      !out.u8f(6, (uint8_t)mode) || !out.u16f(7, timeout_hours)) {
+    return false;
+  }
+  for (int i = 0; i < trusted_count; i++) {
+    if (!out.bytesf(8, trusted_keys[i], PUB_KEY_SIZE)) return false;
+  }
+  return true;
+}
+
+bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  // Decode into the record load() applies, seeded with the reset() knob
+  // defaults for missing fields. clockRecordValid is not reused: it also
+  // checks the legacy record CRC, which a field stream has no bytes for, so
+  // the slot/tolerance/timeout/mode validators run directly as before.
+  MeshClockCfg rec;
+  memset(&rec, 0, sizeof(rec));
+  rec.version = MESHCLOCK_CFG_VERSION;
+  rec.slots = MESHCLOCK_SLOTS;
+  rec.min_agree = MESHCLOCK_MIN_AGREE;
+  rec.tolerance = MESHCLOCK_TOLERANCE_SECS;
+  rec.min_diff = MESHCLOCK_MIN_DIFF_SECS;
+  rec.timeout_hours = MESHCLOCK_TIMEOUT_HOURS;
+  bool enabledFlag = false;
+  bool valid = true;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1: if (!in.boolValue(len, enabledFlag, valid)) return false; break;
+      case 2: if (!in.u8Value(len, rec.slots)) return false; break;
+      case 3: if (!in.u8Value(len, rec.min_agree)) return false; break;
+      case 4: if (!in.u16Value(len, rec.tolerance)) return false; break;
+      case 5: if (!in.u16Value(len, rec.min_diff)) return false; break;
+      case 6: if (!in.u8Value(len, rec.mode)) return false; break;
+      case 7: if (!in.u16Value(len, rec.timeout_hours)) return false; break;
+      case 8:
+        if (len != PUB_KEY_SIZE || rec.trusted_count >= MESHCLOCK_TRUSTED_MAX) {
+          valid = false;
+          if (!in.skip(len)) return false;
+        } else if (!in.bytesValue(len, rec.trusted_keys[rec.trusted_count],
+                                  PUB_KEY_SIZE, valid)) {
+          return false;
+        } else {
+          rec.trusted_count++;
+        }
+        break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (in.failed()) return false;
+  rec.enabled = enabledFlag ? 1 : 0;
+  valid = valid && validMode(rec.mode) && validSlots(rec.slots, rec.min_agree) &&
+          validTolerance(rec.tolerance) && validTimeout(rec.timeout_hours);
+  if (!valid) {
+    if (apply) reset();
+    return false;
+  }
+  if (apply) {
+    reset();
+    applyRecord(rec);
+  }
+  return true;
+}
+
+void MeshClockSync::applyRecord(const MeshClockCfg& rec) {
+  enabled = (rec.enabled == 1);
+  mode = (Mode)rec.mode;
+  slots = rec.slots;
+  min_agree = rec.min_agree;
+  tolerance = rec.tolerance;
+  min_diff = rec.min_diff;
+  timeout_hours = rec.timeout_hours;
+  trusted_count = rec.trusted_count;
+  memcpy(trusted_keys, rec.trusted_keys, sizeof(trusted_keys));
+}
+
 void MeshClockSync::load(FILESYSTEM* fs) {
   reset();   // the file decides everything below; nothing survives from before
 
@@ -515,15 +601,7 @@ void MeshClockSync::load(FILESYSTEM* fs) {
     if (!ok) return;
     if (!clockRecordValid(rec)) return;   // chooseConfigToLoad validated it; re-verify anyway
 
-    enabled = (rec.enabled == 1);
-    mode = (Mode)rec.mode;
-    slots = rec.slots;
-    min_agree = rec.min_agree;
-    tolerance = rec.tolerance;
-    min_diff = rec.min_diff;
-    timeout_hours = rec.timeout_hours;
-    trusted_count = rec.trusted_count;
-    memcpy(trusted_keys, rec.trusted_keys, sizeof(trusted_keys));
+    applyRecord(rec);
 
     // Loaded from the backup, so put a good canonical file back at the next
     // opportunity; the backup stays valid meanwhile.

@@ -2,6 +2,7 @@
 
 #include "BatteryGate.h"
 #include "CliUtil.h"
+#include "ForkConfig.h"
 
 #define BATT_CFG_FILE            "/batt_cfg"
 #define BATT_CFG_VERSION         1
@@ -108,7 +109,7 @@ void BatteryGate::loop(FILESYSTEM* fs, mesh::MainBoard& board) {
       sample(board);
     }
   }
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 // --- staged save callbacks -------------------------------------------------
@@ -176,6 +177,48 @@ void BatteryGate::save(FILESYSTEM* fs) {
                        batteryValidateFile, NULL, batteryValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+}
+
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1 enabled (u8), 2 suspend mV (u16), 3 resume mV (u16). Defaults
+// are the resetToDefaults() state (off, 0/0).
+
+bool BatteryGate::forkWrite(ForkWriter& out) {
+  return out.boolf(1, enabled) &&
+         out.u16f(2, suspend_mV) &&
+         out.u16f(3, resume_mV);
+}
+
+bool BatteryGate::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  bool enabledFlag = false;
+  uint16_t suspend = 0, resume = 0;
+  bool valid = true;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1: if (!in.boolValue(len, enabledFlag, valid)) return false; break;
+      case 2: if (!in.u16Value(len, suspend)) return false; break;
+      case 3: if (!in.u16Value(len, resume)) return false; break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (in.failed()) return false;
+  // Same usable-pair rule as the legacy record: a disabled gate may keep
+  // the shipped 0/0 default or retain real thresholds.
+  valid = valid && ((!enabledFlag && suspend == 0 && resume == 0) ||
+                    validThresholds(suspend, resume));
+  if (!valid) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    resetToDefaults();
+    enabled = enabledFlag;
+    suspend_mV = suspend;
+    resume_mV = resume;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- CLI

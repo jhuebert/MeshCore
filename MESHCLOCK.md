@@ -278,17 +278,18 @@ median=+4s range=-3s/+9s inliers=30
 ## Persistence
 
 The enabled flag, the four tuning knobs, the mode, the trusted timeout and
-the trusted key list persist, in **`/meshclock`** (110 bytes, CRC-checked).
-The batch, the replay guard, the source state, the mesh statistics, the
-last result and its delta are RAM-only: a reboot always starts a fresh, empty
-batch in mesh state. A `clock mesh` command is written to flash about
-**3 seconds** later, staged the same way as the other configs (scratch file,
-read back and checked, previous config kept as a backup, then swapped in).
-Records written by the original format (v1: the enabled flag only) and by the
-v2 format (enabled plus knobs only) are still read: the flag and knobs carry
-over, mode takes `mesh`, the trusted list is empty, the timeout takes the
-default above, and the old bytes are kept as the backup of the migration
-save.
+the trusted key list persist in the unified **`/fork_cfg`** file (mesh clock
+field, CRC-checked). The batch, the replay guard, the source state, the mesh
+statistics, the last result and its delta are RAM-only: a reboot always
+starts a fresh, empty batch in mesh state. A `clock mesh` command is written
+to flash about **3 seconds** later, staged the same way as the other configs
+(scratch file, read back and checked, previous config kept as a backup, then
+swapped in). Records in the original per-feature format (`/meshclock`) are
+still read once on the first boot with the unified file and migrated: the
+flag and knobs carry over, a v3 record's mode, timeout and trusted list carry
+too, and earlier records (v2: enabled plus knobs only; v1: the enabled flag
+only) take `mesh`, an empty list and the default timeout above, with the
+knobs at their defaults for v1.
 
 ## Defaults
 

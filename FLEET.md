@@ -87,7 +87,7 @@ the jobs and when.
   still runs broadcast scripts.
 - `fleet on` arms the hooks; `fleet off` idles them, cancels queued, sleeping
   and armed scripts, and preserves all config.
-- Config persists in `/fleet_cfg` across reboots. Pending acknowledgements,
+- Config persists in the unified `/fork_cfg` file across reboots. Pending acknowledgements,
   armed `!at` scripts and the seen-key table are RAM-only: a reboot forgets
   them.
 
@@ -730,7 +730,7 @@ so it can't be orphaned from a fleet cutover by its own battery state.
   packet handling that queued it, so scripts may safely contain `filter …` and
   `fleet …` commands that mutate config.
 - All script state is RAM-only. Job keys, queue, armed jobs and counters reset
-  on reboot: the channel, tags and reply window persist in `/fleet_cfg`; the
+  on reboot: the channel, tags and reply window persist in `/fork_cfg`; the
   script machinery does not.
 - `filter stats reset` does not touch the fleet counters; they reset only on
   reboot.

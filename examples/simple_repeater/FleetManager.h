@@ -88,6 +88,9 @@ static_assert(sizeof(FleetCfgRecord) == 180,
 #define FLEET_CFG_PAYLOAD_BYTES 180
 #define FLEET_CFG_RECORD_BYTES  182   // payload + 2 B CRC-16
 
+class ForkReader;
+class ForkWriter;
+
 class FleetManager {
   bool enabled;
   uint8_t psk[32];           // zero-padded channel key (16 or 32 bytes used)
@@ -161,6 +164,7 @@ class FleetManager {
   uint32_t reply_retries;
 
   LazySave save_flag;        // needs save, written back by loop()
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
   // device services (see typedefs above); NULL = unset: the clock counts as
   // unset for !at admission, and replies are sent without jitter. Wiring,
@@ -279,10 +283,19 @@ public:
   // persistence
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { resetToDefaults(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
+
 
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
+  void applyRecord(const FleetCfgRecord& rec);
   // scheduled-script admission (staleness, clock floor, store capacity) and
   // the acknowledgement machinery behind runScripts()
   void admitScheduled(const char* text, const CliScriptMeta& meta,

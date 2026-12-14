@@ -11,9 +11,9 @@
 // batch's median predicted "now" is taken, and if enough sources agree it steps
 // the RTC once and clears. The batch, the last result and its delta are
 // RAM-only: a reboot starts an empty batch. The enabled flag and the tuning
-// knobs persist, in /meshclock. The feature shares no state with
-// AdvertRateLimiter or the filter, so it can be deleted cleanly if upstream
-// ever adds its own clock feature.
+// knobs persist, in the unified /fork_cfg (mesh clock field). The feature shares
+// no state with AdvertRateLimiter or the filter, so it can be deleted cleanly if
+// upstream ever adds its own clock feature.
 //
 // Modes (default mesh, the original behavior): mesh votes as above; trusted
 // takes time only from pinned pubkeys (full 32-byte match on the advert key),
@@ -87,6 +87,9 @@ struct MeshClockCfgV2 {
 };
 static_assert(sizeof(MeshClockCfgV2) == 10, "clock v2 record must stay 10 bytes");
 
+class ForkReader;
+class ForkWriter;
+
 class MeshClockSync {
 public:
   enum Result { IDLE = 0, SET_CLOCK, IN_SYNC, NO_CONSENSUS };
@@ -104,6 +107,13 @@ public:
   // (millis()); failover timing must never use the RTC.
   void begin(FILESYSTEM* fs);   // load persisted config
   void loop(FILESYSTEM* fs, uint32_t mono_ms);    // lazy dirty-flag save + trusted timeout check
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
 
   // Injected device service, so the unit is host-testable without MyMesh: called
   // with a chosen UTC epoch once a batch agrees. Wiring, not state.
@@ -195,6 +205,7 @@ private:
   int32_t stats_max_delta;
   int stats_inliers;
   LazySave save_flag;      // needs save, written back by loop()
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
   // device service (see setClockFn); NULL = unset. Wiring, not state: it has an
   // in-class initializer and reset() must never touch it.
@@ -209,6 +220,7 @@ private:
   void evaluate(uint32_t local_now, bool allow_step);
 
   // persistence
+  void applyRecord(const MeshClockCfg& rec);
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }

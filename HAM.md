@@ -200,7 +200,7 @@ setting is not a measurement of radiated power.
 ## Interactions with other features
 
 - **Filter:** fully decoupled. Ham mode has its own channel list and never
-  reads `/filter_cfg`; the filter does not know ham mode exists. You may list
+  reads the filter store in `/fork_cfg`; the filter does not know ham mode exists. You may list
   the same hashtag in both, but each list is edited separately.
 - **Radio2:** one power pair covers both presets. Radio2 has no per-preset
   power, and ham mode adds none. The dispatcher selects the preset before the
@@ -224,9 +224,9 @@ setting is not a measurement of radiated power.
 
 ## Persistence and defaults
 
-Settings live in `/ham_cfg`, a fixed 152-byte record plus a 2-byte CRC-16,
-written with a staged save that keeps a `.bak` copy. If the main record is
-missing or invalid, a valid backup can restore its settings, including `on`.
+Settings live in the unified `/fork_cfg` file (ham field), written with a
+staged save that keeps a `.bak` copy. If the unified file is missing or
+invalid, a valid backup can restore its settings, including `on`.
 Without a usable record the defaults are: ham mode off,
 no callsign, `ham tx` at the board's `LORA_TX_POWER`, and no tags. Counters and
 the ID timer are RAM-only and reset on boot.
