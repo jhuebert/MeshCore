@@ -47,7 +47,7 @@ AdvertRateLimiter::AdvertRateLimiter() {
 }
 
 void AdvertRateLimiter::clearCache() {
-  memset(bits, 0, sizeof(bits));
+  bloom.clearAll();
   memset(inserts, 0, sizeof(inserts));
   last_epoch = 0;
   current = 0;
@@ -72,32 +72,11 @@ void AdvertRateLimiter::advance(uint32_t now_min) {
     // FILTER_ADVERT_BUCKETS - 1 buckets plus the one being filled.
     for (uint32_t e = last_epoch; e != epoch; e++) {
       current = (uint16_t)((current + 1) % FILTER_ADVERT_BUCKETS);
-      memset(bits[current], 0, sizeof(bits[current]));
+      bloom.clear(current);
       inserts[current] = 0;
     }
   }
   last_epoch = epoch;
-}
-
-bool AdvertRateLimiter::probe(const uint32_t* offsets, int bucket, bool set) {
-  uint32_t* words = bits[bucket];
-  for (int i = 0; i < FILTER_ADVERT_HASHES; i++) {
-    const uint32_t bit = offsets[i];
-    const uint32_t mask = 1u << (bit & 31u);
-    if (set) {
-      words[bit >> 5] |= mask;
-    } else if (!(words[bit >> 5] & mask)) {
-      return false;   // one clear probe proves this bucket is not a match
-    }
-  }
-  return true;
-}
-
-bool AdvertRateLimiter::present(const uint32_t* offsets) {
-  for (int b = 0; b < FILTER_ADVERT_BUCKETS; b++) {
-    if (probe(offsets, b, false)) return true;
-  }
-  return false;
 }
 
 int AdvertRateLimiter::getCacheCount(uint64_t now_millis) {
@@ -122,7 +101,7 @@ bool AdvertRateLimiter::wouldDrop(const mesh::Packet* pkt, uint64_t now_millis) 
   advance(minutesSinceBoot(now_millis));
   uint32_t offsets[FILTER_ADVERT_HASHES];
   makeOffsets(originHash(pkt), offsets);
-  if (present(offsets)) {
+  if (bloom.testAny(offsets)) {   // all the origin's probes set in some bucket
     drops++;
     return true;   // already relayed in this window: suppress the repeat
   }
@@ -134,7 +113,7 @@ void AdvertRateLimiter::recordForward(const mesh::Packet* pkt, uint64_t now_mill
   advance(minutesSinceBoot(now_millis));
   uint32_t offsets[FILTER_ADVERT_HASHES];
   makeOffsets(originHash(pkt), offsets);
-  if (present(offsets)) return;   // don't count an origin twice if committed again
-  probe(offsets, current, true);
+  if (bloom.testAny(offsets)) return;   // don't count an origin twice if committed again
+  bloom.set(current, offsets);
   if (inserts[current] != UINT16_MAX) inserts[current]++;
 }
