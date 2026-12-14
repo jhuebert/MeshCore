@@ -707,7 +707,6 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
     const uint8_t rx = radio2.currentProfile();
     pkt->setRxProfile(rx);
     radio2.noteRx(rx);
-    if (rx == RADIO_PROFILE_PRIMARY) radio2.notePrimaryPacket();
   }
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.capture(pkt, score);

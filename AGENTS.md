@@ -98,7 +98,7 @@ should not need to explore beyond them before making a change.
 - `RADIO2.md`: second radio preset user manual: shared transceiver model,
   preset validation (overlap and scannability), the policy matrix
   (`same`/`other`/`both`/`drop`, broadcast-flood-only crossing), reply-origin
-  rules, the active/idle visit scheduler, the full CLI reference, feature
+  rules, the symmetric visit scheduler, the full CLI reference, feature
   interactions (RXPS, `extra.sf`, tempradio, filter, battery/fleet,
   powersaving) and tradeoffs.
 - `HAM.md`: ham mode user manual: the Part 97 / Part 15 power split, the
@@ -162,7 +162,7 @@ documentation, not optional docs.
   collection, median/quorum decision, enabled-flag persistence and CLI.
 - `Radio2.h/.cpp`, `Radio2Config.h`: second radio preset: config record and
   staged persistence (`/radio2_cfg`), preset/timing validation against the
-  primary, policy matrix, active/idle visit scheduler, deferred apply,
+  primary, policy matrix, symmetric visit scheduler, deferred apply,
   `radio2CLI`. `Radio2Device` is its only radio surface, so the native suite
   drives a fake; MyMesh supplies the adapter over `radio_driver`.
 - `HamMode.h/.cpp`, `HamModeConfig.h`: per-packet public/private TX power
