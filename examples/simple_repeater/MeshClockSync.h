@@ -16,14 +16,11 @@
 // ever adds its own clock feature.
 //
 // Modes (default mesh, the original behavior): mesh votes as above; trusted
-// takes time only from pinned pubkeys (full 32-byte match on the advert key);
-// auto is trusted-primary with mesh fallback after the trusted failover timeout
-// (hours, on the monotonic clock). Trusted steps reuse the mesh median/inlier
-// math and the min_diff deadband, with quorum min(2, active) over keys heard
-// within the timeout. A single active key waits while another configured key
-// is still pending (never heard, within the timeout), then steps alone once
-// every other key is dead (status shows trusted=1), so degrade-to-single
-// replaces holding a drifting clock. The last evaluated
+// takes time only from pinned pubkeys (full 32-byte match on the advert key),
+// one advert at a time: each trusted advert's timestamp is taken as truth,
+// subject to the min_diff deadband, with no combining across keys; auto is
+// trusted-primary with mesh fallback after the trusted failover timeout
+// (hours, on the monotonic clock). The last evaluated
 // mesh batch's median/range/inliers are kept RAM-only for `clock mesh stats`.
 //
 // CLI: "clock mesh on|off", "clock mesh slots <slots> <min-agree>",
@@ -55,16 +52,6 @@ struct MeshClockSample {
   uint32_t offset;   // advert_timestamp - local_now_at_receipt (wraps)
 };
 static_assert(sizeof(MeshClockSample) == 8, "clock sample must stay 8 bytes");
-
-// One pinned key's latest advert: the same modular offset as a mesh sample,
-// plus the advert timestamp (the replay guard) and the monotonic arrival time
-// (the per-sample freshness check against the failover timeout).
-struct MeshClockTrustedSample {
-  uint32_t offset;   // advert_timestamp - local_now_at_receipt (wraps)
-  uint32_t advert_ts;
-  uint32_t mono_ms;  // monotonic arrival time
-  bool     heard;
-};
 
 // Persisted /meshclock record (v3): the enabled flag plus the runtime tuning
 // knobs, the mode, the trusted timeout and the trusted key list, and a CRC-16
@@ -105,11 +92,11 @@ public:
   enum Result { IDLE = 0, SET_CLOCK, IN_SYNC, NO_CONSENSUS };
   enum Mode { MODE_MESH = 0, MODE_TRUSTED = 1, MODE_AUTO = 2 };
   // Which source currently owns the clock, RAM only. Boot state is MESH (no
-  // trusted advert heard this boot); TRUSTED means a trusted decision was
-  // reached within the timeout; FALLBACK means trusted was reached and then
-  // went silent past the timeout. In auto, MESH and FALLBACK both let the
-  // mesh median step; in trusted, only TRUSTED may step.
-  enum SourceState { SRC_MESH = 0, SRC_TRUSTED = 1, SRC_FALLBACK = 2 };
+  // trusted advert heard this boot); TRUSTED means a trusted advert decided
+  // within the timeout. On timeout expiry the state returns to MESH, which
+  // lets the mesh median step again in auto; in trusted mode only a trusted
+  // advert may step.
+  enum SourceState { SRC_MESH = 0, SRC_TRUSTED = 1 };
 
   MeshClockSync();
 
@@ -134,8 +121,8 @@ public:
   bool setTolerance(uint16_t tolerance, uint16_t min_diff);
 
   // Trusted mode configuration, persisted like the enabled flag. Changing the
-  // mode, the timeout or the key list clears the trusted store and resets the
-  // source state to MESH (samples from a removed key must never decide); a
+  // mode, the timeout or the key list clears the replay guard and resets the
+  // source state to MESH (a removed key must never decide again); a
   // mode change also clears the mesh batch.
   bool setMode(Mode new_mode);
   bool setTimeoutHours(uint16_t hours);
@@ -169,9 +156,6 @@ public:
   const uint8_t* getTrustedKey(int idx) const {
     return (idx >= 0 && idx < trusted_count) ? trusted_keys[idx] : NULL;
   }
-  // Pinned keys with a sample heard within the timeout of the last monotonic
-  // time seen (onAdvert/loop). 1 always means single-key trust.
-  int getActiveTrustedCount() const;
   SourceState getSourceState() const { return src_state; }
   // Statistics of the last evaluated mesh batch (every mesh evaluation,
   // including no-consensus and floor rejections), RAM only.
@@ -189,24 +173,16 @@ private:
   // sized for the compile-time maximum; the runtime `slots` caps how much of
   // it is used
   MeshClockSample samples[MESHCLOCK_SLOTS];
-  MeshClockTrustedSample trusted_samples[MESHCLOCK_TRUSTED_MAX];
   uint8_t trusted_keys[MESHCLOCK_TRUSTED_MAX][PUB_KEY_SIZE];
   uint32_t replay_high[MESHCLOCK_TRUSTED_MAX];   // highest advert_ts seen, per key
   bool replay_heard[MESHCLOCK_TRUSTED_MAX];
-  // Most recent advert time per key, kept across a step clearing the samples
-  // so the status active count still names the keys heard within the timeout.
-  uint32_t trusted_recent_mono[MESHCLOCK_TRUSTED_MAX];
-  bool trusted_recent[MESHCLOCK_TRUSTED_MAX];
   int count;
   bool enabled;
   Mode mode;
   uint16_t timeout_hours;
   int trusted_count;
   SourceState src_state;
-  bool trusted_heard;        // any accepted trusted advert this boot
   uint32_t last_trusted_mono;
-  uint32_t first_trusted_mono;   // first trusted advert since the last reset
-  uint32_t last_mono_ms;     // last monotonic time seen, for the active count
   uint8_t slots;           // runtime batch capacity (<= MESHCLOCK_SLOTS)
   uint8_t min_agree;       // runtime quorum
   uint16_t tolerance;      // runtime inlier window, seconds
@@ -227,15 +203,10 @@ private:
 
   bool hasSource(const uint8_t* fp) const;
   void clear() { count = 0; }
-  void clearTrustedSamples();
-  void clearTrustedStore();   // samples plus the replay guard
-  void resetSourceState();
+  void resetTrusted();   // replay guard cleared, source back to MESH
   uint32_t timeoutMs() const { return (uint32_t)timeout_hours * 3600u * 1000u; }
   int findTrustedKey(const uint8_t* pub_key) const;
   void evaluate(uint32_t local_now, bool allow_step);
-  // Attempt a trusted decision from the active samples. Returns true when a
-  // decision was reached (IN_SYNC or SET_CLOCK) and the source may be claimed.
-  bool evaluateTrusted(uint32_t local_now, uint32_t mono_ms);
 
   // persistence
   void load(FILESYSTEM* fs);

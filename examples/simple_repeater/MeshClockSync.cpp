@@ -52,12 +52,11 @@ static bool validMode(uint8_t mode) {
   return mode <= (uint8_t)MeshClockSync::MODE_AUTO;
 }
 
-// Shared decision math over predicted "now" candidates: median (not mean, so
+// Mesh decision math over predicted "now" candidates: median (not mean, so
 // a minority of wrong clocks cannot drag the result), inlier count (answers
 // "is there a cluster?" without a standard deviation an extreme value would
 // inflate) and the min/max/median deltas against the node clock. The batch
-// lifecycle stays with the callers (mesh fills to slots, trusted is
-// latest-per-key); this is deliberately the only shared part.
+// lifecycle stays with the caller (mesh fills to slots).
 struct MeshClockEval {
   uint32_t median;
   int inliers;
@@ -96,22 +95,16 @@ static void evalCandidates(const uint32_t* cand, int n, uint32_t local_now,
 // reload cannot drift apart.
 void MeshClockSync::reset() {
   memset(samples, 0, sizeof(samples));
-  memset(trusted_samples, 0, sizeof(trusted_samples));
   memset(trusted_keys, 0, sizeof(trusted_keys));
   memset(replay_high, 0, sizeof(replay_high));
   memset(replay_heard, 0, sizeof(replay_heard));
-  memset(trusted_recent_mono, 0, sizeof(trusted_recent_mono));
-  memset(trusted_recent, 0, sizeof(trusted_recent));
   count = 0;
   enabled = false;
   mode = MODE_MESH;
   timeout_hours = MESHCLOCK_TIMEOUT_HOURS;
   trusted_count = 0;
   src_state = SRC_MESH;
-  trusted_heard = false;
   last_trusted_mono = 0;
-  first_trusted_mono = 0;
-  last_mono_ms = 0;
   slots = MESHCLOCK_SLOTS;
   min_agree = MESHCLOCK_MIN_AGREE;
   tolerance = MESHCLOCK_TOLERANCE_SECS;
@@ -131,13 +124,12 @@ void MeshClockSync::begin(FILESYSTEM* fs) {
 }
 
 void MeshClockSync::loop(FILESYSTEM* fs, uint32_t mono_ms) {
-  last_mono_ms = mono_ms;
   // Failover is checked here, not in onAdvert(): by definition no trusted
   // advert is arriving to trigger it. Unsigned subtraction is correct across
   // the millis() wrap far below half its period (the maximum timeout is
   // about 7 days against a 49 day wrap).
   if (src_state == SRC_TRUSTED && (uint32_t)(mono_ms - last_trusted_mono) > timeoutMs()) {
-    src_state = SRC_FALLBACK;
+    src_state = SRC_MESH;   // mesh median may step again (auto mode)
   }
   if (save_flag.due()) save(fs);
 }
@@ -174,29 +166,20 @@ bool MeshClockSync::setTolerance(uint16_t new_tolerance, uint16_t new_min_diff) 
   return true;
 }
 
-void MeshClockSync::clearTrustedSamples() {
-  for (int i = 0; i < MESHCLOCK_TRUSTED_MAX; i++) trusted_samples[i].heard = false;
-}
-
-void MeshClockSync::clearTrustedStore() {
-  clearTrustedSamples();
+// Any trusted config change rebuilds trust from scratch: a removed key's
+// replay memory goes with it, and the clock is no longer trusted-owned.
+void MeshClockSync::resetTrusted() {
   memset(replay_high, 0, sizeof(replay_high));
   memset(replay_heard, 0, sizeof(replay_heard));
-}
-
-void MeshClockSync::resetSourceState() {
   src_state = SRC_MESH;
-  trusted_heard = false;
   last_trusted_mono = 0;
-  first_trusted_mono = 0;
 }
 
 bool MeshClockSync::setMode(Mode new_mode) {
   if (mode == new_mode) return true;   // no-op: no dirty write
   mode = new_mode;
   clear();   // samples gathered under the old mode must not decide under the new one
-  clearTrustedStore();
-  resetSourceState();
+  resetTrusted();
   markDirty();
   return true;
 }
@@ -205,8 +188,7 @@ bool MeshClockSync::setTimeoutHours(uint16_t hours) {
   if (!validTimeout(hours)) return false;
   if (timeout_hours == hours) return true;   // no-op
   timeout_hours = hours;
-  clearTrustedStore();
-  resetSourceState();
+  resetTrusted();
   markDirty();
   return true;
 }
@@ -218,8 +200,7 @@ bool MeshClockSync::addTrustedKey(const uint8_t* key) {
   if (trusted_count >= MESHCLOCK_TRUSTED_MAX) return false;   // full
   memcpy(trusted_keys[trusted_count], key, PUB_KEY_SIZE);
   trusted_count++;
-  clearTrustedStore();
-  resetSourceState();
+  resetTrusted();
   markDirty();
   return true;
 }
@@ -231,8 +212,7 @@ bool MeshClockSync::delTrustedKey(int idx) {
   }
   trusted_count--;
   memset(trusted_keys[trusted_count], 0, PUB_KEY_SIZE);
-  clearTrustedStore();
-  resetSourceState();
+  resetTrusted();
   markDirty();
   return true;
 }
@@ -241,8 +221,7 @@ void MeshClockSync::clearTrustedKeys() {
   if (trusted_count == 0) return;   // no-op: no dirty write
   trusted_count = 0;
   memset(trusted_keys, 0, sizeof(trusted_keys));
-  clearTrustedStore();
-  resetSourceState();
+  resetTrusted();
   markDirty();
 }
 
@@ -252,17 +231,6 @@ int MeshClockSync::findTrustedKey(const uint8_t* pub_key) const {
     if (memcmp(trusted_keys[i], pub_key, PUB_KEY_SIZE) == 0) return i;
   }
   return -1;
-}
-
-int MeshClockSync::getActiveTrustedCount() const {
-  int n = 0;
-  for (int i = 0; i < trusted_count; i++) {
-    if (trusted_recent[i] &&
-        (uint32_t)(last_mono_ms - trusted_recent_mono[i]) <= timeoutMs()) {
-      n++;
-    }
-  }
-  return n;
 }
 
 // ---------------------------------------------------------------- collection
@@ -282,8 +250,6 @@ void MeshClockSync::onAdvert(uint32_t advert_ts, const uint8_t* pub_key, uint32_
   // signed comparison of a modular difference: correct across the 2038 wrap
   if ((int32_t)(advert_ts - buildFloor()) < 0) return;
 
-  last_mono_ms = mono_ms;
-
   const int tidx = findTrustedKey(pub_key);
   if (tidx >= 0) {
     // Replay guard: flood repeats carry the same timestamp, so anything not
@@ -291,20 +257,32 @@ void MeshClockSync::onAdvert(uint32_t advert_ts, const uint8_t* pub_key, uint32_
     if (replay_heard[tidx] && (int32_t)(advert_ts - replay_high[tidx]) <= 0) return;
     replay_heard[tidx] = true;
     replay_high[tidx] = advert_ts;
-    if (!trusted_heard) first_trusted_mono = mono_ms;
-    trusted_heard = true;
     last_trusted_mono = mono_ms;
-    trusted_recent[tidx] = true;
-    trusted_recent_mono[tidx] = mono_ms;
-    trusted_samples[tidx].offset = advert_ts - local_now;   // uint32 wrap
-    trusted_samples[tidx].advert_ts = advert_ts;
-    trusted_samples[tidx].mono_ms = mono_ms;
-    trusted_samples[tidx].heard = true;
 
-    if (evaluateTrusted(local_now, mono_ms)) return;   // claimed: the advert that reclaimed must not seed the new mesh batch with its stale offset
-    if (mode == MODE_TRUSTED) return;   // non-deciding trusted adverts never enter the mesh batch
+    // Take this advert's time as truth, on its own: pinned keys are the
+    // operator's own GPS/NTP nodes, so no agreement across keys is sought.
+    // The min_diff deadband is the only gate on the step, so sources that
+    // agree within it never thrash the clock; the latest trusted advert
+    // heard wins when they do not. A trusted advert never seeds the mesh
+    // batch: a pinned key is on the trusted path only.
+    const int32_t delta = (int32_t)(advert_ts - local_now);   // wraps like the RTC
+    uint32_t d = (uint32_t)delta;
+    if (delta < 0) d = 0u - d;
+    last_delta = delta;
+    if (d <= min_diff) {
+      last_result = IN_SYNC;
+      src_state = SRC_TRUSTED;
+      clear();   // samples gathered under the old clock must not decide later
+      return;
+    }
+    if (set_fn == NULL) return;   // no clock service wired: nothing to claim
+    set_fn(set_ctx, advert_ts);
+    last_result = SET_CLOCK;
+    src_state = SRC_TRUSTED;
+    clear();
+    return;
   } else if (mode == MODE_TRUSTED) {
-    return;   // only pinned keys vote in trusted mode
+    return;   // only pinned keys decide in trusted mode
   }
 
   uint8_t fp[4];
@@ -383,76 +361,6 @@ void MeshClockSync::evaluate(uint32_t local_now, bool allow_step) {
   set_fn(set_ctx, ev.median);
   last_result = SET_CLOCK;
   clear();
-  clearTrustedSamples();   // any step clears both stores
-}
-
-bool MeshClockSync::evaluateTrusted(uint32_t local_now, uint32_t mono_ms) {
-  // Active set: pinned keys heard within the timeout of this decision, on the
-  // monotonic clock. A sample older than the timeout never decides.
-  uint32_t cand[MESHCLOCK_TRUSTED_MAX];
-  int active = 0;
-  for (int i = 0; i < trusted_count; i++) {
-    if (trusted_samples[i].heard &&
-        (uint32_t)(mono_ms - trusted_samples[i].mono_ms) <= timeoutMs()) {
-      cand[active++] = local_now + trusted_samples[i].offset;
-    }
-  }
-  if (active == 0) return false;
-
-  // A configured key that is neither active nor dead is pending: it has never
-  // been heard and the timeout since the first trusted advert has not yet
-  // passed. A single active key waits for pending keys instead of stepping
-  // alone, so the first advert of a multi-key set cannot outvote the rest;
-  // two agreeing active keys are a majority and may decide with one pending.
-  // Once every non-active key is dead (heard before and now stale, or never
-  // heard a timeout after the first trusted advert) a single active key
-  // degrades to single-key trust instead of holding a drifting clock.
-  int pending = 0;
-  for (int i = 0; i < trusted_count; i++) {
-    const bool fresh = trusted_samples[i].heard &&
-                       (uint32_t)(mono_ms - trusted_samples[i].mono_ms) <= timeoutMs();
-    if (fresh) continue;
-    if (replay_heard[i]) continue;   // heard before and now stale: dead
-    if (trusted_heard && (uint32_t)(mono_ms - first_trusted_mono) > timeoutMs()) continue;   // never heard, silent a full timeout: dead
-    pending++;
-  }
-  if (active == 1 && pending > 0) return false;   // wait for the pending keys
-  // Quorum min(2, active) over the active set: one active key steps alone
-  // once no key is pending, two must both agree, three need a majority.
-  const int quorum = active < 2 ? active : 2;
-
-  MeshClockEval ev;
-  evalCandidates(cand, active, local_now, tolerance, ev);
-
-  if ((int32_t)(ev.median - buildFloor()) < 0) {
-    last_result = NO_CONSENSUS;
-    return false;
-  }
-  if (ev.inliers < quorum) {
-    last_result = NO_CONSENSUS;
-    return false;   // no reclaim: auto stays on the mesh median meanwhile
-  }
-
-  const uint32_t d = ev.median > local_now ? ev.median - local_now : local_now - ev.median;
-  last_delta = ev.median_delta;
-  if (d <= min_diff) {
-    last_result = IN_SYNC;
-    src_state = SRC_TRUSTED;   // reclaim: trusted owns the clock from here
-    clear();   // samples gathered under the old clock must not decide under the new one
-    return true;
-  }
-
-  if (set_fn == NULL) {
-    clear();
-    clearTrustedSamples();
-    return false;
-  }
-  set_fn(set_ctx, ev.median);
-  last_result = SET_CLOCK;
-  src_state = SRC_TRUSTED;
-  clear();
-  clearTrustedSamples();   // any step clears both stores
-  return true;
 }
 
 // ---------------------------------------------------------------- persistence
@@ -692,8 +600,8 @@ static const char* clockSrcName(MeshClockSync& c) {
 static void clockStatus(MeshClockSync& c, const char* now, char* reply) {
   CliBuf buf(reply, CLI_REPLY_MAX);
   if (c.isEnabled()) {
-    buf.add("on mode=%s src=%s trusted=%d samples=%d/%d last=",
-            clockModeName(c.getMode()), clockSrcName(c), c.getActiveTrustedCount(),
+    buf.add("on mode=%s src=%s samples=%d/%d last=",
+            clockModeName(c.getMode()), clockSrcName(c),
             c.getSampleCount(), c.getSlots());
     switch (c.getLastResult()) {
       case MeshClockSync::SET_CLOCK:
@@ -713,8 +621,8 @@ static void clockStatus(MeshClockSync& c, const char* now, char* reply) {
         break;
     }
   } else {
-    buf.add("off mode=%s src=%s trusted=%d",
-            clockModeName(c.getMode()), clockSrcName(c), c.getActiveTrustedCount());
+    buf.add("off mode=%s src=%s",
+            clockModeName(c.getMode()), clockSrcName(c));
   }
   // One append point: the time and the configured knobs show in both states
   // and cannot drift between them. slots= is quorum over capacity, so it

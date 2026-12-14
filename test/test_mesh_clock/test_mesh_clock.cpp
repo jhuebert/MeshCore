@@ -357,14 +357,14 @@ TEST_F(ClockTest, CliSurface) {
   char reply[CLI_REPLY_MAX];
 
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "off mode=mesh src=none trusted=0 slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "off mode=mesh src=none slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 
   meshClockCLI(clock, NOW_TEXT, "on", reply);
   EXPECT_STREQ(reply, "OK - mesh clock sync on");
   EXPECT_TRUE(clock.isEnabled());
 
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "on mode=mesh src=mesh trusted=0 samples=0/33 last=idle slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "on mode=mesh src=mesh samples=0/33 last=idle slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 
   meshClockCLI(clock, NOW_TEXT, "bogus", reply);
   EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
@@ -383,7 +383,7 @@ TEST_F(ClockTest, CliStatusShowsLastResult) {
   for (int i = 0; i < MESHCLOCK_SLOTS; i++) feed(clock, i, TRUE_NOW, WRONG_NOW);
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "on mode=mesh src=mesh trusted=0 samples=0/33 last=set(+100000000s) slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "on mode=mesh src=mesh samples=0/33 last=set(+100000000s) slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 }
 
 // ---------------------------------------------------- runtime tuning knobs
@@ -595,7 +595,7 @@ TEST_F(ClockTest, CliSlotsSetsAndPersists) {
   // the status line shows the configured pair
   meshClockCLI(loaded, NOW_TEXT, "on", reply);
   meshClockCLI(loaded, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "on mode=mesh src=mesh trusted=0 samples=0/15 last=idle slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "on mode=mesh src=mesh samples=0/15 last=idle slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 }
 
 TEST_F(ClockTest, CliSlotsValidation) {
@@ -658,7 +658,7 @@ TEST_F(ClockTest, CliStatusShowsKnobsWhenOff) {
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "slots 15 10", reply);
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "off mode=mesh src=none trusted=0 slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "off mode=mesh src=none slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 }
 
 // ------------------------------------------------------------- trusted mode
@@ -689,7 +689,6 @@ TEST_F(ClockTest, TrustedSingleStepsAlone) {
   EXPECT_EQ(set_epoch, TRUE_NOW);
   EXPECT_EQ(clock.getLastResult(), MeshClockSync::SET_CLOCK);
   EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
-  EXPECT_EQ(clock.getActiveTrustedCount(), 1);   // single-key trust stays visible after the step
   EXPECT_EQ(clock.getSampleCount(), 0);          // mesh batch never collects in trusted mode
 }
 
@@ -700,7 +699,7 @@ TEST_F(ClockTest, TrustedIgnoresNonTrusted) {
   feedAt(clock, 2, TRUE_NOW, WRONG_NOW, MONO0);   // a different full key
   EXPECT_EQ(set_calls, 0u);
   EXPECT_EQ(clock.getSampleCount(), 0);
-  EXPECT_EQ(clock.getActiveTrustedCount(), 0);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_MESH);
 }
 
 TEST_F(ClockTest, TrustedFingerprintCollisionDoesNotCount) {
@@ -713,62 +712,57 @@ TEST_F(ClockTest, TrustedFingerprintCollisionDoesNotCount) {
   key[0] = 0xAA;
   clock.onAdvert(TRUE_NOW, key, WRONG_NOW, MONO0);
   EXPECT_EQ(set_calls, 0u);
-  EXPECT_EQ(clock.getActiveTrustedCount(), 0);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_MESH);
 }
 
-TEST_F(ClockTest, TrustedTwoAgreeingStepToLater) {
+TEST_F(ClockTest, TrustedEachAdvertStepsOnItsOwn) {
   clock.setEnabled(true);
   clock.setMode(MeshClockSync::MODE_TRUSTED);
   addTrusted(clock, 1);
   addTrusted(clock, 2);
+  // No waiting for the second key and no agreement sought: the first
+  // trusted advert steps alone, even though key 2 has never been heard.
   feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
-  EXPECT_EQ(set_calls, 0u) << "the first of two must wait for the second";
-  feedAt(clock, 2, TRUE_NOW + 30, WRONG_NOW, MONO0 + 1000);
   EXPECT_EQ(set_calls, 1u);
-  EXPECT_EQ(set_epoch, TRUE_NOW + 30);   // the later of the two agreeing times
+  EXPECT_EQ(set_epoch, TRUE_NOW);
+  // A later trusted advert that disagrees beyond the deadband wins in turn:
+  // last heard is the clock, so a broken pin drags followers until the
+  // next trusted advert supersedes it.
+  feedAt(clock, 2, TRUE_NOW + 100000, TRUE_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 2u);
+  EXPECT_EQ(set_epoch, TRUE_NOW + 100000);
 }
 
-TEST_F(ClockTest, TrustedTwoDisagreeingDoNotStep) {
+TEST_F(ClockTest, TrustedAgreeingSourcesDoNotThrash) {
   clock.setEnabled(true);
   clock.setMode(MeshClockSync::MODE_TRUSTED);
   addTrusted(clock, 1);
   addTrusted(clock, 2);
-  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
-  feedAt(clock, 2, TRUE_NOW + 100000, WRONG_NOW, MONO0 + 1000);
+  // Both sources sit inside the min_diff deadband of the local clock, so
+  // neither steps it: accurate pinned sources never fight.
+  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);
   EXPECT_EQ(set_calls, 0u);
-  EXPECT_EQ(clock.getLastResult(), MeshClockSync::NO_CONSENSUS);
+  EXPECT_EQ(clock.getLastResult(), MeshClockSync::IN_SYNC);
+  feedAt(clock, 2, TRUE_NOW + 20, TRUE_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 0u);
+  EXPECT_EQ(clock.getLastResult(), MeshClockSync::IN_SYNC);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
 }
 
-TEST_F(ClockTest, TrustedThreeWithOneOutlierStepsToMedian) {
-  clock.setEnabled(true);
-  clock.setMode(MeshClockSync::MODE_TRUSTED);
-  addTrusted(clock, 1);
-  addTrusted(clock, 2);
-  addTrusted(clock, 3);
-  feedAt(clock, 1, TRUE_NOW, WRONG_NOW, MONO0);
-  feedAt(clock, 2, TRUE_NOW + 10, WRONG_NOW, MONO0 + 1000);
-  EXPECT_EQ(set_calls, 1u) << "two agreeing are already a majority of three";
-  EXPECT_EQ(set_epoch, TRUE_NOW + 10);   // median of the two active
-  // The outlier cannot drag a later decision: re-hear all three disagreeing
-  // only in the outlier, now in sync should not step.
-  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW + 10, MONO0 + 2000);
-  feedAt(clock, 2, TRUE_NOW + 10, TRUE_NOW + 10, MONO0 + 3000);
-  feedAt(clock, 3, TRUE_NOW + 100000, TRUE_NOW + 10, MONO0 + 4000);
-  EXPECT_EQ(set_calls, 1u);
-}
-
-TEST_F(ClockTest, TrustedDeadbandDoesNotStepOrClearMesh) {
+TEST_F(ClockTest, TrustedDeadbandDoesNotStep) {
   clock.setEnabled(true);
   clock.setMode(MeshClockSync::MODE_AUTO);
   addTrusted(clock, 1);
-  // The trusted median is within min_diff of local: in-sync, no step, and a
-  // mesh sample collected under the current clock stays valid.
+  // The trusted advert is within min_diff of local: in-sync, no step. Like
+  // any trusted decision it clears the mesh batch, so no mesh sample
+  // gathered before it can decide under a later source state.
   feedAt(clock, 9, TRUE_NOW + 10, TRUE_NOW, MONO0);   // mesh source 9 collects
   ASSERT_EQ(clock.getSampleCount(), 1);
   feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0 + 1000);
   EXPECT_EQ(set_calls, 0u);
   EXPECT_EQ(clock.getLastResult(), MeshClockSync::IN_SYNC);
   EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
+  EXPECT_EQ(clock.getSampleCount(), 0);
 }
 
 TEST_F(ClockTest, TrustedReplayIgnored) {
@@ -837,9 +831,9 @@ TEST_F(ClockTest, AutoTimeoutFailsOverToMesh) {
   // Just under the timeout: still trusted, mesh stays silent.
   clock.loop(&fs, MONO0 + 3600UL * 1000UL - 1);
   EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
-  // Past the timeout with all pinned keys silent: fallback, mesh may step.
+  // Past the timeout with all pinned keys silent: back to mesh, which may step.
   clock.loop(&fs, MONO0 + 3600UL * 1000UL + 1);
-  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_FALLBACK);
+  EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_MESH);
   for (int i = 0; i < 3; i++) feedAt(clock, 10 + i, TRUE_NOW + 5000, TRUE_NOW, MONO0 + 3600UL * 1000UL + 100 + i);
   EXPECT_EQ(set_calls, 1u);
   EXPECT_EQ(set_epoch, TRUE_NOW + 5000);
@@ -855,8 +849,7 @@ TEST_F(ClockTest, AutoOneTrustedGoingSilentDoesNotFailOver) {
   feedAt(clock, 2, TRUE_NOW + 10, TRUE_NOW, MONO0 + 1000);   // both claim the clock
   ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
   // Only key 1 keeps advertising; key 2 goes silent indefinitely. The node
-  // must stay on trusted (degrading to single) and never fail over while
-  // key 1 is heard.
+  // must stay on trusted and never fail over while key 1 is heard.
   for (int round = 0; round < 5; round++) {
     const uint32_t mono = MONO0 + 1000 + (uint32_t)round * 3600UL * 1000UL;
     clock.loop(&fs, mono);
@@ -865,25 +858,7 @@ TEST_F(ClockTest, AutoOneTrustedGoingSilentDoesNotFailOver) {
     feedAt(clock, 1, local + 10, local, mono + 500);   // newer advert each round (replay guard)
     EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
   }
-  EXPECT_EQ(clock.getActiveTrustedCount(), 1);   // degraded to single-key trust
   EXPECT_EQ(set_calls, 0u);   // always in sync, never stepped
-}
-
-TEST_F(ClockTest, DegradeToSingleAfterTrustedTimeout) {
-  clock.setEnabled(true);
-  clock.setMode(MeshClockSync::MODE_TRUSTED);
-  addTrusted(clock, 1);
-  addTrusted(clock, 2);
-  clock.setTimeoutHours(1);
-  feedAt(clock, 1, TRUE_NOW + 10, TRUE_NOW, MONO0);
-  feedAt(clock, 2, TRUE_NOW + 10, TRUE_NOW, MONO0 + 1000);   // both heard, in sync
-  ASSERT_EQ(clock.getSourceState(), MeshClockSync::SRC_TRUSTED);
-  // Key 2 goes silent past the timeout; key 1 steps alone on its next advert.
-  const uint32_t mono = MONO0 + 1000 + 3600UL * 1000UL + 1;
-  feedAt(clock, 1, TRUE_NOW + 5000, TRUE_NOW, mono);
-  EXPECT_EQ(set_calls, 1u);
-  EXPECT_EQ(set_epoch, TRUE_NOW + 5000);
-  EXPECT_EQ(clock.getActiveTrustedCount(), 1);
 }
 
 TEST_F(ClockTest, StatsRecordedOnNoConsensus) {
@@ -925,7 +900,6 @@ TEST_F(ClockTest, MetaConfigChangesClearTrustedAndResetSource) {
   // Removing the key must stop it deciding and drop back to mesh state.
   clock.delTrustedKey(0);
   EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_MESH);
-  EXPECT_EQ(clock.getActiveTrustedCount(), 0);
   feedAt(clock, 1, TRUE_NOW + 5000, TRUE_NOW, MONO0 + 1000);
   EXPECT_EQ(set_calls, 0u) << "a removed key must never decide as trusted";
   EXPECT_EQ(clock.getSampleCount(), 1);   // it is just a mesh sample now
@@ -1000,7 +974,7 @@ TEST_F(ClockTest, CliModeAndTimeout) {
   EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
   EXPECT_EQ(clock.getTimeoutHours(), 36);   // nothing applied on a bad value
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "off mode=trusted src=none trusted=0 slots=22/33 tol=60/60 timeout=36h now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "off mode=trusted src=none slots=22/33 tol=60/60 timeout=36h now=2026-11-01T14:05:00Z");
 }
 
 TEST_F(ClockTest, CliTrustedListAddDelClear) {
@@ -1076,7 +1050,7 @@ TEST_F(ClockTest, CliStatusTrustedExample) {
   feedAt(clock, 1, TRUE_NOW + 4, TRUE_NOW, MONO0);   // in-sync trusted advert
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "", reply);
-  EXPECT_STREQ(reply, "on mode=auto src=trusted trusted=1 samples=0/33 last=in-sync(4s) slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+  EXPECT_STREQ(reply, "on mode=auto src=trusted samples=0/33 last=in-sync(4s) slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 }
 
 int main(int argc, char **argv) {

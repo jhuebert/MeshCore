@@ -53,7 +53,7 @@ persists, and existing configs migrate to `mesh`, so an upgrade changes
 nothing until you opt in.
 
 - `mesh` (default): the median behaviour above, unchanged.
-- `trusted`: only pinned pubkeys vote. Non-trusted adverts are ignored. If
+- `trusted`: only pinned pubkeys decide. Non-trusted adverts are ignored. If
   the trusted source goes silent, the clock holds its last value and drifts
   naturally. There is no mesh fallback in this mode, and choosing it means
   choosing to never fall back.
@@ -62,39 +62,32 @@ nothing until you opt in.
   for a trusted node that may not exist). Once trusted owns the clock, mesh
   samples keep collecting silently but never step, so the batch is warm for a
   failover. If every pinned key is silent for longer than the timeout, the
-  node falls back to the mesh median. The first trusted decision after an
-  outage reclaims the clock at once for a single active key; with two or more
-  active keys it reclaims only when they agree, and mesh may step meanwhile.
+  node falls back to the mesh median. The first trusted advert after an
+  outage reclaims the clock at once.
 
 Pin keys with `clock mesh trusted add <64-hex-pubkey>` (full 64 character hex
 public key only, the same form as `setperm {pubkey-hex}`; no contact name
-lookup). At most 3 keys can be pinned (`MESHCLOCK_TRUSTED_MAX`). Pinning 3
-GPS-backed nodes is the recommended setup: at this cap, 2 agreeing is always
-a majority of the active set and one bad member is outvoted. Trusted nodes
-are expected to advert with time from a trusted source (GPS, NTP over WiFi,
-or a manually set clock). Matching is a full 32-byte compare of the advert
-key, so a Sybil key that merely collides on the 4-byte mesh fingerprint does
-not count.
+lookup). At most 3 keys can be pinned (`MESHCLOCK_TRUSTED_MAX`). One
+well-run GPS- or NTP-backed node is sufficient; pinning more buys
+availability (another source if the first dies), not agreement, because
+adverts are not combined (see below). Trusted nodes are expected to advert
+with time from a trusted source (GPS, NTP over WiFi, or a manually set
+clock). Matching is a full 32-byte compare of the advert key, so a Sybil
+key that merely collides on the 4-byte mesh fingerprint does not count.
 
-Trusted decisions reuse the mesh math and the `min-diff` deadband: the median
-of the active predicted times is taken (the later of two agreeing times, the
-middle of three), inliers are counted within `tolerance`, and the clock steps
-only when the median differs from local time by more than `min-diff`. Active
-means heard within the timeout (see below), measured on the monotonic clock,
-never the RTC. Quorum is `min(2, active)`: 1 active steps alone, 2 active
-must both agree, 3 active need 2 agreeing. A configured key that has never
-been heard is pending until a full timeout has passed since the first trusted
-advert, and a single active key waits for pending keys rather than stepping
-alone, so the first advert of a multi-key set cannot outvote the rest. Once
-every non-active key is dead (heard before and now stale, or never heard a
-timeout after the first trusted advert), the node degrades to single-key
-trust rather than holding a drifting clock. Status then shows `trusted=1`,
-which always means single-key trust, whether you configured 1 key or
-degraded to 1 active key. That is the single-NTP-server risk: a pinned key
-that is compromised, or whose GPS/NTP source is spoofed, fully compromises
-followers while it is heard. Suppressing 2 of 3 trusted adverts from reaching
-a node (jamming or filter drops, not forgery) likewise leaves sole-survivor
-trust, which is why `trusted=1` is always visible.
+Trusted adverts are not combined. Each one is taken as truth on its own,
+like querying a single NTP server: its timestamp is compared with the local
+clock under the `min-diff` deadband only. Within the deadband the node is
+in-sync and trusted owns the clock; beyond it the RTC steps to the advert
+timestamp. The mesh `slots`, `min-agree` and `tolerance` knobs do not apply
+to trusted sources. When several keys are pinned, the latest trusted advert
+heard wins, so accurate sources (each NTP-synced well within the deadband)
+never fight, while a pinned key with a broken clock drags followers until
+another trusted advert, or the mesh fallback in `auto`, supersedes it. That
+is the single-NTP-server risk: a pinned key that is compromised, or whose
+GPS/NTP source is spoofed, fully compromises followers while it is heard.
+An advert timestamp is set when the advert is generated, so a flooded copy
+sets the clock behind true time by its transit delay (usually seconds).
 
 A replay guard remembers the highest advert timestamp seen per trusted key
 and ignores adverts at or below it, so a captured trusted advert replayed
@@ -102,11 +95,11 @@ days later cannot roll the clock back. A first-ever replay against a fresh
 node that has never heard the key is indistinguishable from a legitimate late
 flood copy, so set the node's time out of band first (see Recommended setup).
 
-Any step clears both the mesh batch and the trusted samples, because samples
-gathered under the old clock must not decide under the new one. An in-sync
-trusted decision clears the mesh batch only. Changing the mode, the timeout,
-or the trusted list clears the trusted store and resets the source to mesh,
-and a mode change also clears the mesh batch.
+Any trusted decision (step or in-sync) and any mesh step clears the mesh
+batch, because samples gathered under the old clock must not decide under
+the new one. Changing the mode, the timeout, or the trusted list clears the
+replay guard and resets the source to mesh, and a mode change also clears
+the mesh batch.
 
 Failover uses a fixed timeout in hours, set with `clock mesh timeout <hours>`
 (default 72, range 1 to 168). Any trusted advert resets the timer, including
@@ -127,8 +120,10 @@ fleet channel needs its battery-gate exemption.
 1. Set the node's time out of band first (serial `time` command), so a fresh
    node cannot be poisoned by the mesh before the trusted source is heard,
    nor by a replayed trusted advert at first contact.
-2. Pin 3 GPS-backed nodes: `clock mesh trusted add <64-hex-pubkey>` three
-   times. Check them with `clock mesh trusted list`.
+2. Pin your GPS- or NTP-backed node(s): `clock mesh trusted add
+   <64-hex-pubkey>`. One well-run node is enough; pin spares only for
+   availability if it goes down. Check the list with
+   `clock mesh trusted list`.
 3. Set the timeout just above their advert cadence, then enable:
    `clock mesh timeout 36`, `clock mesh mode auto`, `clock mesh on`.
 
@@ -153,13 +148,13 @@ fleet channel needs its battery-gate exemption.
 
 | Command | Effect |
 |---|---|
-| `clock mesh` | Status: `off mode=<mode> src=<source> trusted=<n> slots=<a>/<s> tol=<t>/<d> timeout=<h>h now=<iso-time>`, or `on mode=<mode> src=<source> trusted=<n> samples=<n>/<cap> last=<result> slots=<a>/<s> tol=<t>/<d> timeout=<h>h now=<iso-time>` |
+| `clock mesh` | Status: `off mode=<mode> src=<source> slots=<a>/<s> tol=<t>/<d> timeout=<h>h now=<iso-time>`, or `on mode=<mode> src=<source> samples=<n>/<cap> last=<result> slots=<a>/<s> tol=<t>/<d> timeout=<h>h now=<iso-time>` |
 | `clock mesh on` | Enable |
 | `clock mesh off` | Disable |
 | `clock mesh slots <slots> <min-agree>` | Set the batch size and the quorum: both values are required and applied as a pair; persists |
 | `clock mesh tolerance <tolerance-s> <min-diff-s>` | Set the inlier window and the deadband: both values are required and applied as a pair; persists |
-| `clock mesh mode mesh\|trusted\|auto` | Select the source of time; persists. Drops the mesh batch and the trusted store |
-| `clock mesh timeout <hours>` | Set the trusted failover timeout in hours (`1..168`, default 72); persists. Drops the trusted store |
+| `clock mesh mode mesh\|trusted\|auto` | Select the source of time; persists. Drops the mesh batch, clears the replay guard, resets the source |
+| `clock mesh timeout <hours>` | Set the trusted failover timeout in hours (`1..168`, default 72); persists. Clears the replay guard, resets the source |
 | `clock mesh trusted add <64-hex-pubkey>` | Pin a trusted key; persists. Refuses duplicates and a full list of 3 |
 | `clock mesh trusted del <idx>` | Remove the trusted key at the 0-based index (later keys shift down); persists |
 | `clock mesh trusted clear` | Remove all trusted keys; persists |
@@ -195,8 +190,7 @@ buffer (`Err - command too long`) or carries an odd number of double quotes
 
 The status fields, in order, are: `mode=` (the configured mode), `src=` (the
 source that currently owns the clock: `trusted`, `mesh`, or `none` when off or
-when trusted mode has heard nothing yet), `trusted=` (the active trusted
-count, keys heard within the timeout; `1` always means single-key trust),
+when trusted mode has heard nothing yet),
 `samples=` and `last=` (mesh batch progress and the last decision, shown when
 on), `slots=` (quorum over capacity, `22/33` by default; it shares the
 batch-size denominator with `samples=`, so the line reads as collected,
@@ -219,15 +213,15 @@ build-floor rejections, so the failed batch is exactly the one stats
 describes. Before any mesh batch has evaluated, including in pure `trusted`
 mode, it replies `none`. There is no trusted batch statistics and no
 `trusted_delta=` field; mesh statistics are sufficient for diagnosis, and
-trusted agreement is visible through `src=`, `trusted=` and `last=`.
+trusted decisions are visible through `src=` and `last=`.
 
 The status `last=` field is one of:
 
 | Value | Meaning |
 |---|---|
 | `idle` | no batch has decided yet |
-| `set(+N s)` / `set(-N s)` | clock stepped by the median |
-| `in-sync(N s)` | median was close to the node clock; nothing changed |
+| `set(+N s)` / `set(-N s)` | clock stepped to the decided time |
+| `in-sync(N s)` | decided time was within the deadband of the node clock; nothing changed |
 | `no-consensus` | not enough sources agreed; batch dropped |
 
 `last=` is status only: it is **not** persisted, so a reboot reports `idle`.
@@ -241,23 +235,23 @@ even while sync is off.
 
 ```
 > clock mesh
-off mode=mesh src=none trusted=0 slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:02:00Z
+off mode=mesh src=none slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:02:00Z
 
 > clock mesh on
 OK - mesh clock sync on
 
 > clock mesh
-on mode=mesh src=mesh trusted=0 samples=12/33 last=idle slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z
+on mode=mesh src=mesh samples=12/33 last=idle slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z
 
 > clock mesh slots 15 10
 OK - mesh clock slots 15/10
 
 > clock mesh
-on mode=mesh src=mesh trusted=0 samples=12/15 last=idle slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:06:00Z
+on mode=mesh src=mesh samples=12/15 last=idle slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:06:00Z
 
 # later, once a batch of sources has agreed
 > clock mesh
-on mode=mesh src=mesh trusted=0 samples=0/15 last=set(+31536000s) slots=10/15 tol=60/60 timeout=72h now=2027-11-01T14:05:00Z
+on mode=mesh src=mesh samples=0/15 last=set(+31536000s) slots=10/15 tol=60/60 timeout=72h now=2027-11-01T14:05:00Z
 
 > clock mesh stats
 median=+31536000s range=+31536000s/+31536000s inliers=15
@@ -272,7 +266,7 @@ OK - mesh clock trusted added
 OK - mesh clock timeout 36h
 
 > clock mesh
-on mode=auto src=trusted trusted=3 samples=18/33 last=in-sync(4s) slots=22/33 tol=60/60 timeout=72h now=2026-12-05T12:00:00Z
+on mode=auto src=trusted samples=18/33 last=in-sync(4s) slots=22/33 tol=60/60 timeout=36h now=2026-12-05T12:00:00Z
 
 > clock mesh stats
 median=+4s range=-3s/+9s inliers=30
@@ -282,7 +276,7 @@ median=+4s range=-3s/+9s inliers=30
 
 The enabled flag, the four tuning knobs, the mode, the trusted timeout and
 the trusted key list persist, in **`/meshclock`** (110 bytes, CRC-checked).
-The batch, the trusted samples, the source state, the mesh statistics, the
+The batch, the replay guard, the source state, the mesh statistics, the
 last result and its delta are RAM-only: a reboot always starts a fresh, empty
 batch in mesh state. A `clock mesh` command is written to flash about
 **3 seconds** later, staged the same way as the other configs (scratch file,
@@ -301,7 +295,7 @@ save.
 | `MESHCLOCK_MIN_AGREE` | 22 | agreeing sources required to step the clock |
 | `MESHCLOCK_TOLERANCE_SECS` | 60 | how close a source must be to the median to agree |
 | `MESHCLOCK_MIN_DIFF_SECS` | 60 | below this difference the clock is left alone |
-| `MESHCLOCK_TRUSTED_MAX` | 3 | pinned trusted keys held; raising it needs the quorum rethought (beyond 3, 2 agreeing is no longer a majority) |
+| `MESHCLOCK_TRUSTED_MAX` | 3 | pinned trusted keys held (a list size only; each advert stands alone) |
 | `MESHCLOCK_TIMEOUT_HOURS` | 72 | trusted failover timeout in hours (`1..168`); set just above your trusted nodes' advert cadence |
 
 The defaults are also the compile-time fallback; `MESHCLOCK_SLOTS` doubles as
@@ -319,16 +313,20 @@ recommended.
 - The design does not detect an external clock step mid-batch. If something walks
   the clock while a batch is filling and enough stale samples are already held,
   the batch can commit a clock that is off by the step. Any step by this
-  feature itself clears both stores, so a trusted step cannot be undone by a
-  stale mesh batch. Not a concern if mesh clock sync is the node's only clock
-  source.
+  feature itself clears the mesh batch, so a trusted step cannot be undone
+  by a stale mesh batch. Not a concern if mesh clock sync is the node's only
+  clock source.
 - In `auto`, a fresh node can still be poisoned by the mesh before the trusted
   source is first heard, and in `trusted` a fresh node can be poisoned at first
   contact by a replayed trusted advert. Set the time out of band first (see
   Recommended setup).
-- Degrade to single-key trust is deliberate: suppressing 2 of 3 trusted adverts
-  from reaching a node leaves sole-survivor trust. Pin 3 keys, keep adverts
-  for them exempt from filters, and watch `trusted=1` in the status line.
+- Trusted is per advert and absolute while heard: a pinned key whose clock
+  breaks (for example its NTP is unreachable for days, so it drifts past the
+  deadband) steps its followers until another trusted advert supersedes it.
+  Pin only nodes whose clocks you trust, and keep their adverts exempt from
+  filters. No status field counts heard pins, so in `trusted` mode a pin
+  that goes silently quiet is invisible; in `auto` the timeout failover
+  still shows as `src=mesh`.
 - The build epoch comes from the compiler's local `__DATE__`/`__TIME__`,
   interpreted as UTC. A non-UTC build host can make the strict floor conservative
   by its timezone offset.

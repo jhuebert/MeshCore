@@ -37,8 +37,8 @@
 #endif
 
 // pinned trusted keys: full 32-byte pubkeys whose advert times are taken as
-// truth in trusted/auto mode (see MESHCLOCK.md). At this cap, 2 agreeing is a
-// majority of the active set; raising it needs the quorum maths rethought.
+// truth in trusted/auto mode (see MESHCLOCK.md). Each advert stands alone
+// (no combining across keys), so this cap is only a list size.
 #ifndef MESHCLOCK_TRUSTED_MAX
   #define MESHCLOCK_TRUSTED_MAX 3
 #endif
