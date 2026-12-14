@@ -698,13 +698,17 @@ bool Radio2::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   }
   if (apply) {
     resetToDefaults();
-    cfg = rec;
-    secondary.freq = rec.freq_mhz;
-    secondary.bw = rec.bw_khz;
-    secondary.sf = rec.sf;
-    secondary.cr = rec.cr;
+    applyRecord(rec);
   }
   return true;
+}
+
+void Radio2::applyRecord(const Radio2CfgRecord& rec) {
+  cfg = rec;
+  secondary.freq = rec.freq_mhz;
+  secondary.bw = rec.bw_khz;
+  secondary.sf = rec.sf;
+  secondary.cr = rec.cr;
 }
 
 void Radio2::load(FILESYSTEM* fs) {
@@ -734,11 +738,7 @@ void Radio2::load(FILESYSTEM* fs) {
   memcpy(&rec, buf, sizeof(rec));
   if (!radio2ValidateRecord(rec)) return;
 
-  cfg = rec;
-  secondary.freq = rec.freq_mhz;
-  secondary.bw = rec.bw_khz;
-  secondary.sf = rec.sf;
-  secondary.cr = rec.cr;
+  applyRecord(rec);
 
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
 }

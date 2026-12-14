@@ -141,6 +141,7 @@ private:
   void evaluate(uint32_t local_now);
 
   // persistence
+  void applyRecord(const MeshClockCfg& rec);
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }

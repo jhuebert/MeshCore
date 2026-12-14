@@ -1406,7 +1406,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   bot.wire(this, botSend, botJitter);
   meshClock.setClockFn(meshClockSet, this);
 #ifdef WITH_MQTT_OBSERVER
-  fork.addMqtt(mqttObserver);
+  fork.addFeature(FORK_FIELD_MQTT, mqttObserver);
 #endif
   // Unified store: loads /fork_cfg, or imports the legacy per-feature
   // files once and writes the unified file (see ForkConfig.h).

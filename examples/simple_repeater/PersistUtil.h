@@ -71,6 +71,16 @@ inline uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
   return crc16_ccitt_update(0xFFFF, data, len);
 }
 
+// Config file integers are little-endian by definition, whatever the host
+// byte order: encode and decode them explicitly, never by aliasing a u16.
+inline void putU16le(uint8_t* dst, uint16_t v) {
+  dst[0] = (uint8_t)(v & 0xFF);
+  dst[1] = (uint8_t)(v >> 8);
+}
+inline uint16_t getU16le(const uint8_t* src) {
+  return (uint16_t)src[0] | ((uint16_t)src[1] << 8);
+}
+
 // Open for reading, whatever the platform's default mode is.
 inline File fsOpenRead(FILESYSTEM* fs, const char* name) {
 #if defined(RP2040_PLATFORM)

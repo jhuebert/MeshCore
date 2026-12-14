@@ -295,6 +295,7 @@ public:
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
+  void applyRecord(const FleetCfgRecord& rec);
   // scheduled-script admission (staleness, clock floor, store capacity) and
   // the acknowledgement machinery behind runScripts()
   void admitScheduled(const char* text, const CliScriptMeta& meta,

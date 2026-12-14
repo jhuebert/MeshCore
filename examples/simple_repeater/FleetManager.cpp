@@ -544,13 +544,17 @@ bool FleetManager::forkWrite(ForkWriter& out) {
 }
 
 bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  // Decode into the same record load() validates and applies (see
+  // applyRecord); a missing reply window reads as 0 there and keeps the
+  // reset default, exactly as the fail-soft in applyRecord prescribes.
+  FleetCfgRecord rec;
+  memset(&rec, 0, sizeof(rec));
+  memcpy(rec.magic, FLEET_CFG_MAGIC, 4);
+  rec.version = FLEET_CFG_VERSION;
   bool enabledFlag = false;
-  uint8_t pskTmp[32] = {};
   uint16_t pskLen = 0;
-  char tagTmp[FLEET_MAX_TAGS][FLEET_TAG_LEN + 1] = {};
   int tagCount = 0;
   bool badTags = false;
-  uint32_t replyWindow = FLEET_REPLY_WINDOW_MS;
   bool valid = true;
   uint16_t id;
   uint16_t len;
@@ -561,7 +565,7 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         break;
       case 2:
         pskLen = len;
-        if (!in.bytesValue(len, pskTmp, sizeof(pskTmp), valid)) return false;
+        if (!in.bytesValue(len, rec.psk, sizeof(rec.psk), valid)) return false;
         break;
       case 3:
         if (badTags || tagCount >= FLEET_MAX_TAGS) {
@@ -569,14 +573,14 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
           if (!in.skip(len)) return false;
         } else {
           bool bad = false;
-          if (!in.stringValue(len, tagTmp[tagCount], sizeof(tagTmp[0]), bad)) return false;
+          if (!in.stringValue(len, rec.tags[tagCount], sizeof(rec.tags[0]), bad)) return false;
           // An oversize or empty slot ends the prefix (the load() rule).
           if (bad || len == 0) badTags = true;
           else tagCount++;
         }
         break;
       case 4:
-        if (!in.u32Value(len, replyWindow)) return false;
+        if (!in.u32Value(len, rec.reply_window_ms)) return false;
         break;
       default:
         if (!in.skip(len)) return false;
@@ -584,26 +588,47 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     }
   }
   if (in.failed()) return false;
-  if (pskLen != 0 && pskLen != 16 && pskLen != 32) valid = false;
+  rec.enabled = enabledFlag ? 1 : 0;
+  rec.psk_len = (uint8_t)pskLen;
+  rec.tag_count = (uint8_t)tagCount;
+  valid = valid && fleetValidateRecord(rec);
   if (!valid) {
     if (apply) resetToDefaults();
     return false;
   }
   if (apply) {
     resetToDefaults();
-    enabled = enabledFlag;
-    psk_len = (uint8_t)pskLen;
-    memcpy(psk, pskTmp, sizeof(psk));
-    chan_hash = 0;
-    if (psk_len > 0) mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
-    for (int i = 0; i < tagCount; i++) memcpy(tags[i], tagTmp[i], sizeof(tags[i]));
-    tag_count = tagCount;
-    // Same fail-soft as load(): an out-of-range window keeps the default.
-    if (replyWindow > 0 && replyWindow <= FLEET_REPLY_WINDOW_MAX_MS) {
-      reply_window_ms = replyWindow;
-    }
+    applyRecord(rec);
   }
   return true;
+}
+
+void FleetManager::applyRecord(const FleetCfgRecord& rec) {
+  enabled = (rec.enabled == 1);
+  psk_len = rec.psk_len;
+  memcpy(psk, rec.psk, sizeof(psk));
+  chan_hash = 0;
+  if (psk_len > 0) {
+    mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
+  }
+
+  // out-of-range tag_count clamps to the valid prefix; a slot that does not
+  // terminate inside its own storage, or holds an empty string, ends the
+  // prefix (fail-soft for string arrays)
+  int n = rec.tag_count > FLEET_MAX_TAGS ? FLEET_MAX_TAGS : rec.tag_count;
+  tag_count = 0;
+  for (int i = 0; i < n; i++) {
+    if (memchr(rec.tags[i], 0, sizeof(rec.tags[i])) == NULL) break;
+    if (rec.tags[i][0] == 0) break;
+    memcpy(tags[i], rec.tags[i], sizeof(rec.tags[i]));
+    tag_count++;
+  }
+
+  // an out-of-range reply window means a build wrote it with different bounds:
+  // fall back to the default rather than schedule replies outside it
+  if (rec.reply_window_ms > 0 && rec.reply_window_ms <= FLEET_REPLY_WINDOW_MAX_MS) {
+    reply_window_ms = rec.reply_window_ms;
+  }
 }
 
 void FleetManager::load(FILESYSTEM* fs) {
@@ -635,30 +660,7 @@ void FleetManager::load(FILESYSTEM* fs) {
   memcpy(&rec, buf, sizeof(rec));
   if (!fleetValidateRecord(rec)) return;
 
-  enabled = (rec.enabled == 1);
-  psk_len = rec.psk_len;
-  memcpy(psk, rec.psk, sizeof(psk));
-  chan_hash = 0;
-  if (psk_len > 0) {
-    mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
-  }
-
-  // out-of-range tag_count clamps to the valid prefix; a slot that does not
-  // terminate inside its own storage, or holds an empty string, ends the
-  // prefix (fail-soft for string arrays)
-  int n = rec.tag_count > FLEET_MAX_TAGS ? FLEET_MAX_TAGS : rec.tag_count;
-  for (int i = 0; i < n; i++) {
-    if (memchr(rec.tags[i], 0, sizeof(rec.tags[i])) == NULL) break;
-    if (rec.tags[i][0] == 0) break;
-    memcpy(tags[i], rec.tags[i], sizeof(rec.tags[i]));
-    tag_count++;
-  }
-
-  // an out-of-range reply window means a build wrote it with different bounds:
-  // fall back to the default rather than schedule replies outside it
-  if (rec.reply_window_ms > 0 && rec.reply_window_ms <= FLEET_REPLY_WINDOW_MAX_MS) {
-    reply_window_ms = rec.reply_window_ms;
-  }
+  applyRecord(rec);
 
   // Loaded from the backup, so put a good canonical file back at the next
   // opportunity; the backup stays valid meanwhile.

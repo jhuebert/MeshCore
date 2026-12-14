@@ -240,21 +240,16 @@ bool MQTTObserver::saveConfig() {
 // 1 enabled u8, 2 port u16, 3 server, 4 username, 5 password, 6 audience,
 // 7 topic, 8 token, 9 owner, 10 email; strings).
 
-static bool forkWriteBroker(ForkWriter& out, const MQTTObserverBrokerConfig& b,
-                            uint8_t* scratch, size_t cap) {
-  ForkBufferWriter bw(scratch, cap);
-  if (!bw.u8f(1, b.enabled) || !bw.u16f(2, b.port) ||
-      !bw.strf(3, b.server, sizeof(b.server)) ||
-      !bw.strf(4, b.username, sizeof(b.username)) ||
-      !bw.strf(5, b.password, sizeof(b.password)) ||
-      !bw.strf(6, b.audience, sizeof(b.audience)) ||
-      !bw.strf(7, b.topic, sizeof(b.topic)) ||
-      !bw.strf(8, b.token, sizeof(b.token)) ||
-      !bw.strf(9, b.owner, sizeof(b.owner)) ||
-      !bw.strf(10, b.email, sizeof(b.email))) {
-    return false;
-  }
-  return out.header(13, (uint16_t)bw.count()) && out.emitRaw(scratch, bw.count());
+static bool forkWriteBroker(ForkWriter& out, const MQTTObserverBrokerConfig& b) {
+  return out.u8f(1, b.enabled) && out.u16f(2, b.port) &&
+         out.strf(3, b.server, sizeof(b.server)) &&
+         out.strf(4, b.username, sizeof(b.username)) &&
+         out.strf(5, b.password, sizeof(b.password)) &&
+         out.strf(6, b.audience, sizeof(b.audience)) &&
+         out.strf(7, b.topic, sizeof(b.topic)) &&
+         out.strf(8, b.token, sizeof(b.token)) &&
+         out.strf(9, b.owner, sizeof(b.owner)) &&
+         out.strf(10, b.email, sizeof(b.email));
 }
 
 static bool forkReadBroker(ForkReader& in, uint32_t childEnd,
@@ -277,7 +272,7 @@ static bool forkReadBroker(ForkReader& in, uint32_t childEnd,
       default: if (!in.skip(blen)) return false; break;
     }
   }
-  if (!in.skipTo(childEnd)) return false;
+  if (!in.finishField(childEnd, brokerOk)) return false;
   if (!brokerOk) valid = false;
   return true;
 }
@@ -299,9 +294,7 @@ bool MQTTObserver::forkWrite(ForkWriter& out) {
     return false;
   }
   for (size_t i = 0; i < MQTT_OBSERVER_CONFIG_BROKER_CAPACITY; i++) {
-    // _save_record doubles as broker scratch (managed mode keeps the legacy
-    // save path, its other user, out of the way).
-    if (!forkWriteBroker(out, c.brokers[i], _save_record, sizeof(_save_record))) return false;
+    if (!out.composite(13, forkWriteBroker, c.brokers[i])) return false;
   }
   return true;
 }

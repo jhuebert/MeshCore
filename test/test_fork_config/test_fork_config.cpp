@@ -151,19 +151,6 @@ TEST(ForkConfig, FreshNodeProvisionsPublicAndWritesOnce) {
   EXPECT_FALSE(f.fs.exists("/filter_cfg"));
 }
 
-// Append one raw top-level field (id, payload) with a correct CRC.
-static void appendTopField(std::vector<uint8_t>& file, uint16_t id,
-                           const std::vector<uint8_t>& payload) {
-  file.push_back((uint8_t)(id & 0xFF));
-  file.push_back((uint8_t)(id >> 8));
-  file.push_back((uint8_t)(payload.size() & 0xFF));
-  file.push_back((uint8_t)(payload.size() >> 8));
-  file.insert(file.end(), payload.begin(), payload.end());
-  uint16_t crc = crc16_ccitt(payload.data(), payload.size());
-  file.push_back((uint8_t)(crc & 0xFF));
-  file.push_back((uint8_t)(crc >> 8));
-}
-
 // Build a minimal field message: sequence of (id u16le, len u16le, bytes).
 static void appendField(std::vector<uint8_t>& msg, uint16_t id, const std::vector<uint8_t>& val) {
   msg.push_back((uint8_t)(id & 0xFF));
@@ -171,6 +158,15 @@ static void appendField(std::vector<uint8_t>& msg, uint16_t id, const std::vecto
   msg.push_back((uint8_t)(val.size() & 0xFF));
   msg.push_back((uint8_t)(val.size() >> 8));
   msg.insert(msg.end(), val.begin(), val.end());
+}
+
+// Append one raw top-level field (id, payload) with a correct CRC.
+static void appendTopField(std::vector<uint8_t>& file, uint16_t id,
+                           const std::vector<uint8_t>& payload) {
+  appendField(file, id, payload);
+  uint16_t crc = crc16_ccitt(payload.data(), payload.size());
+  file.push_back((uint8_t)(crc & 0xFF));
+  file.push_back((uint8_t)(crc >> 8));
 }
 
 static std::vector<uint8_t> u16le(uint16_t v) {

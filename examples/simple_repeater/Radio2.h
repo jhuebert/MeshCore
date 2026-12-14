@@ -197,6 +197,7 @@ private:
   bool fork_managed = false;  // ForkConfig owns the save when true
 
   void resetToDefaults();
+  void applyRecord(const Radio2CfgRecord& rec);
   bool applyPending();
   bool switchTo(uint8_t profile, bool abort_receive, bool force = false);
   void noteRetuneSample(uint32_t sample_us);

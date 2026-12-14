@@ -846,6 +846,19 @@ static bool filterValidateFile(File& f, void* ctx) {
   return true;
 }
 
+// A rule whose chan_mask named a channel the file did not adopt still
+// counts, but its mask is confined to the channels that exist: MASK_SET
+// with no bits is the documented inert rule, never a catch-all. Shared by
+// the legacy loader and the fork-store codec, which adopt channels the
+// same way.
+static void confineChanMasks(FilterRule* rules, int num_rules, int num_channels) {
+  for (int i = 0; i < num_rules; i++) {
+    uint32_t keep = 0;
+    for (int c = 0; c < num_channels; c++) if (rules[i].chan_mask & (1u << c)) keep |= (1u << c);
+    rules[i].chan_mask = keep;
+  }
+}
+
 void FilterRules::load(FILESYSTEM* fs) {
   resetToDefaults();   // the file decides everything below; nothing survives from before
   save_flag.reset();   // a reload supersedes any edit still waiting to be written
@@ -871,14 +884,7 @@ void FilterRules::load(FILESYSTEM* fs) {
     limiter.setHours(rl);
     num_rules = nr;
     num_channels = nc;
-    // a rule whose chan_mask named a channel we did not adopt still counts, but
-    // its mask is confined to the channels that exist: MASK_SET with no bits is
-    // the documented inert rule, never a catch-all
-    for (int i = 0; i < num_rules; i++) {
-      uint32_t keep = 0;
-      for (int c = 0; c < num_channels; c++) if (rules[i].chan_mask & (1u << c)) keep |= (1u << c);
-      rules[i].chan_mask = keep;
-    }
+    confineChanMasks(rules, num_rules, num_channels);
   } else {
     file.close();
     resetToDefaults();   // a partial parse must not leave half a store behind
@@ -940,16 +946,10 @@ bool FilterRules::forkWrite(ForkWriter& out) {
   if (!out.boolf(1, enabled)) return false;
   if (!out.u16f(2, getAdvertRatelimit())) return false;
   for (int i = 0; i < num_channels; i++) {
-    uint8_t buf[80];
-    ForkBufferWriter bw(buf, sizeof(buf));
-    if (!forkWriteChannel(bw, channels[i])) return false;
-    if (!out.header(3, (uint16_t)bw.count()) || !out.emitRaw(buf, bw.count())) return false;
+    if (!out.composite(3, forkWriteChannel, channels[i])) return false;
   }
   for (int i = 0; i < num_rules; i++) {
-    uint8_t buf[320];
-    ForkBufferWriter bw(buf, sizeof(buf));
-    if (!forkWriteRule(bw, rules[i])) return false;
-    if (!out.header(4, (uint16_t)bw.count()) || !out.emitRaw(buf, bw.count())) return false;
+    if (!out.composite(4, forkWriteRule, rules[i])) return false;
   }
   return true;
 }
@@ -1046,15 +1046,10 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         FilterChannel dst;
         memset(&dst, 0, sizeof(dst));
         bool invalid = false;
-        bool okRead = forkReadChannel(in, childEnd, dst, invalid);
-        if (!okRead) {
-          // Malformed framing inside the element: resync to its end and
-          // treat the element as invalid, like a semantic rejection.
-          if (!in.recoverTo(childEnd)) { wholeInvalid = true; break; }
-          invalid = true;
-        } else if (!in.skipTo(childEnd)) {
-          wholeInvalid = true; break;
-        }
+        // finishField resyncs a malformed element to its end and marks it
+        // invalid, like a semantic rejection; the prefix ends there.
+        forkReadChannel(in, childEnd, dst, invalid);
+        if (!in.finishField(childEnd, invalid)) { wholeInvalid = true; break; }
         if (!badChans && !invalid && validChannel(&dst) && nchans < FILTER_MAX_CHANNELS) {
           mesh::Utils::sha256(&dst.hash, sizeof(dst.hash), dst.secret, dst.secret_len);
           if (apply) channels[nchans] = dst;
@@ -1070,13 +1065,8 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         FilterRule dst;
         memset(&dst, 0, sizeof(dst));
         bool invalid = false;
-        bool okRead = forkReadRule(in, childEnd, dst, invalid);
-        if (!okRead) {
-          if (!in.recoverTo(childEnd)) { wholeInvalid = true; break; }
-          invalid = true;
-        } else if (!in.skipTo(childEnd)) {
-          wholeInvalid = true; break;
-        }
+        forkReadRule(in, childEnd, dst, invalid);
+        if (!in.finishField(childEnd, invalid)) { wholeInvalid = true; break; }
         if (!badRules && !invalid && validRule(&dst) && nrules < FILTER_MAX_RULES) {
           if (apply) rules[nrules] = dst;
           nrules++;
@@ -1100,14 +1090,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     limiter.setHours(advertLocal);
     num_channels = nchans;
     num_rules = nrules;
-    // Same confinement as load(): a mask naming a channel the file did not
-    // adopt loses that bit; MASK_SET with no bits stays inert, never a
-    // catch-all.
-    for (int i = 0; i < num_rules; i++) {
-      uint32_t keep = 0;
-      for (int c = 0; c < num_channels; c++) if (rules[i].chan_mask & (1u << c)) keep |= (1u << c);
-      rules[i].chan_mask = keep;
-    }
+    confineChanMasks(rules, num_rules, num_channels);
   }
   return true;
 }

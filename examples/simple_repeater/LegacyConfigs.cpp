@@ -41,14 +41,14 @@ void importLegacyConfigs(FILESYSTEM* fs, FilterRules& filter, BatteryGate& batt,
 }
 
 void removeLegacyConfigs(FILESYSTEM* fs) {
-  removeLegacyOne(fs, "/filter_cfg");
-  removeLegacyOne(fs, "/batt_cfg");
-  removeLegacyOne(fs, "/fleet_cfg");
-  removeLegacyOne(fs, BOT_CFG_FILE);
-  removeLegacyOne(fs, MESHCLOCK_CFG_FILE);
-  removeLegacyOne(fs, RADIO2_CFG_FILE);
-  removeLegacyOne(fs, HAM_CFG_FILE);
+  static const char* const legacyFiles[] = {
+    "/filter_cfg", "/batt_cfg", "/fleet_cfg", BOT_CFG_FILE, MESHCLOCK_CFG_FILE,
+    RADIO2_CFG_FILE, HAM_CFG_FILE,
 #ifdef WITH_MQTT_OBSERVER
-  removeLegacyOne(fs, "/mqtt_prefs");
+    "/mqtt_prefs",
 #endif
+  };
+  for (size_t i = 0; i < sizeof(legacyFiles) / sizeof(legacyFiles[0]); i++) {
+    removeLegacyOne(fs, legacyFiles[i]);
+  }
 }

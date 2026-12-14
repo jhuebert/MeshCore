@@ -10,13 +10,8 @@
 #include "MeshClockSync.h"
 #include "Radio2.h"
 #include "HamMode.h"
-#ifdef WITH_MQTT_OBSERVER
-#include "../mqtt_observer/MQTTObserver.h"
-#endif
 
 #include <stdlib.h>
-
-#define FORK_CFG_MAGIC "FRK1"
 
 // Unknown-field stash bounds: at most 4 fields, each payload at most 2048 B,
 // 4096 B total. The one real unknown today is the MQTT observer field
@@ -41,12 +36,6 @@ ForkConfig::ForkConfig(FilterRules& filter, BatteryGate& batt, FleetManager& fle
   addFeature(FORK_FIELD_RADIO2, radio2_);
   addFeature(FORK_FIELD_HAM, ham_);
 }
-
-#ifdef WITH_MQTT_OBSERVER
-void ForkConfig::addMqtt(MQTTObserver& observer) {
-  addFeature(FORK_FIELD_MQTT, observer);
-}
-#endif
 
 ForkConfig::~ForkConfig() { freeUnknowns(); }
 
@@ -104,15 +93,14 @@ bool ForkConfig::writeContainer(File& f) {
     uint32_t len = sink.count();
     if (len > 0xFFFF) return false;
     uint8_t hdr[4];
-    hdr[0] = (uint8_t)(codec.id & 0xFF); hdr[1] = (uint8_t)(codec.id >> 8);
-    hdr[2] = (uint8_t)(len & 0xFF); hdr[3] = (uint8_t)(len >> 8);
+    putU16le(hdr, codec.id);
+    putU16le(hdr + 2, (uint16_t)len);
     if (f.write(hdr, sizeof(hdr)) != sizeof(hdr)) return false;
     ForkFileWriter out(f);
     if (!codec.write(out, codec.ctx)) return false;
     if (out.count() != len) return false;  // live state moved mid-save: retry later
-    uint16_t crc = out.crc();
     uint8_t trailer[2];
-    trailer[0] = (uint8_t)(crc & 0xFF); trailer[1] = (uint8_t)(crc >> 8);
+    putU16le(trailer, out.crc());
     if (f.write(trailer, sizeof(trailer)) != sizeof(trailer)) return false;
   }
   for (int i = 0; i < num_unknowns_; i++) {
@@ -142,28 +130,27 @@ bool ForkConfig::scanContainer(File& f, ScanMode mode) {
   if (!in.readRaw(magic, 4) || memcmp(magic, kForkMagic, 4) != 0) return false;
   if (mode == SCAN_DECODE) freeUnknowns();
   uint16_t id;
-  uint8_t idByte, idHi;
-  while (in.readByte(idByte)) {
-    if (!in.readByte(idHi)) return false;
-    id = (uint16_t)idByte | ((uint16_t)idHi << 8);
+  uint8_t firstByte;
+  while (in.readByte(firstByte)) {
+    // First byte singly so a clean EOF at a field boundary ends the loop
+    // above; the remaining three header bytes must follow.
+    uint8_t hb[4];
+    hb[0] = firstByte;
+    if (!in.readRaw(hb + 1, 3)) return false;
+    id = getU16le(hb);
     if (id == 0) return false;
-    uint8_t lb[2];
-    if (!in.readRaw(lb, 2)) return false;
-    uint16_t len = (uint16_t)lb[0] | ((uint16_t)lb[1] << 8);
+    uint16_t len = getU16le(hb + 2);
     uint32_t end = in.position() + len;
     const ForkCodec* codec = findCodec(id);
-    // Capture unknown payloads verbatim for the stash (header bytes are
-    // rebuilt from id/len below; they are exactly what was read).
+    // Capture unknown payloads verbatim for the stash, header bytes and
+    // CRC trailer included (they are exactly what was read).
     uint8_t* stash = NULL;
     uint32_t stashTotal = (uint32_t)len + 6;
     if (mode == SCAN_DECODE && codec == NULL && len <= FORK_UNKNOWN_MAX_PAYLOAD &&
         num_unknowns_ < FORK_UNKNOWN_MAX_FIELDS &&
         unknown_bytes_ + stashTotal <= FORK_UNKNOWN_MAX_TOTAL) {
       stash = (uint8_t*)malloc(stashTotal);
-      if (stash != NULL) {
-        stash[0] = (uint8_t)(id & 0xFF); stash[1] = (uint8_t)(id >> 8);
-        stash[2] = lb[0]; stash[3] = lb[1];
-      }
+      if (stash != NULL) memcpy(stash, hb, 4);
     }
     in.crcBegin();
     bool ok = true;
@@ -173,15 +160,8 @@ bool ForkConfig::scanContainer(File& f, ScanMode mode) {
     if (in.failed()) ok = false;
     if (stash != NULL) {
       // Capture the payload verbatim into the stash (the pump still feeds
-      // the CRC), in small reads like skip(); lands exactly on `end`.
-      uint32_t remaining = len;
-      uint8_t* dst = stash + 4;
-      while (remaining > 0) {
-        uint32_t chunk = remaining < 32 ? remaining : 32;
-        if (!in.readRaw(dst, chunk)) { ok = false; break; }
-        dst += chunk;
-        remaining -= chunk;
-      }
+      // the CRC); lands exactly on `end`.
+      if (len > 0 && !in.readInto(stash + 4, len)) ok = false;
     } else if (!in.recoverTo(end)) {
       // Resync past a codec that failed mid-message, so one malformed
       // field resets only its own feature instead of the rest of the file.
@@ -191,7 +171,7 @@ bool ForkConfig::scanContainer(File& f, ScanMode mode) {
     in.crcEnd();
     uint8_t tb[2];
     if (!in.readRaw(tb, 2)) { free(stash); return false; }
-    uint16_t stored = (uint16_t)tb[0] | ((uint16_t)tb[1] << 8);
+    uint16_t stored = getU16le(tb);
     if (stored != want) ok = false;
     if (!ok) {
       if (mode != SCAN_DECODE) { free(stash); return false; }

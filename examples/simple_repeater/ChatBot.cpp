@@ -27,9 +27,7 @@ void ChatBot::resetToDefaults() {
 
 void ChatBot::begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter) {
   // wiring is injected first: load() may decide the config needs a repair save
-  this->ctx = ctx;
-  this->send = send;
-  this->jitter = jitter;
+  wire(ctx, send, jitter);
   load(fs);
 }
 
@@ -231,6 +229,14 @@ void ChatBot::save(FILESYSTEM* fs) {
   }
 }
 
+void ChatBot::applyRecord(const BotCfgRecord& rec) {
+  enabled = (rec.enabled == 1);
+  memcpy(name, rec.name, sizeof(name));
+  psk_len = rec.psk_len;
+  memcpy(psk, rec.psk, sizeof(psk));
+  if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
+}
+
 void ChatBot::load(FILESYSTEM* fs) {
   resetToDefaults();
   char path[64];
@@ -244,11 +250,7 @@ void ChatBot::load(FILESYSTEM* fs) {
   file.close();
   if (!ok || !botRecordValid(rec)) return;   // chooseConfigToLoad checked the CRC
 
-  enabled = (rec.enabled == 1);
-  memcpy(name, rec.name, sizeof(name));
-  psk_len = rec.psk_len;
-  memcpy(psk, rec.psk, sizeof(psk));
-  if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
+  applyRecord(rec);
   if (src == PERSIST_LOAD_RECOVERED) save_flag.markDirty();
 }
 
@@ -263,9 +265,12 @@ bool ChatBot::forkWrite(ForkWriter& out) {
 }
 
 bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  // Decode into the same record load() validates and applies.
+  BotCfgRecord rec;
+  memset(&rec, 0, sizeof(rec));
+  memcpy(rec.magic, BOT_CFG_MAGIC, 4);
+  rec.version = BOT_CFG_VERSION;
   bool enabledFlag = false;
-  char nameTmp[sizeof(name)] = {};
-  uint8_t pskTmp[32] = {};
   uint16_t pskLen = 0;
   bool valid = true;
   uint16_t id;
@@ -276,11 +281,11 @@ bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         if (!in.boolValue(len, enabledFlag, valid)) return false;
         break;
       case 2:
-        if (!in.stringValue(len, nameTmp, sizeof(nameTmp), valid)) return false;
+        if (!in.stringValue(len, rec.name, sizeof(rec.name), valid)) return false;
         break;
       case 3:
         pskLen = len;
-        if (!in.bytesValue(len, pskTmp, sizeof(pskTmp), valid)) return false;
+        if (!in.bytesValue(len, rec.psk, sizeof(rec.psk), valid)) return false;
         break;
       default:
         if (!in.skip(len)) return false;
@@ -288,18 +293,16 @@ bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     }
   }
   if (in.failed()) return false;
-  if (pskLen != 0 && pskLen != 16 && pskLen != 32) valid = false;
+  rec.enabled = enabledFlag ? 1 : 0;
+  rec.psk_len = (uint8_t)pskLen;
+  valid = valid && botRecordValid(rec);
   if (!valid) {
     if (apply) resetToDefaults();
     return false;
   }
   if (apply) {
     resetToDefaults();
-    enabled = enabledFlag;
-    memcpy(name, nameTmp, sizeof(name));
-    psk_len = (uint8_t)pskLen;
-    memcpy(psk, pskTmp, sizeof(psk));
-    if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
+    applyRecord(rec);
   }
   return true;
 }

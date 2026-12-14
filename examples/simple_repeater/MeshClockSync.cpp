@@ -302,39 +302,51 @@ bool MeshClockSync::forkWrite(ForkWriter& out) {
 }
 
 bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  // Decode into the record load() applies, seeded with the reset() knob
+  // defaults for missing fields. clockRecordValid is not reused: it also
+  // checks the legacy record CRC, which a field stream has no bytes for, so
+  // the slot/tolerance validators run directly as before.
+  MeshClockCfg rec;
+  memset(&rec, 0, sizeof(rec));
+  rec.version = MESHCLOCK_CFG_VERSION;
+  rec.slots = MESHCLOCK_SLOTS;
+  rec.min_agree = MESHCLOCK_MIN_AGREE;
+  rec.tolerance = MESHCLOCK_TOLERANCE_SECS;
+  rec.min_diff = MESHCLOCK_MIN_DIFF_SECS;
   bool enabledFlag = false;
   bool valid = true;
-  uint8_t slotsTmp = MESHCLOCK_SLOTS;
-  uint8_t minAgreeTmp = MESHCLOCK_MIN_AGREE;
-  uint16_t toleranceTmp = MESHCLOCK_TOLERANCE_SECS;
-  uint16_t minDiffTmp = MESHCLOCK_MIN_DIFF_SECS;
   uint16_t id;
   uint16_t len;
   while (in.nextField(endPos, id, len)) {
     switch (id) {
       case 1: if (!in.boolValue(len, enabledFlag, valid)) return false; break;
-      case 2: if (!in.u8Value(len, slotsTmp)) return false; break;
-      case 3: if (!in.u8Value(len, minAgreeTmp)) return false; break;
-      case 4: if (!in.u16Value(len, toleranceTmp)) return false; break;
-      case 5: if (!in.u16Value(len, minDiffTmp)) return false; break;
+      case 2: if (!in.u8Value(len, rec.slots)) return false; break;
+      case 3: if (!in.u8Value(len, rec.min_agree)) return false; break;
+      case 4: if (!in.u16Value(len, rec.tolerance)) return false; break;
+      case 5: if (!in.u16Value(len, rec.min_diff)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
   if (in.failed()) return false;
-  valid = valid && validSlots(slotsTmp, minAgreeTmp) && validTolerance(toleranceTmp);
+  rec.enabled = enabledFlag ? 1 : 0;
+  valid = valid && validSlots(rec.slots, rec.min_agree) && validTolerance(rec.tolerance);
   if (!valid) {
     if (apply) reset();
     return false;
   }
   if (apply) {
     reset();
-    enabled = enabledFlag;
-    slots = slotsTmp;
-    min_agree = minAgreeTmp;
-    tolerance = toleranceTmp;
-    min_diff = minDiffTmp;
+    applyRecord(rec);
   }
   return true;
+}
+
+void MeshClockSync::applyRecord(const MeshClockCfg& rec) {
+  enabled = (rec.enabled == 1);
+  slots = rec.slots;
+  min_agree = rec.min_agree;
+  tolerance = rec.tolerance;
+  min_diff = rec.min_diff;
 }
 
 void MeshClockSync::load(FILESYSTEM* fs) {
@@ -353,11 +365,7 @@ void MeshClockSync::load(FILESYSTEM* fs) {
     if (!ok) return;
     if (!clockRecordValid(rec)) return;   // chooseConfigToLoad validated it; re-verify anyway
 
-    enabled = (rec.enabled == 1);
-    slots = rec.slots;
-    min_agree = rec.min_agree;
-    tolerance = rec.tolerance;
-    min_diff = rec.min_diff;
+    applyRecord(rec);
 
     // Loaded from the backup, so put a good canonical file back at the next
     // opportunity; the backup stays valid meanwhile.

@@ -60,9 +60,6 @@ class ChatBot;
 class MeshClockSync;
 class Radio2;
 class HamMode;
-#ifdef WITH_MQTT_OBSERVER
-class MQTTObserver;
-#endif
 
 #define FORK_CFG_FILE "/fork_cfg"
 
@@ -79,8 +76,9 @@ class MQTTObserver;
 // ---------------------------------------------------------------- writers
 
 // Byte sink for field encoding. Concrete writers differ only in where bytes
-// go: nowhere (measure a message length), a bounded RAM buffer (one
-// composite element), or the config file (with CRC accumulation).
+// go: nowhere (measure a message length) or the config file (with CRC
+// accumulation). Nested messages are measured-then-written via composite(),
+// so no bounded RAM buffer writer is needed.
 class ForkWriter {
 protected:
   uint32_t count_;
@@ -98,8 +96,8 @@ public:
 
   bool header(uint16_t id, uint16_t len) {
     uint8_t h[4];
-    h[0] = (uint8_t)(id & 0xFF); h[1] = (uint8_t)(id >> 8);
-    h[2] = (uint8_t)(len & 0xFF); h[3] = (uint8_t)(len >> 8);
+    putU16le(h, id);
+    putU16le(h + 2, len);
     return emitRaw(h, sizeof(h));
   }
   bool u8f(uint16_t id, uint8_t v) { return header(id, 1) && emitRaw(&v, 1); }
@@ -125,6 +123,13 @@ public:
     if (n == cap) return false;
     return bytesf(id, (const uint8_t*)s, n);
   }
+  // Write one nested message field: measure with a sink pass, then emit the
+  // header and encode again into this writer (the writeContainer pattern, one
+  // level down). Pure-read encoders only; a length change between the passes
+  // fails the save instead of framing a corrupt field. Defined below, where
+  // ForkSinkWriter is complete.
+  template <typename T>
+  bool composite(uint16_t id, bool (*fn)(ForkWriter&, const T&), const T& value);
 };
 
 class ForkSinkWriter : public ForkWriter {
@@ -132,18 +137,15 @@ protected:
   bool writeRaw(const uint8_t*, size_t) override { return true; }
 };
 
-class ForkBufferWriter : public ForkWriter {
-  uint8_t* buf_;
-  size_t cap_;
-protected:
-  bool writeRaw(const uint8_t* data, size_t len) override {
-    if (len > cap_ - count_) return false;
-    memcpy(buf_ + count_, data, len);
-    return true;
-  }
-public:
-  ForkBufferWriter(uint8_t* buf, size_t cap) : buf_(buf), cap_(cap) {}
-};
+template <typename T>
+bool ForkWriter::composite(uint16_t id, bool (*fn)(ForkWriter&, const T&), const T& value) {
+  ForkSinkWriter sink;
+  if (!fn(sink, value)) return false;
+  uint32_t len = sink.count();
+  if (len > 0xFFFF) return false;
+  uint32_t before = count_;
+  return header(id, (uint16_t)len) && fn(*this, value) && count_ - before == len + 4;
+}
 
 class ForkFileWriter : public ForkWriter {
   File& file_;
@@ -202,6 +204,17 @@ public:
     }
     return true;
   }
+  // Read exactly n bytes into dst in 32-byte chunks (embedded File reads
+  // are not trusted with one large request), feeding the CRC via pump().
+  bool readInto(uint8_t* dst, uint32_t n) {
+    while (n > 0) {
+      uint32_t chunk = n < 32 ? n : 32;
+      if (!pump(dst, chunk)) return false;
+      dst += chunk;
+      n -= chunk;
+    }
+    return true;
+  }
   bool skipTo(uint32_t target) {
     if (target < pos_) { failed_ = true; return false; }
     return skip(target - pos_);
@@ -214,25 +227,33 @@ public:
     failed_ = false;
     return skipTo(target);
   }
-  // Field header (u16 id + u16 length) within a message ending at `end`.
-  // False (and failed_) if the header or its claimed value crosses the
-  // message end.
-  bool header(uint16_t& id, uint16_t& len, uint32_t end) {
-    if (end < pos_ || end - pos_ < 4) { failed_ = true; return false; }
-    uint8_t hb[4];
-    if (!pump(hb, 4)) return false;
-    id = (uint16_t)hb[0] | ((uint16_t)hb[1] << 8);
-    len = (uint16_t)hb[2] | ((uint16_t)hb[3] << 8);
-    if (id == 0 || len > end - pos_) { failed_ = true; return false; }
-    return true;
+  // Finish a nested composite field after its codec ran to `end`: a drained
+  // codec skips any untaken tail, a failed one resyncs to the field end and
+  // marks the element invalid, so the caller can end its prefix there and
+  // keep loading the rest of the message. False only when even the resync
+  // fails (a boundary or IO error the caller must not continue past).
+  bool finishField(uint32_t end, bool& invalid) {
+    if (failed()) {
+      invalid = true;
+      return recoverTo(end);
+    }
+    return skipTo(end);
   }
-  // Next field header in a message, for the usual codec loop:
+  // Next field header (u16 id + u16 length) in a message, for the usual
+  // codec loop:
   //   while (in.nextField(end, id, len)) { switch (id) { ... } }
   //   if (in.failed()) return false;
-  // False with failed() unset means the message is fully drained.
+  // False with failed() unset means the message is fully drained; false
+  // with failed() set means the header or its claimed value crosses `end`.
   bool nextField(uint32_t end, uint16_t& id, uint16_t& len) {
     if (position() >= end) return false;
-    return header(id, len, end);
+    if (end - pos_ < 4) { failed_ = true; return false; }
+    uint8_t hb[4];
+    if (!pump(hb, 4)) return false;
+    id = getU16le(hb);
+    len = getU16le(hb + 2);
+    if (id == 0 || len > end - pos_) { failed_ = true; return false; }
+    return true;
   }
   // Primitive value of a field: zero-fills dst, reads min(len, dstSize),
   // skips any excess. False only on IO failure or boundary violation.
@@ -258,35 +279,27 @@ public:
     if (b > 1) invalid = true;
     return true;
   }
-  // Byte-array field into a fixed-capacity array. Returns false when the
-  // field does not fit (bytes are skipped either way) or on IO failure;
-  // callers distinguish via failed(). Destination is zero-filled first.
-  bool takeBytes(uint16_t len, uint8_t* dst, size_t cap) {
+  // Checked byte-array and string forms for codec loops: false only on IO
+  // failure; a field that does not fit sets `invalid` (the destination is
+  // zero-filled first and the bytes are skipped either way) so the caller
+  // can mark its record invalid and keep draining the message. A string
+  // field needs room for the NUL: len must be < cap.
+  bool bytesValue(uint16_t len, uint8_t* dst, size_t cap, bool& invalid) {
     memset(dst, 0, cap);
-    if (len > cap) { skip(len); return false; }
+    if (len > cap) {
+      invalid = true;
+      return skip(len);
+    }
     return pump(dst, len);
   }
-  // String field into a fixed char array (room for the NUL required).
-  bool takeString(uint16_t len, char* dst, size_t cap) {
+  bool stringValue(uint16_t len, char* dst, size_t cap, bool& invalid) {
     memset(dst, 0, cap);
-    if (len >= cap) { skip(len); return false; }
+    if (len >= cap) {
+      invalid = true;
+      return skip(len);
+    }
     if (!pump(dst, len)) return false;
     dst[len] = 0;
-    return true;
-  }
-  // Checked forms for codec loops: false only on IO failure; a field that
-  // does not fit sets `invalid` (bytes are skipped either way) so the
-  // caller can mark its record invalid and keep draining the message.
-  bool bytesValue(uint16_t len, uint8_t* dst, size_t cap, bool& invalid) {
-    if (takeBytes(len, dst, cap)) return true;
-    if (failed()) return false;
-    invalid = true;
-    return true;
-  }
-  bool stringValue(uint16_t len, char* dst, size_t cap, bool& invalid) {
-    if (takeString(len, dst, cap)) return true;
-    if (failed()) return false;
-    invalid = true;
     return true;
   }
 };
@@ -329,9 +342,6 @@ public:
   ForkConfig(FilterRules& filter, BatteryGate& batt, FleetManager& fleet,
              ChatBot& bot, MeshClockSync& clock, Radio2& radio2, HamMode& ham);
   ~ForkConfig();
-#ifdef WITH_MQTT_OBSERVER
-  void addMqtt(MQTTObserver& observer);
-#endif
 
   // Extension point for downstream forks: register a feature object that
   // implements forkWrite/forkRead/forkReset/forkDirty/forkClearDirty/

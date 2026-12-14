@@ -43,6 +43,7 @@ private:
   bool fork_managed = false;  // ForkConfig owns the save when true
 
   void resetToDefaults();
+  void applyRecord(const BotCfgRecord& rec);
 
 public:
   ChatBot();
