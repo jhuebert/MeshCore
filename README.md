@@ -55,10 +55,11 @@ guide.
 
 ### 📻 Second radio preset
 
-One transceiver, two LoRa presets. The repeater keeps its normal preset as the
-protected home channel and visits a second preset for short windows, so it can
-repeat adverts and group flood traffic between two nearby networks, or simply
-listen to a second preset. Direct messages, ACKs, path returns and traces never
+One transceiver, two LoRa presets. While radio2 is on, the repeater alternates
+between its normal preset and a second preset in equal, clamped visits, so it
+can repeat adverts and group flood traffic between two nearby networks, or
+simply listen to a second preset. The normal preset is the fallback again
+whenever radio2 is off. Direct messages, ACKs, path returns and traces never
 cross, replies go back on the preset the request arrived on, and the existing
 packet filter applies to both. Off by default: with radio2 off the node behaves
 like stock firmware.

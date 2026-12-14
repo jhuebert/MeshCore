@@ -29,13 +29,20 @@ struct Radio2CfgRecord {
 static_assert(sizeof(Radio2CfgRecord) == RADIO2_CFG_PAYLOAD_BYTES,
               "Radio2CfgRecord payload is frozen at 20 B");
 
-// Scheduler timing. RADIO2_SWITCH_US is a conservative default; measure on
-// hardware before tightening it.
-#define RADIO2_ACTIVE_HOLD_MS        30000UL
+// Scheduler timing. RADIO2_SWITCH_US is the cold-start retune estimate; the
+// running node measures actual retunes and adapts it in RAM (see
+// Radio2::noteRetuneSample), so this only bounds the first visits of a boot.
 #define RADIO2_SWITCH_US             3000UL
+// Retune samples are quantized up to this grid, absorbing coarse micros()
+// resolution on targets whose fast clock is unavailable.
+#define RADIO2_SWITCH_QUANTUM_US     250UL
+// Successful retunes slower than this are treated as pathological stalls, not
+// timing samples. The estimator's ceiling mechanism bounds their effect.
+#define RADIO2_SWITCH_SANITY_MAX_US  100000UL
+// Downward adaptation per retune sample: the estimate moves at most 1/256 of
+// the gap to the latest sample, so its memory spans a few hundred retunes.
+#define RADIO2_SWITCH_DECAY_DIV      256U
 #define RADIO2_LOOP_MARGIN_US        2000UL
-#define RADIO2_MIN_VISIT_US          5000UL
-#define RADIO2_ACTIVE_SECONDARY_DIV  4U
 #define RADIO2_SLEEP_MAX_MS          1000UL
 #define RADIO2_APPLY_DELAY_MS        2000UL
 // An unacknowledged reply can keep the outbound queue busy forever. Bound the
