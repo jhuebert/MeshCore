@@ -2,6 +2,7 @@
 
 #include "FleetManager.h"
 #include "CliUtil.h"
+#include "ForkConfig.h"
 #include "KeyedChannel.h"
 #include <helpers/TxtDataHelpers.h>   // TXT_TYPE_PLAIN
 
@@ -44,7 +45,7 @@ void FleetManager::begin(FILESYSTEM* fs) {
 }
 
 void FleetManager::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 void FleetManager::setEnabled(bool on) {
@@ -528,6 +529,87 @@ void FleetManager::save(FILESYSTEM* fs) {
                        fleetValidateFile, NULL, fleetValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+}
+
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1 enabled (u8), 2 channel PSK (bytes, length is psk_len),
+// 3 tag (string, repeated in slot order), 4 reply window ms (u32).
+
+bool FleetManager::forkWrite(ForkWriter& out) {
+  if (!out.u8f(1, enabled ? 1 : 0)) return false;
+  if (!out.bytesf(2, psk, psk_len)) return false;
+  for (int i = 0; i < tag_count; i++) {
+    if (!out.strf(3, tags[i], sizeof(tags[i]))) return false;
+  }
+  return out.u32f(4, reply_window_ms);
+}
+
+bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  uint8_t enabledByte = 0;
+  uint8_t pskTmp[32] = {};
+  uint16_t pskLen = 0;
+  char tagTmp[FLEET_MAX_TAGS][FLEET_TAG_LEN + 1] = {};
+  int tagCount = 0;
+  bool badTags = false;
+  uint32_t replyWindow = FLEET_REPLY_WINDOW_MS;
+  bool valid = true;
+  while (in.position() < endPos) {
+    uint16_t id;
+    uint16_t len;
+    if (!in.header(id, len, endPos)) return false;
+    switch (id) {
+      case 1:
+        if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false;
+        break;
+      case 2:
+        pskLen = len;
+        if (!in.takeBytes(len, pskTmp, sizeof(pskTmp))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      case 3:
+        if (badTags || tagCount >= FLEET_MAX_TAGS) {
+          badTags = true;
+          if (!in.skip(len)) return false;
+        } else if (!in.takeString(len, tagTmp[tagCount], sizeof(tagTmp[0]))) {
+          if (in.failed()) return false;
+          badTags = true;   // unterminated or empty slot ends the prefix (load() rule)
+        } else if (len == 0) {
+          badTags = true;
+        } else {
+          tagCount++;
+        }
+        break;
+      case 4:
+        if (!in.take(&replyWindow, sizeof(replyWindow), len)) return false;
+        break;
+      default:
+        if (!in.skip(len)) return false;
+        break;
+    }
+  }
+  if (in.failed()) return false;
+  if (enabledByte > 1 || (pskLen != 0 && pskLen != 16 && pskLen != 32)) valid = false;
+  if (!valid) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    resetToDefaults();
+    enabled = (enabledByte == 1);
+    psk_len = (uint8_t)pskLen;
+    memcpy(psk, pskTmp, sizeof(psk));
+    chan_hash = 0;
+    if (psk_len > 0) mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
+    for (int i = 0; i < tagCount; i++) memcpy(tags[i], tagTmp[i], sizeof(tags[i]));
+    tag_count = tagCount;
+    // Same fail-soft as load(): an out-of-range window keeps the default.
+    if (replyWindow > 0 && replyWindow <= FLEET_REPLY_WINDOW_MAX_MS) {
+      reply_window_ms = replyWindow;
+    }
+  }
+  return true;
 }
 
 void FleetManager::load(FILESYSTEM* fs) {

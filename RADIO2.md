@@ -528,7 +528,7 @@ preset a packet arrived on.
 
 ## Persistence and restarts
 
-- radio2 saves its settings in its own file, `/radio2_cfg`.
+- radio2 saves its settings in the unified fork config file, `/fork_cfg` (radio2 field).
 - The preset, policy, advert setting and enabled flag survive reboots.
 - Saves are staged with a backup; a torn write falls back to the last good copy.
 - `radio2 off` keeps the preset and policy.

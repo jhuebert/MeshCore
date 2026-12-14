@@ -1180,6 +1180,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
       region_map(key_store), temp_map(key_store),
       _cli(board, rtc, sensors, region_map, acl, &_prefs, this),
       radio2(radio2_device),
+      fork(filter, battGate, fleet, bot, meshClock, radio2, ham),
       telemetry(MAX_PACKET_PAYLOAD - 4),
       discover_limiter(4, 120),  // max 4 every 2 minutes
       anon_limiter(4, 180)   // max 4 every 3 minutes
@@ -1391,16 +1392,26 @@ void MyMesh::begin(FILESYSTEM *fs) {
   _fs = fs;
   // load persisted prefs
   _cli.loadPrefs(_fs);
-  radio2.begin(_fs);
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.begin(_fs, &self_id, _prefs.node_name, board.getManufacturerName(),
                      FIRMWARE_VERSION, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   mqttObserver.setStatusStatsFn(mqttStatusStats, this);
 #endif
   acl.load(_fs, self_id);
-  filter.begin(fs);
-  ham.load(_fs);
-  battGate.begin(fs);
+  // Device-service wiring precedes the unified load, so applying a stored
+  // fleet/bot/clock config never depends on wiring order.
+  fleet.setClock(fleetClock, this);
+  fleet.setJitter(fleetJitter, this);
+  fleet.setNameProvider(fleetNodeName, this);
+  fleet.setSender(fleetReplySend, this);
+  bot.wire(this, botSend, botJitter);
+  meshClock.setClockFn(meshClockSet, this);
+#ifdef WITH_MQTT_OBSERVER
+  fork.addMqtt(mqttObserver);
+#endif
+  // Unified store: loads /fork_cfg, or imports the legacy per-feature
+  // files once and writes the unified file (see ForkConfig.h).
+  fork.begin(fs);
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
   wifiOps.begin(&ota);
@@ -1414,14 +1425,6 @@ void MyMesh::begin(FILESYSTEM *fs) {
  #endif
                   ota.slotSize());
 #endif
-  fleet.setClock(fleetClock, this);
-  fleet.setJitter(fleetJitter, this);
-  fleet.setNameProvider(fleetNodeName, this);
-  fleet.setSender(fleetReplySend, this);
-  fleet.begin(fs);
-  bot.begin(fs, this, botSend, botJitter);
-  meshClock.setClockFn(meshClockSet, this);
-  meshClock.begin(fs);
   // TODO: key_store.begin();
   region_map.load(_fs);
 
@@ -2020,6 +2023,8 @@ void MyMesh::loop() {
   // lazy dirty-flag save for the packet filter config
   filter.loop(_fs);
   bot.loop(_fs);
+  // unified fork-store flush (replaces the per-feature saves when managed)
+  fork.loop(_fs);
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.setRadio(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   mqttObserver.loop();

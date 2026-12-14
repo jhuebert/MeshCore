@@ -4,6 +4,7 @@
 #include "MQTTObserverFormat.h"
 #include "MQTTObserverRecord.h"
 #include "../simple_repeater/CliUtil.h"
+#include "../simple_repeater/ForkConfig.h"
 #include <Utils.h>
 #include <WiFi.h>
 #include <freertos/task.h>
@@ -233,6 +234,210 @@ bool MQTTObserver::saveConfig() {
   return saved;
 }
 
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1-7 feature toggles (u8), 8 wifi_ssid, 9 wifi_password, 10 iata,
+// 11 origin, 12 ntp_server (strings), 13 broker (repeated composite:
+// 1 enabled u8, 2 port u16, 3 server, 4 username, 5 password, 6 audience,
+// 7 topic, 8 token, 9 owner, 10 email; strings).
+
+bool MQTTObserver::forkWrite(ForkWriter& out) {
+  copyConfig(_io_config);
+  const MQTTObserverConfig& c = _io_config;
+  if (!out.u8f(1, c.status_enabled) || !out.u8f(2, c.packets_enabled) ||
+      !out.u8f(3, c.raw_enabled) || !out.u8f(4, c.rx_enabled) ||
+      !out.u8f(5, c.tx_enabled) || !out.u8f(6, c.status_interval_minutes) ||
+      !out.u8f(7, c.wifi_power_save)) {
+    return false;
+  }
+  if (!out.strf(8, c.wifi_ssid, sizeof(c.wifi_ssid)) ||
+      !out.strf(9, c.wifi_password, sizeof(c.wifi_password)) ||
+      !out.strf(10, c.iata, sizeof(c.iata)) ||
+      !out.strf(11, c.origin, sizeof(c.origin)) ||
+      !out.strf(12, c.ntp_server, sizeof(c.ntp_server))) {
+    return false;
+  }
+  for (size_t i = 0; i < MQTT_OBSERVER_CONFIG_BROKER_CAPACITY; i++) {
+    const MQTTObserverBrokerConfig& b = c.brokers[i];
+    // _save_record doubles as the broker scratch buffer (managed mode keeps
+    // the legacy save path, its other user, out of the way).
+    ForkBufferWriter bw(_save_record, sizeof(_save_record));
+    if (!bw.u8f(1, b.enabled) || !bw.u16f(2, b.port) ||
+        !bw.strf(3, b.server, sizeof(b.server)) ||
+        !bw.strf(4, b.username, sizeof(b.username)) ||
+        !bw.strf(5, b.password, sizeof(b.password)) ||
+        !bw.strf(6, b.audience, sizeof(b.audience)) ||
+        !bw.strf(7, b.topic, sizeof(b.topic)) ||
+        !bw.strf(8, b.token, sizeof(b.token)) ||
+        !bw.strf(9, b.owner, sizeof(b.owner)) ||
+        !bw.strf(10, b.email, sizeof(b.email))) {
+      return false;
+    }
+    if (!out.header(13, (uint16_t)bw.count()) ||
+        !out.emitRaw(_save_record, bw.count())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  MQTTObserverConfigCodec::setDefaults(_io_config);
+  bool valid = true;
+  size_t brokerCount = 0;
+  while (in.position() < endPos) {
+    uint16_t id;
+    uint16_t len;
+    if (!in.header(id, len, endPos)) return false;
+    switch (id) {
+      case 1:
+        if (!in.take(&_io_config.status_enabled, sizeof(_io_config.status_enabled), len)) return false;
+        break;
+      case 2:
+        if (!in.take(&_io_config.packets_enabled, sizeof(_io_config.packets_enabled), len)) return false;
+        break;
+      case 3:
+        if (!in.take(&_io_config.raw_enabled, sizeof(_io_config.raw_enabled), len)) return false;
+        break;
+      case 4:
+        if (!in.take(&_io_config.rx_enabled, sizeof(_io_config.rx_enabled), len)) return false;
+        break;
+      case 5:
+        if (!in.take(&_io_config.tx_enabled, sizeof(_io_config.tx_enabled), len)) return false;
+        break;
+      case 6:
+        if (!in.take(&_io_config.status_interval_minutes,
+                        sizeof(_io_config.status_interval_minutes), len)) return false;
+        break;
+      case 7:
+        if (!in.take(&_io_config.wifi_power_save, sizeof(_io_config.wifi_power_save), len)) return false;
+        break;
+      case 8:
+        if (!in.takeString(len, _io_config.wifi_ssid, sizeof(_io_config.wifi_ssid))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      case 9:
+        if (!in.takeString(len, _io_config.wifi_password, sizeof(_io_config.wifi_password))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      case 10:
+        if (!in.takeString(len, _io_config.iata, sizeof(_io_config.iata))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      case 11:
+        if (!in.takeString(len, _io_config.origin, sizeof(_io_config.origin))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      case 12:
+        if (!in.takeString(len, _io_config.ntp_server, sizeof(_io_config.ntp_server))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      case 13: {
+        uint32_t childEnd = in.position() + len;
+        if (childEnd > endPos) return false;
+        if (brokerCount >= MQTT_OBSERVER_CONFIG_BROKER_CAPACITY) {
+          valid = false;
+          if (!in.skipTo(childEnd)) return false;
+          break;
+        }
+        MQTTObserverBrokerConfig& b = _io_config.brokers[brokerCount];
+        bool brokerOk = true;
+        while (in.position() < childEnd) {
+          uint16_t bid;
+          uint16_t blen;
+          if (!in.header(bid, blen, childEnd)) return false;
+          switch (bid) {
+            case 1: if (!in.take(&b.enabled, sizeof(b.enabled), blen)) return false; break;
+            case 2: if (!in.take(&b.port, sizeof(b.port), blen)) return false; break;
+            case 3:
+              if (!in.takeString(blen, b.server, sizeof(b.server))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            case 4:
+              if (!in.takeString(blen, b.username, sizeof(b.username))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            case 5:
+              if (!in.takeString(blen, b.password, sizeof(b.password))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            case 6:
+              if (!in.takeString(blen, b.audience, sizeof(b.audience))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            case 7:
+              if (!in.takeString(blen, b.topic, sizeof(b.topic))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            case 8:
+              if (!in.takeString(blen, b.token, sizeof(b.token))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            case 9:
+              if (!in.takeString(blen, b.owner, sizeof(b.owner))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            case 10:
+              if (!in.takeString(blen, b.email, sizeof(b.email))) {
+                if (in.failed()) return false;
+                brokerOk = false;
+              }
+              break;
+            default: if (!in.skip(blen)) return false; break;
+          }
+        }
+        if (!in.skipTo(childEnd)) return false;
+        if (!brokerOk) valid = false;
+        brokerCount++;
+        break;
+      }
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (in.failed()) return false;
+  if (!valid || !MQTTObserverConfigCodec::valid(_io_config)) {
+    if (apply) forkReset();
+    return false;
+  }
+  if (apply) {
+    portENTER_CRITICAL(&_config_mux);
+    _config = _io_config;
+    portEXIT_CRITICAL(&_config_mux);
+    _save_state.reset();
+  }
+  return true;
+}
+
+void MQTTObserver::forkReset() {
+  portENTER_CRITICAL(&_config_mux);
+  MQTTObserverConfigCodec::setDefaults(_config);
+  portEXIT_CRITICAL(&_config_mux);
+  _save_state.reset();
+}
+
 bool MQTTObserver::needsAwake() const {
   // Only a slot the worker would actually try to bring up may hold the radio
   // awake — a half-configured one (no SSID, or an {iata} topic without an
@@ -265,7 +470,7 @@ void MQTTObserver::loop() {
   origin[sizeof(origin) - 1] = 0;
   if (strncmp(_origin, origin, sizeof(_origin)) != 0) memcpy(_origin, origin, sizeof(_origin));
   portEXIT_CRITICAL(&_config_mux);
-  if (_save_state.due()) saveConfig();
+  if (!_fork_managed && _save_state.due()) saveConfig();
 }
 
 bool MQTTObserver::hasEnabledBrokerLocked() const {

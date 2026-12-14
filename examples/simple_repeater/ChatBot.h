@@ -16,6 +16,9 @@
 #include "ChatBotConfig.h"
 #include "PersistUtil.h"
 
+class ForkReader;
+class ForkWriter;
+
 class ChatBot {
 public:
   // Compose nothing on air: MyMesh builds the group datagram from the text.
@@ -37,6 +40,7 @@ private:
   SendFn send;
   JitterFn jitter;
   LazySave save_flag;
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
   void resetToDefaults();
 
@@ -44,9 +48,18 @@ public:
   ChatBot();
 
   void begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter);
+  // Wiring without the load, for boot paths that load through ForkConfig.
+  void wire(void* c, SendFn s, JitterFn j) { ctx = c; send = s; jitter = j; }
   void loop(FILESYSTEM* fs);        // lazy dirty-save only
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { resetToDefaults(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
 
   // Receive hook, called below the battery gate and after the filter verdict.
   void onGroupData(const mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,

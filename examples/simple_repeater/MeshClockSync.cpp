@@ -3,6 +3,7 @@
 
 #include "MeshClockSync.h"
 #include "BuildEpoch.h"
+#include "ForkConfig.h"
 #include "CliUtil.h"
 
 #include <stddef.h>
@@ -65,7 +66,7 @@ void MeshClockSync::begin(FILESYSTEM* fs) {
 }
 
 void MeshClockSync::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 void MeshClockSync::setClockFn(void (*fn)(void* ctx, uint32_t epoch), void* ctx) {
@@ -286,6 +287,55 @@ void MeshClockSync::save(FILESYSTEM* fs) {
                        clockValidateFile, NULL, clockValidateFileAnyFormat, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+}
+
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1 enabled (u8), 2 slots (u8), 3 min_agree (u8), 4 tolerance (u16),
+// 5 min_diff (u16). Defaults are the reset() compile-time knobs.
+
+bool MeshClockSync::forkWrite(ForkWriter& out) {
+  return out.u8f(1, enabled ? 1 : 0) &&
+         out.u8f(2, slots) &&
+         out.u8f(3, min_agree) &&
+         out.u16f(4, tolerance) &&
+         out.u16f(5, min_diff);
+}
+
+bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  uint8_t enabledByte = 0;
+  uint8_t slotsTmp = MESHCLOCK_SLOTS;
+  uint8_t minAgreeTmp = MESHCLOCK_MIN_AGREE;
+  uint16_t toleranceTmp = MESHCLOCK_TOLERANCE_SECS;
+  uint16_t minDiffTmp = MESHCLOCK_MIN_DIFF_SECS;
+  while (in.position() < endPos) {
+    uint16_t id;
+    uint16_t len;
+    if (!in.header(id, len, endPos)) return false;
+    switch (id) {
+      case 1: if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false; break;
+      case 2: if (!in.take(&slotsTmp, sizeof(slotsTmp), len)) return false; break;
+      case 3: if (!in.take(&minAgreeTmp, sizeof(minAgreeTmp), len)) return false; break;
+      case 4: if (!in.take(&toleranceTmp, sizeof(toleranceTmp), len)) return false; break;
+      case 5: if (!in.take(&minDiffTmp, sizeof(minDiffTmp), len)) return false; break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (in.failed()) return false;
+  bool valid = enabledByte <= 1 && validSlots(slotsTmp, minAgreeTmp) &&
+               validTolerance(toleranceTmp);
+  if (!valid) {
+    if (apply) reset();
+    return false;
+  }
+  if (apply) {
+    reset();
+    enabled = (enabledByte == 1);
+    slots = slotsTmp;
+    min_agree = minAgreeTmp;
+    tolerance = toleranceTmp;
+    min_diff = minDiffTmp;
+  }
+  return true;
 }
 
 void MeshClockSync::load(FILESYSTEM* fs) {

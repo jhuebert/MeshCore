@@ -2,6 +2,7 @@
 
 #include "ChatBot.h"
 #include "CliUtil.h"
+#include "ForkConfig.h"
 #include "KeyedChannel.h"
 #include <ctype.h>
 #include <helpers/TxtDataHelpers.h>   // TXT_TYPE_PLAIN
@@ -33,7 +34,7 @@ void ChatBot::begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter) {
 }
 
 void ChatBot::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 void ChatBot::setEnabled(bool on) {
@@ -249,6 +250,65 @@ void ChatBot::load(FILESYSTEM* fs) {
   memcpy(psk, rec.psk, sizeof(psk));
   if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
   if (src == PERSIST_LOAD_RECOVERED) save_flag.markDirty();
+}
+
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1 enabled (u8), 2 name (string), 3 channel PSK (bytes, length is
+// psk_len).
+
+bool ChatBot::forkWrite(ForkWriter& out) {
+  return out.u8f(1, enabled ? 1 : 0) &&
+         out.strf(2, name, sizeof(name)) &&
+         out.bytesf(3, psk, psk_len);
+}
+
+bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  uint8_t enabledByte = 0;
+  char nameTmp[sizeof(name)] = {};
+  uint8_t pskTmp[32] = {};
+  uint16_t pskLen = 0;
+  bool valid = true;
+  while (in.position() < endPos) {
+    uint16_t id;
+    uint16_t len;
+    if (!in.header(id, len, endPos)) return false;
+    switch (id) {
+      case 1:
+        if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false;
+        break;
+      case 2:
+        if (!in.takeString(len, nameTmp, sizeof(nameTmp))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      case 3:
+        pskLen = len;
+        if (!in.takeBytes(len, pskTmp, sizeof(pskTmp))) {
+          if (in.failed()) return false;
+          valid = false;
+        }
+        break;
+      default:
+        if (!in.skip(len)) return false;
+        break;
+    }
+  }
+  if (in.failed()) return false;
+  if (enabledByte > 1 || (pskLen != 0 && pskLen != 16 && pskLen != 32)) valid = false;
+  if (!valid) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    resetToDefaults();
+    enabled = (enabledByte == 1);
+    memcpy(name, nameTmp, sizeof(name));
+    psk_len = (uint8_t)pskLen;
+    memcpy(psk, pskTmp, sizeof(psk));
+    if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- CLI

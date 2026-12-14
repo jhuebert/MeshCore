@@ -135,14 +135,15 @@ on samples=0/15 last=set(+31536000s) slots=15/10 tol=60/60 now=2027-11-01T14:05:
 
 ## Persistence
 
-The enabled flag and the four tuning knobs persist, in **`/meshclock`** (10
-bytes, CRC-checked). The batch, the last result and its delta are RAM-only: a
-reboot always starts a fresh, empty batch. A `clock mesh` command is written to
-flash about **3 seconds** later, staged the same way as the other configs
-(scratch file, read back and checked, previous config kept as a backup, then
-swapped in). Records written by the original format (v1: the enabled flag
-only) are still read: the flag carries over, the knobs take the defaults
-above, and the v1 bytes are kept as the backup of the migration save.
+The enabled flag and the four tuning knobs persist in the unified
+**`/fork_cfg`** file (mesh clock field, CRC-checked). The batch, the last
+result and its delta are RAM-only: a reboot always starts a fresh, empty
+batch. A `clock mesh` command is written to flash about **3 seconds** later,
+staged the same way as the other configs (scratch file, read back and
+checked, previous config kept as a backup, then swapped in). Records in the
+original per-feature format are still read once on the first boot with the
+unified file and migrated; for a v1 record (enabled flag only) the knobs
+take the defaults above.
 
 ## Defaults
 

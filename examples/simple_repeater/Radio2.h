@@ -78,6 +78,9 @@ public:
   virtual float captureCostSymbols() const = 0;
 };
 
+class ForkReader;
+class ForkWriter;
+
 class Radio2 : public RadioProfileControl {
 public:
   explicit Radio2(Radio2Device& device);
@@ -152,6 +155,14 @@ public:
   void save(FILESYSTEM* fs);
   void load(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { resetToDefaults(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
+
 
 private:
   enum Phase : uint8_t { PHASE_PRIMARY, PHASE_SECONDARY };
@@ -180,6 +191,7 @@ private:
   uint32_t switch_errors = 0;
 
   LazySave save_flag;
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
   void resetToDefaults();
   bool applyPending();
