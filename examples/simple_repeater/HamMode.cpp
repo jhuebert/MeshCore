@@ -11,6 +11,7 @@
 #include <helpers/UTF8Helpers.h>
 
 #include "CliUtil.h"
+#include "ForkConfig.h"
 #include "KeyedChannel.h"
 
 // ---------------------------------------------------------------- helpers
@@ -203,7 +204,7 @@ uint32_t HamMode::secondsToId(uint32_t now) const {
 }
 
 void HamMode::loop(uint32_t now, FILESYSTEM* fs, HamAdvertName node_name) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 
   // Activation is a transition, not a command: `ham on`, a stored config at
   // boot, and `set name` after the callsign was set all take the same path.
@@ -319,6 +320,65 @@ void HamMode::save(FILESYSTEM* fs) {
                        hamValidateFile, NULL, hamValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+}
+
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1 enabled (u8), 2 ham dBm (i8), 3 callsign (string),
+// 4 tag (string, repeated; slots with holes are compacted on write).
+
+bool HamMode::forkWrite(ForkWriter& out) {
+  if (!out.u8f(1, cfg.enabled) || !out.i8f(2, cfg.ham_dbm) ||
+      !out.strf(3, cfg.callsign, sizeof(cfg.callsign))) {
+    return false;
+  }
+  for (int i = 0; i < HAM_MAX_TAGS; i++) {
+    if (cfg.tags[i][0] == 0) continue;
+    if (!out.strf(4, cfg.tags[i], sizeof(cfg.tags[i]))) return false;
+  }
+  return true;
+}
+
+bool HamMode::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  // The cfg portion of resetToDefaults(), so hamValidateRecord sees the
+  // same magic/version/default power a legacy record carries.
+  HamCfgRecord rec;
+  memset(&rec, 0, sizeof(rec));
+  memcpy(rec.magic, HAM_CFG_MAGIC, 4);
+  rec.version = HAM_CFG_VERSION;
+  rec.ham_dbm = (int8_t)HAM_TX_POWER;
+  int tagCount = 0;
+  bool tooLong = false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1: if (!in.u8Value(len, rec.enabled)) return false; break;
+      case 2: if (!in.i8Value(len, rec.ham_dbm)) return false; break;
+      case 3:
+        if (!in.stringValue(len, rec.callsign, sizeof(rec.callsign), tooLong)) return false;
+        break;
+      case 4:
+        if (tagCount >= HAM_MAX_TAGS) {
+          if (!in.skip(len)) return false;
+          tooLong = true;
+        } else if (!in.stringValue(len, rec.tags[tagCount], sizeof(rec.tags[0]), tooLong)) {
+          return false;
+        } else {
+          tagCount++;
+        }
+        break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (in.failed() || tooLong || !hamValidateRecord(rec)) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    applyRecord(rec);
+    save_flag.reset();
+  }
+  return true;
 }
 
 void HamMode::load(FILESYSTEM* fs) {

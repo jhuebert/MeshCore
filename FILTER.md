@@ -949,28 +949,37 @@ is only needed for initial flashing and emergencies.
 
 ## Config file format (for firmware forks and tooling)
 
-The rule and channel config is one binary file, `/filter_cfg`, written lazily
-through a staged save (scratch → readback → backup → promote). You only need
-this section if you write firmware or tooling that touches the file.
+All fork feature config (filter, battery, fleet, bot, mesh clock, radio2,
+ham, MQTT observer) lives in one binary file, `/fork_cfg`, written lazily
+through a staged save (scratch, readback, backup, promote). The filter's
+rules and channels are field 1 in that file. You only need this section if
+you write firmware or tooling that touches the file.
 
-- **Version 7** (the header's first byte) stores: 5 header bytes (version,
-  enabled, rule count, channel count, spare), a 2-byte advert ratelimit
-  window, then one fixed-size record per rule, then one per channel.
-- Each rule record is **190 bytes**: 188 bytes of fields, then a 2-byte
-  **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, little-endian) over the
-  188 payload bytes. A record whose CRC fails is rejected, and the rule list
-  simply ends at that point: the valid prefix still loads, and later rules
-  keep their indices. Byte 187 of the payload is reserved padding and must be
-  zero.
-- Channel records are 50 bytes with no CRC; their integrity is covered by the
-  bounds-checked header, fixed record lengths and the staged-save readback.
-- **Older configs keep loading.** Records from v3, v4, v5 and v6 are migrated
-  one version at a time (v3→v4→…→v7) on load, with the same outcomes those
-  versions always produced; the next save rewrites everything as v7 with CRCs.
-- **Downgrading firmware is a reset.** A file written by a newer firmware
-  carries a version byte this firmware rejects, so the whole file is discarded
-  and the repeater starts from defaults (rules can be re-added or re-flashed
-  forward).
+- The file starts with the magic `FRK1`, then fields of the form: u16
+  little-endian feature id, u16le length, message bytes, and a u16le
+  CRC-16/CCITT-FALSE trailer over the message bytes. A message is a
+  sequence of fields in the same shape (u16le id, u16le length, raw
+  primitive bytes); a channel or rule is a nested message. No stored value
+  is ever a whole struct image: each persisted member is its own field.
+- Field ids are append-only within each message scope and are never
+  reused; names do not exist on disk, so renaming a field in code/docs
+  changes nothing in the file. Unknown fields are skipped by length, so a
+  newer file loads on older unified firmware (new fields ignored, missing
+  fields take defaults) and vice versa. Downstream forks should allocate
+  ids from `0x8000` upward in every scope so they never collide with core
+  ids when trees merge (see `ForkConfig.h` for the full spec).
+- **Older configs keep loading.** On the first boot with no `/fork_cfg`,
+  the previous per-feature files are imported once through their existing
+  loaders (for the filter that includes the stepwise v3 to v7 record
+  migration) and removed only after the unified file is written.
+- **Downgrading works within the unified format.** An earlier unified
+  firmware loads every field it knows and ignores the rest (new fields
+  inside a known feature are lost on that firmware's next save; whole new
+  features are preserved verbatim within a bounded stash of 4 fields,
+  2048 B each, 4096 B total). Downgrading to pre-unification firmware
+  resets fork config (that firmware ignores `/fork_cfg`), but the file is
+  preserved and wins again on re-upgrade; changes made while downgraded go
+  to that firmware's legacy files and are superseded by `/fork_cfg`.
 
 ## Writing sender/text patterns
 

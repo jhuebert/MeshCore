@@ -536,7 +536,7 @@ preset a packet arrived on.
 
 ## Persistence and restarts
 
-- radio2 saves its settings in its own file, `/radio2_cfg`.
+- radio2 saves its settings in the unified fork config file, `/fork_cfg` (radio2 field).
 - The preset, policy, advert setting and enabled flag survive reboots.
 - The learned retune time is RAM only: it resets to the 3 ms default at boot
   and adapts as retunes are measured (a slower radio registers on the first

@@ -44,6 +44,7 @@
 #include "MeshClockSync.h"
 #include "Radio2.h"
 #include "HamMode.h"
+#include "ForkConfig.h"
 #include "OtaUpdate.h"
 #include "WifiOtaOps.h"
 #ifdef WITH_MQTT_OBSERVER
@@ -137,6 +138,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;
+  ForkConfig fork;
   HamAdvertName hamAdvertName() const {
     return HamAdvertName(_prefs.node_name, _prefs.advert_loc_policy != ADVERT_LOC_NONE);
   }

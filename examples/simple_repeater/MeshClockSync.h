@@ -59,6 +59,9 @@ struct MeshClockCfg {
 };
 static_assert(sizeof(MeshClockCfg) == 10, "clock config must stay 10 bytes");
 
+class ForkReader;
+class ForkWriter;
+
 class MeshClockSync {
 public:
   enum Result { IDLE = 0, SET_CLOCK, IN_SYNC, NO_CONSENSUS };
@@ -68,6 +71,13 @@ public:
   // fs = where the enabled flag is persisted
   void begin(FILESYSTEM* fs);   // load persisted config
   void loop(FILESYSTEM* fs);    // lazy dirty-flag save
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
 
   // Injected device service, so the unit is host-testable without MyMesh: called
   // with a chosen UTC epoch once a batch agrees. Wiring, not state.
@@ -119,6 +129,7 @@ private:
   Result last_result;
   int32_t last_delta;
   LazySave save_flag;      // needs save, written back by loop()
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
   // device service (see setClockFn); NULL = unset. Wiring, not state: it has an
   // in-class initializer and reset() must never touch it.
@@ -130,6 +141,7 @@ private:
   void evaluate(uint32_t local_now);
 
   // persistence
+  void applyRecord(const MeshClockCfg& rec);
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }

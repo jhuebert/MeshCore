@@ -1,3 +1,4 @@
+- **One unified fork config file.** Filter rules and channels, battery thresholds, fleet channel/tags, bot config, mesh clock knobs, radio2 settings, ham settings and MQTT observer settings now persist together in `/fork_cfg` as individually identified fields, instead of eight per-feature files. Existing per-feature files are migrated automatically on first boot and then removed. Adding a field later needs no file migration: unknown fields are skipped by length, so newer files still load on older unified firmware. Power settings (`cpu.freq`, `radio.rxps`) remain in `/prefs.json` for now.
 - **WiFi OTA ops for ESP32 fork builds.** `start ota` keeps serving the
   ElegantOTA update page and also starts a small HTTP server on port 8080
   that feeds LoRa OTA ops to the same engine. The app prefers that verified

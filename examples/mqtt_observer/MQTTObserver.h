@@ -17,6 +17,9 @@
 #include "MQTTObserverPolicy.h"
 #include "MQTTObserverRecord.h"
 
+class ForkReader;
+class ForkWriter;
+
 class MQTTObserver {
   struct Event {
     mesh::Packet packet;
@@ -119,6 +122,7 @@ class MQTTObserver {
   char _json[2048];
   std::atomic<State> _state;
   LazySave _save_state;
+  bool _fork_managed = false;  // ForkConfig owns the save when true
   std::atomic<uint32_t> _received;
   std::atomic<uint32_t> _published;
   std::atomic<uint32_t> _disconnected_drops;
@@ -158,6 +162,13 @@ public:
              const char* model, const char* firmware, float freq, float bw, uint8_t sf, uint8_t cr);
   void setStatusStatsFn(StatusStatsFn fn, void* context);
   void loop();
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset();
+  bool forkDirty() const { return _save_state.isDirty(); }
+  void forkClearDirty() { _save_state.reset(); }
+  void setForkManaged(bool managed) { _fork_managed = managed; }
   void setRadio(float freq, float bw, uint8_t sf, uint8_t cr);
   bool needsAwake() const;
   // The PSRAM-aware heap gate, shared with the online OTA HTTPS client.

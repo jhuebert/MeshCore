@@ -120,7 +120,7 @@ There is a single global gate: at most one reply every 5 seconds. A second
 trigger inside that window gets silence. There are no per-user cooldowns, no
 hourly cap and no rate-limit messages.
 
-The config is saved to `/bot_cfg` a few seconds after an edit. The rate timer is
+The config is saved in the unified `/fork_cfg` file a few seconds after an edit. The rate timer is
 RAM-only: a reboot clears it, so a trigger immediately after boot can be
 answered. No other state is persisted.
 
