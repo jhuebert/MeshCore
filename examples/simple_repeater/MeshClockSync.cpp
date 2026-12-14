@@ -265,17 +265,19 @@ void MeshClockSync::onAdvert(uint32_t advert_ts, const uint8_t* pub_key, uint32_
     // Replay guard: flood repeats carry the same timestamp, so anything not
     // newer than the highest seen from this key is a repeat (or a replay).
     if (replay_heard[tidx] && (int32_t)(advert_ts - replay_high[tidx]) <= 0) return;
-    replay_heard[tidx] = true;
-    replay_high[tidx] = advert_ts;
-    last_trusted_mono = mono_ms;
 
     // Take this advert's time as truth, on its own: pinned keys are the
     // operator's own GPS/NTP nodes, so no agreement across keys is sought.
     // The min_diff deadband is the only gate on the step, so sources that
     // agree within it never thrash the clock; the latest trusted advert
     // heard wins when they do not. A trusted advert never seeds the mesh
-    // batch: a pinned key is on the trusted path only.
+    // batch: a pinned key is on the trusted path only. The replay guard
+    // and failover timer advance only once the decision is claimed, so an
+    // unclaimable advert (no clock service wired) is not consumed.
     if (!decideStep(advert_ts, local_now)) return;   // no clock service wired: nothing claimed
+    replay_heard[tidx] = true;
+    replay_high[tidx] = advert_ts;
+    last_trusted_mono = mono_ms;
     src_state = SRC_TRUSTED;
     clear();   // samples gathered under the old clock must not decide later
     return;

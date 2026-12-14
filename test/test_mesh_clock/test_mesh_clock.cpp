@@ -15,9 +15,11 @@
 #include "CliUtil.h"
 
 // Two plausible-but-wrong clocks: the node's own is far behind, and the true
-// time carried by adverts is well above any build floor.
-static const uint32_t TRUE_NOW  = 1800000000UL;   // 2027-01-15 UTC
-static const uint32_t WRONG_NOW = 1700000000UL;   // 2023-11-14 UTC
+// time carried by adverts sits well above the build floor. TRUE_NOW is
+// anchored to the build floor rather than a fixed date, so recompiling the
+// suite later cannot push the floor past it and reject every sample.
+static const uint32_t TRUE_NOW  = MeshClockSync::buildFloor() + 40000000UL;
+static const uint32_t WRONG_NOW = TRUE_NOW - 100000000UL;   // the node's far-behind fallback clock
 
 // the node time the CLI is handed, already formatted as an ISO 8601 UTC
 // timestamp ("YYYY-MM-DDTHH:MM:SSZ")
@@ -783,6 +785,26 @@ TEST_F(ClockTest, TrustedReplayIgnored) {
   // An older captured advert must not roll the clock back.
   feedAt(clock, 1, TRUE_NOW - 1000, TRUE_NOW, MONO0 + 2000);
   EXPECT_EQ(set_calls, 1u);
+}
+
+TEST_F(ClockTest, TrustedUnclaimableAdvertIsNotConsumed) {
+  // With no clock service wired a trusted advert past the deadband cannot be
+  // carried out, so nothing is claimed and the replay guard must not consume
+  // it: the same advert decides once a service is wired.
+  MeshClockSync unwired;
+  unwired.setEnabled(true);
+  unwired.setMode(MeshClockSync::MODE_TRUSTED);
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, 1);
+  unwired.addTrustedKey(key);
+  unwired.onAdvert(TRUE_NOW, key, WRONG_NOW, MONO0);
+  EXPECT_EQ(set_calls, 0u);
+  EXPECT_EQ(unwired.getSourceState(), MeshClockSync::SRC_MESH);
+  unwired.setClockFn(onSet, this);
+  unwired.onAdvert(TRUE_NOW, key, WRONG_NOW, MONO0 + 1000);
+  EXPECT_EQ(set_calls, 1u);
+  EXPECT_EQ(set_epoch, TRUE_NOW);
+  EXPECT_EQ(unwired.getSourceState(), MeshClockSync::SRC_TRUSTED);
 }
 
 TEST_F(ClockTest, TrustedStepClearsMeshBatch) {

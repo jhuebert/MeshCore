@@ -108,8 +108,9 @@ replay guard and resets the source to mesh, and a mode change also clears
 the mesh batch.
 
 Failover uses a fixed timeout in hours, set with `clock mesh timeout <hours>`
-(default 72, range 1 to 168). Any trusted advert resets the timer, including
-a manual advert, and no adaptive cadence estimate is used, so cadence changes
+(default 72, range 1 to 168). Any new trusted advert resets the timer,
+including a manual advert (a flood repeat of an advert already counted does
+not), and no adaptive cadence estimate is used, so cadence changes
 cannot drag the threshold around. The default covers the 47 hour flood advert
 default plus jitter. Set it just above your trusted nodes' advert cadence:
 for example `clock mesh timeout 36` for a 12 hour flood cadence, or

@@ -203,11 +203,11 @@ private:
   int findTrustedKey(const uint8_t* pub_key) const;
   int trustedIndex(const uint8_t* key) const;   // raw slot search, no mode gate
   // Apply a decided epoch (trusted advert or mesh median) under the min_diff
-  // deadband: sets last_delta and, unless no clock service is wired, sets
-  // last_result to IN_SYNC or SET_CLOCK (stepping the clock in the latter
-  // case) and returns true. Returns false when no service is wired, leaving
-  // last_result untouched; the caller decides what else follows (batch
-  // clear, source state).
+  // deadband: sets last_delta, then last_result to IN_SYNC (no service
+  // needed) or, when a service is wired, SET_CLOCK after stepping the clock.
+  // Returns false only for a step with no service wired, leaving last_result
+  // untouched; the caller decides what else follows (batch clear, source
+  // state, replay guard).
   bool decideStep(uint32_t decided, uint32_t local_now);
   void evaluate(uint32_t local_now, bool allow_step);
 
