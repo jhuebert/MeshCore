@@ -349,36 +349,20 @@ void MeshClockSync::evaluate(uint32_t local_now, bool allow_step) {
 
 // ---------------------------------------------------------------- persistence
 
-// Format-level validity of a v3 record: version, an enabled flag of 0/1, a
-// known mode, the shared knob rules, the timeout range, the trusted count and
-// the CRC. Shared by the file validator, the staged-save writeback check and
-// load(), so no route can admit a record another refuses.
+// Format-level validity of a v2 record: version, an enabled flag of 0/1, the
+// shared knob rules and the CRC. Shared by the file validator, the staged-save
+// writeback check and load(), so no route can admit a record another refuses.
 static bool clockRecordValid(const MeshClockCfg& rec) {
   if (rec.version != MESHCLOCK_CFG_VERSION) return false;
   if (rec.enabled > 1) return false;
-  if (!validMode(rec.mode)) return false;
   if (!validSlots(rec.slots, rec.min_agree)) return false;
   if (!validTolerance(rec.tolerance)) return false;
-  if (!validTimeout(rec.timeout_hours)) return false;
-  if (rec.trusted_count > MESHCLOCK_TRUSTED_MAX) return false;
   return rec.crc == crc16_ccitt((const uint8_t*)&rec, offsetof(MeshClockCfg, crc));
-}
-
-// A v2 record (enabled plus knobs only, no mode/timeout/list): the format the
-// previous firmware wrote. Still read as a migration source by load(), the
-// flag and knobs carry, mode takes mesh, the list is empty and the timeout
-// takes the default, and the next save writes v3.
-static bool clockRecordValidV2(const MeshClockCfgV2& rec) {
-  if (rec.version != 2) return false;
-  if (rec.enabled > 1) return false;
-  if (!validSlots(rec.slots, rec.min_agree)) return false;
-  if (!validTolerance(rec.tolerance)) return false;
-  return rec.crc == crc16_ccitt((const uint8_t*)&rec, offsetof(MeshClockCfgV2, crc));
 }
 
 // A v1 record (enabled flag only, no knobs): the format the feature shipped
 // with. Still read as a last-resort source by load(), the flag carries, the
-// knobs take the compile-time defaults, and the next save writes v3, so a
+// knobs take the compile-time defaults, and the next save writes v2, so a
 // config written by the shipped firmware is never lost.
 struct MeshClockCfgV1 {
   uint8_t  version;   // 1
@@ -393,29 +377,25 @@ static bool clockRecordValidV1(const MeshClockCfgV1& rec) {
   return rec.crc == crc16_ccitt((const uint8_t*)&rec, offsetof(MeshClockCfgV1, crc));
 }
 
+// The unmanaged legacy save: writes only the v2 fields. Mode, timeout and
+// trusted keys have no legacy form and persist only through the unified
+// store, which always manages this feature in production (fork_managed).
 static bool clockWriteFile(File& f, void* ctx) {
   const MeshClockSync& c = *(const MeshClockSync*)ctx;
   MeshClockCfg rec;
-  memset(&rec, 0, sizeof(rec));
   rec.version = MESHCLOCK_CFG_VERSION;
   rec.enabled = c.isEnabled() ? 1 : 0;
-  rec.mode = (uint8_t)c.getMode();
   rec.slots = (uint8_t)c.getSlots();
   rec.min_agree = (uint8_t)c.getMinAgree();
   rec.tolerance = (uint16_t)c.getToleranceSecs();
   rec.min_diff = (uint16_t)c.getMinDiffSecs();
-  rec.timeout_hours = (uint16_t)c.getTimeoutHours();
-  rec.trusted_count = (uint8_t)c.getTrustedCount();
-  for (int i = 0; i < rec.trusted_count; i++) {
-    memcpy(rec.trusted_keys[i], c.getTrustedKey(i), PUB_KEY_SIZE);
-  }
   rec.crc = crc16_ccitt((const uint8_t*)&rec, offsetof(MeshClockCfg, crc));
   return f.write((const uint8_t*)&rec, sizeof(rec)) == sizeof(rec);
 }
 
-// Exact-size record validation, shared by the three on-disk formats: the
-// record must fill the file precisely (a trailing byte means a torn or
-// foreign write) and pass the format's own validator.
+// Exact-size record validation, shared by the on-disk formats: the record
+// must fill the file precisely (a trailing byte means a torn or foreign
+// write) and pass the format's own validator.
 template<typename Rec>
 static bool validateRecordFile(File& f, bool (*valid)(const Rec&)) {
   Rec rec;
@@ -442,18 +422,13 @@ static bool clockValidateFile(File& f, void* ctx) {
   return validateRecordFile<MeshClockCfg>(f, clockRecordValid);
 }
 
-static bool clockValidateFileV2(File& f, void* ctx) {
-  (void)ctx;
-  return validateRecordFile<MeshClockCfgV2>(f, clockRecordValidV2);
-}
-
 static bool clockValidateFileV1(File& f, void* ctx) {
   (void)ctx;
   return validateRecordFile<MeshClockCfgV1>(f, clockRecordValidV1);
 }
 
 // usableFn for the staged save's canonical check only: accepts any format
-// this firmware can load (v1, v2 or v3), so an older config is kept as the
+// this firmware can load (v1 or v2), so a pre-v2 config is kept as the
 // backup of the migration save rather than discarded for being old. The
 // readback check for what this firmware writes stays strict (clockValidateFile).
 static bool clockValidateFileAnyFormat(File& f, void* ctx) {
@@ -461,7 +436,6 @@ static bool clockValidateFileAnyFormat(File& f, void* ctx) {
   uint8_t ver;
   if (f.read(&ver, 1) != 1) return false;
   if (ver == 1) return validateRecordTail<MeshClockCfgV1>(f, ver, clockRecordValidV1);
-  if (ver == 2) return validateRecordTail<MeshClockCfgV2>(f, ver, clockRecordValidV2);
   if (ver == MESHCLOCK_CFG_VERSION) return validateRecordTail<MeshClockCfg>(f, ver, clockRecordValid);
   return false;
 }
@@ -494,17 +468,22 @@ bool MeshClockSync::forkWrite(ForkWriter& out) {
 }
 
 bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
-  // Decode into the record load() applies, seeded with the reset() knob
-  // defaults for missing fields. clockRecordValid is not reused: it also
-  // checks the legacy record CRC, which a field stream has no bytes for, so
-  // the slot/tolerance/timeout/mode validators run directly as before.
+  // Decode into locals seeded with the reset() defaults for missing fields
+  // (a file written before fields 6-8 existed reads as mesh mode, the
+  // default timeout and an empty list). clockRecordValid is not reused: it
+  // also checks the legacy record CRC, which a field stream has no bytes
+  // for, so the slot/tolerance/timeout/mode validators run directly.
   MeshClockCfg rec;
   memset(&rec, 0, sizeof(rec));
   rec.slots = MESHCLOCK_SLOTS;
   rec.min_agree = MESHCLOCK_MIN_AGREE;
   rec.tolerance = MESHCLOCK_TOLERANCE_SECS;
   rec.min_diff = MESHCLOCK_MIN_DIFF_SECS;
-  rec.timeout_hours = MESHCLOCK_TIMEOUT_HOURS;
+  uint8_t modeValue = (uint8_t)MODE_MESH;
+  uint16_t timeoutValue = MESHCLOCK_TIMEOUT_HOURS;
+  uint8_t trustedKeys[MESHCLOCK_TRUSTED_MAX][PUB_KEY_SIZE];
+  memset(trustedKeys, 0, sizeof(trustedKeys));
+  int trustedCount = 0;
   bool enabledFlag = false;
   bool valid = true;
   uint16_t id;
@@ -516,17 +495,25 @@ bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
       case 3: if (!in.u8Value(len, rec.min_agree)) return false; break;
       case 4: if (!in.u16Value(len, rec.tolerance)) return false; break;
       case 5: if (!in.u16Value(len, rec.min_diff)) return false; break;
-      case 6: if (!in.u8Value(len, rec.mode)) return false; break;
-      case 7: if (!in.u16Value(len, rec.timeout_hours)) return false; break;
+      case 6: if (!in.u8Value(len, modeValue)) return false; break;
+      case 7: if (!in.u16Value(len, timeoutValue)) return false; break;
       case 8:
-        if (len != PUB_KEY_SIZE || rec.trusted_count >= MESHCLOCK_TRUSTED_MAX) {
+        if (len != PUB_KEY_SIZE || trustedCount >= MESHCLOCK_TRUSTED_MAX) {
           valid = false;
           if (!in.skip(len)) return false;
-        } else if (!in.bytesValue(len, rec.trusted_keys[rec.trusted_count],
+        } else if (!in.bytesValue(len, trustedKeys[trustedCount],
                                   PUB_KEY_SIZE, valid)) {
           return false;
         } else {
-          rec.trusted_count++;
+          // A repeated key makes its slot unreachable (the first match wins
+          // every search), so it is the same semantic rejection as a wrong
+          // length or a full list.
+          for (int i = 0; i < trustedCount; i++) {
+            if (memcmp(trustedKeys[i], trustedKeys[trustedCount], PUB_KEY_SIZE) == 0) {
+              valid = false;
+            }
+          }
+          trustedCount++;
         }
         break;
       default: if (!in.skip(len)) return false; break;
@@ -534,8 +521,8 @@ bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   }
   if (in.failed()) return false;
   rec.enabled = enabledFlag ? 1 : 0;
-  valid = valid && validMode(rec.mode) && validSlots(rec.slots, rec.min_agree) &&
-          validTolerance(rec.tolerance) && validTimeout(rec.timeout_hours);
+  valid = valid && validMode(modeValue) && validSlots(rec.slots, rec.min_agree) &&
+          validTolerance(rec.tolerance) && validTimeout(timeoutValue);
   if (!valid) {
     if (apply) reset();
     return false;
@@ -543,20 +530,20 @@ bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   if (apply) {
     reset();
     applyRecord(rec);
+    mode = (Mode)modeValue;
+    timeout_hours = timeoutValue;
+    trusted_count = trustedCount;
+    memcpy(trusted_keys, trustedKeys, sizeof(trusted_keys));
   }
   return true;
 }
 
 void MeshClockSync::applyRecord(const MeshClockCfg& rec) {
   enabled = (rec.enabled == 1);
-  mode = (Mode)rec.mode;
   slots = rec.slots;
   min_agree = rec.min_agree;
   tolerance = rec.tolerance;
   min_diff = rec.min_diff;
-  timeout_hours = rec.timeout_hours;
-  trusted_count = rec.trusted_count;
-  memcpy(trusted_keys, rec.trusted_keys, sizeof(trusted_keys));
 }
 
 void MeshClockSync::load(FILESYSTEM* fs) {
@@ -583,34 +570,10 @@ void MeshClockSync::load(FILESYSTEM* fs) {
     return;
   }
 
-  // No usable v3 record anywhere: migrate a v2 one if it exists. The flag and
-  // knobs carry; mode takes mesh, the list is empty and the timeout takes the
-  // default (reset() above), and the v2 bytes stay as the migration backup.
-  src = chooseConfigToLoad(fs, MESHCLOCK_CFG_FILE, clockValidateFileV2, NULL,
-                           path, sizeof(path));
-  if (src != PERSIST_LOAD_NONE) {
-    File file = fsOpenRead(fs, path);
-    if (!file) return;
-
-    MeshClockCfgV2 rec;
-    const bool ok = file.read((uint8_t*)&rec, sizeof(rec)) == sizeof(rec);
-    file.close();
-    if (!ok) return;
-    if (!clockRecordValidV2(rec)) return;   // re-verify anyway
-
-    enabled = (rec.enabled == 1);
-    slots = rec.slots;
-    min_agree = rec.min_agree;
-    tolerance = rec.tolerance;
-    min_diff = rec.min_diff;
-    markDirty();   // nothing was read into mode/timeout/list: reset() holds the defaults
-    return;
-  }
-
   // No usable v2 record either: migrate a v1 one if it exists (the format
-  // the feature shipped with). The enabled flag carries; the knobs take the
-  // compile-time defaults (reset() above), and the v1 bytes stay as the
-  // backup of the migrated save.
+  // the feature shipped with). The enabled flag carries; the knobs and the
+  // trusted defaults (mesh mode, default timeout, empty list) come from
+  // reset() above, and the v1 bytes stay as the backup of the migrated save.
   src = chooseConfigToLoad(fs, MESHCLOCK_CFG_FILE, clockValidateFileV1, NULL,
                            path, sizeof(path));
   if (src == PERSIST_LOAD_NONE) return;   // nothing usable: keep the defaults
@@ -624,7 +587,7 @@ void MeshClockSync::load(FILESYSTEM* fs) {
   if (!clockRecordValidV1(rec)) return;   // re-verify anyway
 
   enabled = (rec.enabled == 1);
-  markDirty();   // nothing was read into the knobs: reset() holds the defaults
+  markDirty();   // nothing was read into the knobs or trusted fields: reset() holds the defaults
 }
 
 // ---------------------------------------------------------------- CLI

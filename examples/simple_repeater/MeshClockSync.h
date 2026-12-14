@@ -53,39 +53,23 @@ struct MeshClockSample {
 };
 static_assert(sizeof(MeshClockSample) == 8, "clock sample must stay 8 bytes");
 
-// Persisted /meshclock record (v3): the enabled flag plus the runtime tuning
-// knobs, the mode, the trusted timeout and the trusted key list, and a CRC-16
-// over them. A torn write of exactly the right length is otherwise
-// undetectable on a record this small. v1 records (enabled flag only) and v2
-// records (enabled plus knobs) are still accepted by load() and migrated
-// forward: the flag and knobs carry, mode takes mesh, the list is empty and
-// the timeout takes the default.
+// Persisted /meshclock record: the enabled flag plus the runtime tuning knobs
+// and a CRC-16 over them. A torn write of exactly the right length is otherwise
+// undetectable on a record this small. v1 records (enabled flag only) are still
+// accepted by load() and migrated forward: the flag carries and the knobs take
+// the compile-time defaults. This legacy record is only a migration source for
+// the unified /fork_cfg store; the mode, timeout and trusted keys persist
+// there as fields 6-8 and have no legacy form.
 struct MeshClockCfg {
   uint8_t  version;   // MESHCLOCK_CFG_VERSION
   uint8_t  enabled;   // 0/1
-  uint8_t  mode;      // MeshClockSync::MODE_* ordinal
-  uint8_t  slots;     // runtime batch capacity
-  uint8_t  min_agree; // agreeing sources required to step the clock
-  uint8_t  trusted_count; // number of valid entries in trusted_keys
-  uint16_t tolerance; // seconds an inlier may sit from the median
-  uint16_t min_diff;  // seconds: closer than this to the node clock is "in sync"
-  uint16_t timeout_hours; // trusted failover timeout, hours
-  uint8_t  trusted_keys[MESHCLOCK_TRUSTED_MAX][PUB_KEY_SIZE];
-  uint16_t crc;       // crc16_ccitt over the preceding bytes
-};
-static_assert(sizeof(MeshClockCfg) == 110, "clock config must stay 110 bytes");
-
-// The v2 record the previous firmware wrote: kept so load() can migrate it.
-struct MeshClockCfgV2 {
-  uint8_t  version;   // 2
-  uint8_t  enabled;   // 0/1
   uint8_t  slots;     // runtime batch capacity
   uint8_t  min_agree; // agreeing sources required to step the clock
   uint16_t tolerance; // seconds an inlier may sit from the median
   uint16_t min_diff;  // seconds: closer than this to the node clock is "in sync"
   uint16_t crc;       // crc16_ccitt over the preceding bytes
 };
-static_assert(sizeof(MeshClockCfgV2) == 10, "clock v2 record must stay 10 bytes");
+static_assert(sizeof(MeshClockCfg) == 10, "clock config must stay 10 bytes");
 
 class ForkReader;
 class ForkWriter;

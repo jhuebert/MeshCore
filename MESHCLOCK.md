@@ -95,7 +95,11 @@ days later cannot roll the clock back once the key has been heard. A
 first-ever replay against a fresh node that has never heard the key is
 indistinguishable from a legitimate late flood copy: setting the node's time
 out of band first does not separate the two, because a replayed advert beyond
-the deadband steps a correctly set clock just the same.
+the deadband steps a correctly set clock just the same. The guard is a
+high-water mark, so a trusted source whose own clock steps backward (for
+example an NTP correction after running ahead) is ignored until a trusted
+configuration change or a reboot clears it; other pinned keys are
+unaffected.
 
 Any trusted decision (step or in-sync) and any mesh step clears the mesh
 batch, because samples gathered under the old clock must not decide under
@@ -112,10 +116,12 @@ for example `clock mesh timeout 36` for a 12 hour flood cadence, or
 `clock mesh timeout 6` for a directly heard 2 minute zero-hop node. The
 1 hour floor is the accepted cost of hour granularity.
 
-A filter rule or advert rate limiter that drops a trusted node's adverts
-looks exactly like that node being down, and `auto` will fail over. Exempt
-your trusted nodes' adverts from any advert-dropping rule, the same way the
-fleet channel needs its battery-gate exemption.
+A filter rule or advert rate limiter on another node that drops a trusted
+node's adverts can stop copies reaching you, which looks exactly like that
+node being down, and `auto` will fail over. Keep trusted nodes' adverts
+exempt from advert-dropping rules along the path. A forwarding drop on this
+node itself does not hide an advert it heard: the clock learns from heard
+adverts whether or not they are relayed.
 
 ### Recommended setup
 
@@ -286,10 +292,11 @@ to flash about **3 seconds** later, staged the same way as the other configs
 (scratch file, read back and checked, previous config kept as a backup, then
 swapped in). Records in the original per-feature format (`/meshclock`) are
 still read once on the first boot with the unified file and migrated: the
-flag and knobs carry over, a v3 record's mode, timeout and trusted list carry
-too, and earlier records (v2: enabled plus knobs only; v1: the enabled flag
-only) take `mesh`, an empty list and the default timeout above, with the
-knobs at their defaults for v1.
+v2 record (enabled plus knobs) carries its flag and knobs over, and a v1
+record (enabled flag only) carries the flag with the knobs at their
+defaults. Neither legacy record has trusted fields, so mode, timeout and
+trusted list take `mesh`, the default timeout and an empty list on that
+migration; set them afterwards with the `clock mesh` commands above.
 
 ## Defaults
 

@@ -89,7 +89,7 @@ static void setSomeValues(Fixture& f) {
   r->chan_mask = 1;
 }
 
-static void expectSomeValues(Fixture& f) {
+static void expectSomeValues(Fixture& f, bool trustedCarried = true) {
   EXPECT_TRUE(f.batt.isEnabled());
   EXPECT_EQ(f.batt.getSuspendMilliVolts(), 3400);
   EXPECT_EQ(f.batt.getResumeMilliVolts(), 3600);
@@ -98,14 +98,22 @@ static void expectSomeValues(Fixture& f) {
   EXPECT_EQ(f.clock.getMinAgree(), 4);
   EXPECT_EQ(f.clock.getToleranceSecs(), 120);
   EXPECT_EQ(f.clock.getMinDiffSecs(), 30);
-  EXPECT_EQ(f.clock.getMode(), MeshClockSync::MODE_AUTO);
-  EXPECT_EQ(f.clock.getTimeoutHours(), 36);
-  ASSERT_EQ(f.clock.getTrustedCount(), 1);
-  const uint8_t* trusted = f.clock.getTrustedKey(0);
-  ASSERT_TRUE(trusted != nullptr);
-  uint8_t expectedKey[PUB_KEY_SIZE];
-  memset(expectedKey, 0xAB, sizeof(expectedKey));
-  EXPECT_EQ(memcmp(trusted, expectedKey, PUB_KEY_SIZE), 0);
+  if (trustedCarried) {
+    EXPECT_EQ(f.clock.getMode(), MeshClockSync::MODE_AUTO);
+    EXPECT_EQ(f.clock.getTimeoutHours(), 36);
+    ASSERT_EQ(f.clock.getTrustedCount(), 1);
+    const uint8_t* trusted = f.clock.getTrustedKey(0);
+    ASSERT_TRUE(trusted != nullptr);
+    uint8_t expectedKey[PUB_KEY_SIZE];
+    memset(expectedKey, 0xAB, sizeof(expectedKey));
+    EXPECT_EQ(memcmp(trusted, expectedKey, PUB_KEY_SIZE), 0);
+  } else {
+    // A legacy v2 import carries only the enabled flag and knobs: the
+    // trusted fields, which have no legacy form, take their defaults.
+    EXPECT_EQ(f.clock.getMode(), MeshClockSync::MODE_MESH);
+    EXPECT_EQ(f.clock.getTimeoutHours(), MESHCLOCK_TIMEOUT_HOURS);
+    EXPECT_EQ(f.clock.getTrustedCount(), 0);
+  }
   EXPECT_TRUE(f.ham.isEnabled());
   EXPECT_STREQ(f.ham.getCallsign(), "W0RMT");
   EXPECT_EQ(f.ham.getHamDbm(), 15);
@@ -227,6 +235,77 @@ TEST(ForkConfig, SemanticRejectionResetsOnlyThatFeature) {
   EXPECT_EQ(f.batt.getResumeMilliVolts(), 0);
 }
 
+TEST(ForkConfig, ClockTrustedFieldRejectionResetsOnlyClock) {
+  // Every message enables the clock with valid knobs (slots 15/10), then
+  // breaks one trusted-mode field semantically. The frame CRC is correct,
+  // so the rejection must come from the field validators, and only the
+  // clock feature resets.
+  auto keyOf = [](uint8_t fill, size_t len) {
+    return std::vector<uint8_t>(len, fill);
+  };
+  struct Case { const char* name; std::vector<uint8_t> msg; };
+  std::vector<Case> cases;
+  auto base = [] {
+    std::vector<uint8_t> msg;
+    appendField(msg, 1, { 1 });     // enabled
+    appendField(msg, 2, { 15 });    // slots
+    appendField(msg, 3, { 10 });    // min-agree
+    return msg;
+  };
+  {
+    auto msg = base();
+    appendField(msg, 6, { 3 });   // unknown mode
+    cases.push_back({ "unknown mode", msg });
+  }
+  {
+    auto msg = base();
+    appendField(msg, 7, { 0, 0 });   // timeout below range
+    cases.push_back({ "timeout below range", msg });
+  }
+  {
+    auto msg = base();
+    appendField(msg, 7, { 169, 0 });   // timeout above range
+    cases.push_back({ "timeout above range", msg });
+  }
+  {
+    auto msg = base();
+    appendField(msg, 4, { 0, 0 });   // zero tolerance
+    cases.push_back({ "zero tolerance", msg });
+  }
+  {
+    auto msg = base();
+    for (int i = 1; i <= MESHCLOCK_TRUSTED_MAX + 1; i++) {
+      appendField(msg, 8, keyOf((uint8_t)i, PUB_KEY_SIZE));   // one key too many
+    }
+    cases.push_back({ "too many trusted keys", msg });
+  }
+  {
+    auto msg = base();
+    appendField(msg, 8, keyOf(0xAB, PUB_KEY_SIZE - 1));   // wrong-length key
+    cases.push_back({ "wrong-length trusted key", msg });
+  }
+  {
+    auto msg = base();
+    appendField(msg, 8, keyOf(0xAB, PUB_KEY_SIZE));
+    appendField(msg, 8, keyOf(0xAB, PUB_KEY_SIZE));   // duplicate key
+    cases.push_back({ "duplicate trusted key", msg });
+  }
+  for (const Case& c : cases) {
+    std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+    appendTopField(file, FORK_FIELD_CLOCK, c.msg);
+    Fixture f;
+    f.fs.files["/fork_cfg"] = file;
+    ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+    fork.begin(&f.fs);
+    EXPECT_TRUE(fork.loaded()) << c.name;
+    EXPECT_FALSE(f.clock.isEnabled()) << c.name;
+    EXPECT_EQ(f.clock.getSlots(), MESHCLOCK_SLOTS) << c.name;
+    EXPECT_EQ(f.clock.getMode(), MeshClockSync::MODE_MESH) << c.name;
+    EXPECT_EQ(f.clock.getTimeoutHours(), MESHCLOCK_TIMEOUT_HOURS) << c.name;
+    EXPECT_EQ(f.clock.getTrustedCount(), 0) << c.name;
+  }
+}
+
 TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {
   Fixture a;
   setSomeValues(a);
@@ -327,7 +406,7 @@ TEST(ForkConfig, LegacyImportMigratesAndRemovesOldFiles) {
   ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
   forkB.begin(&b.fs);
   EXPECT_TRUE(forkB.loaded());
-  expectSomeValues(b);
+  expectSomeValues(b, false);   // the legacy /meshclock save carries no trusted fields
   EXPECT_TRUE(b.fs.exists("/fork_cfg"));
   EXPECT_FALSE(b.fs.exists("/batt_cfg"));
   EXPECT_FALSE(b.fs.exists("/filter_cfg"));

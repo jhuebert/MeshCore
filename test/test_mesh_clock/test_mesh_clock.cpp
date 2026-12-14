@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "MeshClockSync.h"
+#include "ForkConfig.h"
 #include "CliUtil.h"
 
 // Two plausible-but-wrong clocks: the node's own is far behind, and the true
@@ -153,7 +154,7 @@ TEST_F(ClockTest, SaveOnlyWhenDirtyAndDue) {
 TEST_F(ClockTest, CorruptedCrcRejected) {
   clock.setEnabled(true);
   flushSave();
-  fs.files[MESHCLOCK_CFG_FILE][109] ^= 0x01;   // CRC high byte
+  fs.files[MESHCLOCK_CFG_FILE][8] ^= 0x01;   // CRC high byte
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());
@@ -176,7 +177,7 @@ TEST_F(ClockTest, BadEnabledFlagRejected) {
   std::vector<uint8_t>& rec = fs.files[MESHCLOCK_CFG_FILE];
   rec[1] = 2;
   uint16_t crc = crc16_ccitt(rec.data(), offsetof(MeshClockCfg, crc));
-  memcpy(&rec[108], &crc, 2);
+  memcpy(&rec[8], &crc, 2);
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());
@@ -511,7 +512,7 @@ TEST_F(ClockTest, DeadbandZeroAlwaysSteps) {
   EXPECT_EQ(set_epoch, TRUE_NOW + 5);
 }
 
-// ---------------------------------------------------- v1/v2 -> v3 migration
+// ---------------------------------------------------- legacy record migration
 
 TEST_F(ClockTest, V1ConfigMigrates) {
   writeV1File(fs, /*enabled=*/1, MESHCLOCK_CFG_FILE);
@@ -522,13 +523,13 @@ TEST_F(ClockTest, V1ConfigMigrates) {
   EXPECT_EQ(clock.getToleranceSecs(), MESHCLOCK_TOLERANCE_SECS);
   EXPECT_EQ(clock.getMinDiffSecs(), MESHCLOCK_MIN_DIFF_SECS);
 
-  flushSave();   // the migration save writes v3
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
+  flushSave();   // the migration save writes v2
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
   EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE][0], MESHCLOCK_CFG_VERSION);
 
   MeshClockSync loaded;
   loaded.begin(&fs);
-  EXPECT_TRUE(loaded.isEnabled());   // the migrated record loads as v3
+  EXPECT_TRUE(loaded.isEnabled());   // the migrated record loads as v2
 }
 
 TEST_F(ClockTest, V1DisabledFlagCarries) {
@@ -536,7 +537,7 @@ TEST_F(ClockTest, V1DisabledFlagCarries) {
   clock.begin(&fs);
   EXPECT_FALSE(clock.isEnabled());
   flushSave();
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
   EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE][1], 0);
 }
 
@@ -555,78 +556,39 @@ TEST_F(ClockTest, CorruptV1CanonicalFallsBackToV1Backup) {
   EXPECT_TRUE(loaded.isEnabled());   // recovered from the v1 backup
 }
 
-TEST_F(ClockTest, CorruptV3FallsBackToV1Backup) {
+TEST_F(ClockTest, CorruptV2FallsBackToV1Backup) {
   writeV1File(fs, /*enabled=*/1, MESHCLOCK_CFG_FILE);
   clock.begin(&fs);   // loads v1, marks dirty for the migration save
-  flushSave();        // v3 canonical promoted; the v1 bytes move to the backup
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
+  flushSave();        // v2 canonical promoted; the v1 bytes move to the backup
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
 
   // corrupt the canonical with a CRC-valid but impossible knob pair
   std::vector<uint8_t>& rec = fs.files[MESHCLOCK_CFG_FILE];
-  rec[3] = 5;   // slots
-  rec[4] = 9;   // min_agree > slots
-  uint16_t crc = crc16_ccitt(rec.data(), 108);
-  memcpy(&rec[108], &crc, 2);
+  rec[2] = 5;   // slots
+  rec[3] = 9;   // min_agree > slots
+  uint16_t crc = crc16_ccitt(rec.data(), 8);
+  memcpy(&rec[8], &crc, 2);
 
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_TRUE(loaded.isEnabled());   // recovered from the v1 backup
 }
 
-TEST_F(ClockTest, InvalidV3RecordRejected) {
+TEST_F(ClockTest, InvalidLegacyRecordRejected) {
   clock.setEnabled(true);
   clock.setSlots(5, 3);
   flushSave();   // no backup existed before this first save
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
+  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 10u);
 
   std::vector<uint8_t>& rec = fs.files[MESHCLOCK_CFG_FILE];
-  rec[4] = 9;   // min_agree 9 > slots 5, with a matching CRC
-  uint16_t crc = crc16_ccitt(rec.data(), 108);
-  memcpy(&rec[108], &crc, 2);
+  rec[3] = 9;   // min_agree 9 > slots 5, with a matching CRC
+  uint16_t crc = crc16_ccitt(rec.data(), 8);
+  memcpy(&rec[8], &crc, 2);
 
   MeshClockSync loaded;
   loaded.begin(&fs);
   EXPECT_FALSE(loaded.isEnabled());   // nothing usable: defaults
   EXPECT_EQ(loaded.getSlots(), MESHCLOCK_SLOTS);
-}
-
-TEST_F(ClockTest, InvalidV3TrustedFieldsRejected) {
-  clock.setEnabled(true);
-  clock.setMode(MeshClockSync::MODE_AUTO);
-  clock.setTimeoutHours(36);
-  uint8_t key[PUB_KEY_SIZE];
-  makeKey(key, 1);
-  ASSERT_TRUE(clock.addTrustedKey(key));
-  flushSave();
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
-  const std::vector<uint8_t> good = fs.files[MESHCLOCK_CFG_FILE];
-
-  // Each mutation recomputes the CRC, so the field range check (not the
-  // checksum) is what rejects the record. Offsets follow MeshClockCfg:
-  // mode 2, trusted_count 5, tolerance 6, timeout_hours 10.
-  struct Case { const char* name; int off; uint8_t val; int off2; uint8_t val2; };
-  const Case cases[] = {
-    { "unknown mode",       2, 3,   0, 0 },
-    { "trusted count > max", 5, 4,   0, 0 },
-    { "zero tolerance",     6, 0,   7, 0 },
-    { "timeout below range", 10, 0,  0, 0 },
-    { "timeout above range", 10, 169, 11, 0 },
-  };
-  for (const Case& c : cases) {
-    std::vector<uint8_t> rec = good;
-    rec[c.off] = c.val;
-    if (c.off2 != 0) rec[c.off2] = c.val2;
-    uint16_t crc = crc16_ccitt(rec.data(), 108);
-    memcpy(&rec[108], &crc, 2);
-    fs.files[MESHCLOCK_CFG_FILE] = rec;
-
-    MeshClockSync loaded;
-    loaded.begin(&fs);
-    EXPECT_FALSE(loaded.isEnabled()) << c.name;
-    EXPECT_EQ(loaded.getMode(), MeshClockSync::MODE_MESH) << c.name;
-    EXPECT_EQ(loaded.getTimeoutHours(), MESHCLOCK_TIMEOUT_HOURS) << c.name;
-    EXPECT_EQ(loaded.getTrustedCount(), 0) << c.name;
-  }
 }
 
 // --------------------------------------------------------------- CLI knobs
@@ -955,15 +917,28 @@ TEST_F(ClockTest, MetaConfigChangesClearTrustedAndResetSource) {
   EXPECT_EQ(clock.getSourceState(), MeshClockSync::SRC_MESH);
 }
 
-TEST_F(ClockTest, TrustedRoundTrips) {
+// The trusted fields persist only in the unified store, as fork codec
+// fields 6-8; the legacy v2 record cannot carry them. Round-trip the codec
+// directly (the container round-trip is covered in test_fork_config).
+TEST_F(ClockTest, TrustedRoundTripsThroughForkCodec) {
   clock.setEnabled(true);
   clock.setMode(MeshClockSync::MODE_AUTO);
   clock.setTimeoutHours(36);
   addTrusted(clock, 1);
   addTrusted(clock, 2);
-  flushSave();
+  File wf = fs.open("/clockfork", "w", true);
+  ASSERT_TRUE(wf);
+  ForkFileWriter out(wf);
+  ASSERT_TRUE(clock.forkWrite(out));
+  wf.close();
+
   MeshClockSync loaded;
-  loaded.begin(&fs);
+  File rf = fs.open("/clockfork");
+  ASSERT_TRUE(rf);
+  ForkReader in(rf);
+  ASSERT_TRUE(loaded.forkRead(in, (uint32_t)fs.files["/clockfork"].size(), true));
+  rf.close();
+  EXPECT_TRUE(loaded.isEnabled());
   EXPECT_EQ(loaded.getMode(), MeshClockSync::MODE_AUTO);
   EXPECT_EQ(loaded.getTimeoutHours(), 36);
   ASSERT_EQ(loaded.getTrustedCount(), 2);
@@ -974,8 +949,9 @@ TEST_F(ClockTest, TrustedRoundTrips) {
   EXPECT_EQ(memcmp(loaded.getTrustedKey(1), key, PUB_KEY_SIZE), 0);
 }
 
-TEST_F(ClockTest, V2ConfigMigratesToMeshDefaults) {
-  // Hand-craft a v2 record (enabled plus knobs, no mode/timeout/list).
+TEST_F(ClockTest, V2ConfigLoadsWithTrustedDefaults) {
+  // Hand-craft a v2 record (enabled plus knobs, no mode/timeout/list, as
+  // deployed firmware wrote it).
   std::vector<uint8_t> rec = { 2, 1, 15, 10, 0, 0, 0, 0, 0, 0 };
   // tolerance 300 (0x012c LE), min_diff 200 (0xc8) at offsets 4..7
   rec[4] = 0x2C; rec[5] = 0x01; rec[6] = 0xC8; rec[7] = 0x00;
@@ -988,14 +964,15 @@ TEST_F(ClockTest, V2ConfigMigratesToMeshDefaults) {
   EXPECT_EQ(clock.getMinAgree(), 10);
   EXPECT_EQ(clock.getToleranceSecs(), 300);
   EXPECT_EQ(clock.getMinDiffSecs(), 200);
+  // No trusted form in the legacy record: mesh mode, the default timeout
+  // and an empty list, from reset().
   EXPECT_EQ(clock.getMode(), MeshClockSync::MODE_MESH);
   EXPECT_EQ(clock.getTimeoutHours(), MESHCLOCK_TIMEOUT_HOURS);
   EXPECT_EQ(clock.getTrustedCount(), 0);
-  flushSave();   // the migration save writes v3
-  ASSERT_EQ(fs.files[MESHCLOCK_CFG_FILE].size(), 110u);
-  EXPECT_EQ(fs.files[MESHCLOCK_CFG_FILE][0], MESHCLOCK_CFG_VERSION);
+  // The legacy file itself is untouched: a fresh load reads the same v2.
   MeshClockSync loaded;
   loaded.begin(&fs);
+  EXPECT_TRUE(loaded.isEnabled());
   EXPECT_EQ(loaded.getSlots(), 15);
   EXPECT_EQ(loaded.getMode(), MeshClockSync::MODE_MESH);
 }

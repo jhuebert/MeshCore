@@ -52,13 +52,14 @@
 #define MESHCLOCK_TIMEOUT_MIN_HOURS 1
 #define MESHCLOCK_TIMEOUT_MAX_HOURS 168
 
-// persisted config (see MeshClockSync.cpp for the record): v3 carries the
-// enabled flag plus the runtime batch-size/quorum and tolerance/deadband knobs,
-// the mode, the trusted failover timeout and the trusted key list
+// persisted legacy config (see MeshClockSync.cpp for the record): v2 carries
+// the enabled flag plus the runtime batch-size/quorum and tolerance/deadband
+// knobs. It stays v2 unchanged: it is only a migration source for the unified
+// /fork_cfg store, where mode, timeout and trusted keys ride as fields 6-8.
 #ifndef MESHCLOCK_CFG_FILE
   #define MESHCLOCK_CFG_FILE "/meshclock"
 #endif
-#define MESHCLOCK_CFG_VERSION 3
+#define MESHCLOCK_CFG_VERSION 2
 
 // hard floor for the runtime batch size (`clock mesh slots`); a smaller batch
 // has no median worth taking. Not a tunable: a range bound the CLI and the
