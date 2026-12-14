@@ -184,38 +184,37 @@ void BatteryGate::save(FILESYSTEM* fs) {
 // are the resetToDefaults() state (off, 0/0).
 
 bool BatteryGate::forkWrite(ForkWriter& out) {
-  return out.u8f(1, enabled ? 1 : 0) &&
+  return out.boolf(1, enabled) &&
          out.u16f(2, suspend_mV) &&
          out.u16f(3, resume_mV);
 }
 
 bool BatteryGate::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
-  uint8_t enabledByte = 0;
+  bool enabledFlag = false;
   uint16_t suspend = 0, resume = 0;
   bool valid = true;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
-      case 1: if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false; break;
-      case 2: if (!in.take(&suspend, sizeof(suspend), len)) return false; break;
-      case 3: if (!in.take(&resume, sizeof(resume), len)) return false; break;
+      case 1: if (!in.boolValue(len, enabledFlag, valid)) return false; break;
+      case 2: if (!in.u16Value(len, suspend)) return false; break;
+      case 3: if (!in.u16Value(len, resume)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
   if (in.failed()) return false;
   // Same usable-pair rule as the legacy record: a disabled gate may keep
   // the shipped 0/0 default or retain real thresholds.
-  valid = (enabledByte <= 1) &&
-          ((enabledByte == 0 && suspend == 0 && resume == 0) || validThresholds(suspend, resume));
+  valid = valid && ((!enabledFlag && suspend == 0 && resume == 0) ||
+                    validThresholds(suspend, resume));
   if (!valid) {
     if (apply) resetToDefaults();
     return false;
   }
   if (apply) {
     resetToDefaults();
-    enabled = (enabledByte == 1);
+    enabled = enabledFlag;
     suspend_mV = suspend;
     resume_mV = resume;
   }

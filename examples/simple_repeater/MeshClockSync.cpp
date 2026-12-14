@@ -294,7 +294,7 @@ void MeshClockSync::save(FILESYSTEM* fs) {
 // 5 min_diff (u16). Defaults are the reset() compile-time knobs.
 
 bool MeshClockSync::forkWrite(ForkWriter& out) {
-  return out.u8f(1, enabled ? 1 : 0) &&
+  return out.boolf(1, enabled) &&
          out.u8f(2, slots) &&
          out.u8f(3, min_agree) &&
          out.u16f(4, tolerance) &&
@@ -302,34 +302,33 @@ bool MeshClockSync::forkWrite(ForkWriter& out) {
 }
 
 bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
-  uint8_t enabledByte = 0;
+  bool enabledFlag = false;
+  bool valid = true;
   uint8_t slotsTmp = MESHCLOCK_SLOTS;
   uint8_t minAgreeTmp = MESHCLOCK_MIN_AGREE;
   uint16_t toleranceTmp = MESHCLOCK_TOLERANCE_SECS;
   uint16_t minDiffTmp = MESHCLOCK_MIN_DIFF_SECS;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
-      case 1: if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false; break;
-      case 2: if (!in.take(&slotsTmp, sizeof(slotsTmp), len)) return false; break;
-      case 3: if (!in.take(&minAgreeTmp, sizeof(minAgreeTmp), len)) return false; break;
-      case 4: if (!in.take(&toleranceTmp, sizeof(toleranceTmp), len)) return false; break;
-      case 5: if (!in.take(&minDiffTmp, sizeof(minDiffTmp), len)) return false; break;
+      case 1: if (!in.boolValue(len, enabledFlag, valid)) return false; break;
+      case 2: if (!in.u8Value(len, slotsTmp)) return false; break;
+      case 3: if (!in.u8Value(len, minAgreeTmp)) return false; break;
+      case 4: if (!in.u16Value(len, toleranceTmp)) return false; break;
+      case 5: if (!in.u16Value(len, minDiffTmp)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
   if (in.failed()) return false;
-  bool valid = enabledByte <= 1 && validSlots(slotsTmp, minAgreeTmp) &&
-               validTolerance(toleranceTmp);
+  valid = valid && validSlots(slotsTmp, minAgreeTmp) && validTolerance(toleranceTmp);
   if (!valid) {
     if (apply) reset();
     return false;
   }
   if (apply) {
     reset();
-    enabled = (enabledByte == 1);
+    enabled = enabledFlag;
     slots = slotsTmp;
     min_agree = minAgreeTmp;
     tolerance = toleranceTmp;

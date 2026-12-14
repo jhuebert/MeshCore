@@ -915,7 +915,7 @@ static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
 }
 
 static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
-  return out.u8f(1, r.enabled ? 1 : 0) &&
+  return out.boolf(1, r.enabled) &&
          out.u8f(2, r.action) &&
          out.u8f(3, r.type_mask) &&
          out.u8f(4, r.type_mask_hi) &&
@@ -937,7 +937,7 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
 }
 
 bool FilterRules::forkWrite(ForkWriter& out) {
-  if (!out.u8f(1, enabled ? 1 : 0)) return false;
+  if (!out.boolf(1, enabled)) return false;
   if (!out.u16f(2, getAdvertRatelimit())) return false;
   for (int i = 0; i < num_channels; i++) {
     uint8_t buf[80];
@@ -956,10 +956,9 @@ bool FilterRules::forkWrite(ForkWriter& out) {
 
 static bool forkReadChannel(ForkReader& in, uint32_t end, FilterChannel& c, bool& invalid) {
   uint16_t secretLen = 0;
-  while (in.position() < end) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, end)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(end, id, len)) {
     switch (id) {
       case 1: if (!in.stringValue(len, c.name, sizeof(c.name), invalid)) return false; break;
       case 2:
@@ -975,48 +974,41 @@ static bool forkReadChannel(ForkReader& in, uint32_t end, FilterChannel& c, bool
 }
 
 static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& invalid) {
-  while (in.position() < end) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, end)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(end, id, len)) {
     switch (id) {
-      case 1: {
-        uint8_t v = 0;
-        if (!in.take(&v, sizeof(v), len)) return false;
-        r.enabled = (v != 0);
-        if (v > 1) invalid = true;
-        break;
-      }
-      case 2: if (!in.take(&r.action, sizeof(r.action), len)) return false; break;
-      case 3: if (!in.take(&r.type_mask, sizeof(r.type_mask), len)) return false; break;
-      case 4: if (!in.take(&r.type_mask_hi, sizeof(r.type_mask_hi), len)) return false; break;
-      case 5: if (!in.take(&r.route_mask, sizeof(r.route_mask), len)) return false; break;
-      case 6: if (!in.take(&r.hops.lo, sizeof(r.hops.lo), len)) return false; break;
-      case 7: if (!in.take(&r.hops.hi, sizeof(r.hops.hi), len)) return false; break;
-      case 8: if (!in.take(&r.hops.flags, sizeof(r.hops.flags), len)) return false; break;
-      case 9: if (!in.take(&r.len.lo, sizeof(r.len.lo), len)) return false; break;
-      case 10: if (!in.take(&r.len.hi, sizeof(r.len.hi), len)) return false; break;
-      case 11: if (!in.take(&r.len.flags, sizeof(r.len.flags), len)) return false; break;
-      case 12: if (!in.take(&r.snr.lo, sizeof(r.snr.lo), len)) return false; break;
-      case 13: if (!in.take(&r.snr.hi, sizeof(r.snr.hi), len)) return false; break;
-      case 14: if (!in.take(&r.snr.flags, sizeof(r.snr.flags), len)) return false; break;
+      case 1: if (!in.boolValue(len, r.enabled, invalid)) return false; break;
+      case 2: if (!in.u8Value(len, r.action)) return false; break;
+      case 3: if (!in.u8Value(len, r.type_mask)) return false; break;
+      case 4: if (!in.u8Value(len, r.type_mask_hi)) return false; break;
+      case 5: if (!in.u8Value(len, r.route_mask)) return false; break;
+      case 6: if (!in.u16Value(len, r.hops.lo)) return false; break;
+      case 7: if (!in.u16Value(len, r.hops.hi)) return false; break;
+      case 8: if (!in.u8Value(len, r.hops.flags)) return false; break;
+      case 9: if (!in.u16Value(len, r.len.lo)) return false; break;
+      case 10: if (!in.u16Value(len, r.len.hi)) return false; break;
+      case 11: if (!in.u8Value(len, r.len.flags)) return false; break;
+      case 12: if (!in.u16Value(len, r.snr.lo)) return false; break;
+      case 13: if (!in.u16Value(len, r.snr.hi)) return false; break;
+      case 14: if (!in.u8Value(len, r.snr.flags)) return false; break;
       case 15:
         if (!in.bytesValue(len, &r.path.bytes[0][0], sizeof(r.path.bytes), invalid)) return false;
         break;
       case 16:
         if (!in.bytesValue(len, r.path.len, sizeof(r.path.len), invalid)) return false;
         break;
-      case 17: if (!in.take(&r.path.count, sizeof(r.path.count), len)) return false; break;
-      case 18: if (!in.take(&r.path.pos, sizeof(r.path.pos), len)) return false; break;
-      case 19: if (!in.take(&r.hash_size_mask, sizeof(r.hash_size_mask), len)) return false; break;
-      case 20: if (!in.take(&r.chan_mask, sizeof(r.chan_mask), len)) return false; break;
-      case 21: if (!in.take(&r.chan_hash, sizeof(r.chan_hash), len)) return false; break;
-      case 22: if (!in.take(&r.chan_flags, sizeof(r.chan_flags), len)) return false; break;
+      case 17: if (!in.u8Value(len, r.path.count)) return false; break;
+      case 18: if (!in.u8Value(len, r.path.pos)) return false; break;
+      case 19: if (!in.u8Value(len, r.hash_size_mask)) return false; break;
+      case 20: if (!in.u32Value(len, r.chan_mask)) return false; break;
+      case 21: if (!in.u8Value(len, r.chan_hash)) return false; break;
+      case 22: if (!in.u8Value(len, r.chan_flags)) return false; break;
       case 23: if (!in.stringValue(len, r.sender, sizeof(r.sender), invalid)) return false; break;
       case 24: if (!in.stringValue(len, r.text, sizeof(r.text), invalid)) return false; break;
       case 25: if (!in.stringValue(len, r.regions, sizeof(r.regions), invalid)) return false; break;
-      case 26: if (!in.take(&r.prob, sizeof(r.prob), len)) return false; break;
-      case 27: if (!in.take(&r.throttle, sizeof(r.throttle), len)) return false; break;
+      case 26: if (!in.u8Value(len, r.prob)) return false; break;
+      case 27: if (!in.u16Value(len, r.throttle)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
@@ -1032,23 +1024,16 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   bool badRules = false;
   int nchans = 0;
   int nrules = 0;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) { wholeInvalid = true; break; }
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
-      case 1: {
-        uint8_t v = 0;
-        if (!in.take(&v, sizeof(v), len)) wholeInvalid = true;
-        else {
-          if (v > 1) wholeInvalid = true;
-          enabledLocal = (v != 0);
-        }
+      case 1:
+        if (!in.boolValue(len, enabledLocal, wholeInvalid)) wholeInvalid = true;
         break;
-      }
       case 2: {
         uint16_t v = 0;
-        if (!in.take(&v, sizeof(v), len)) wholeInvalid = true;
+        if (!in.u16Value(len, v)) wholeInvalid = true;
         else {
           advertLocal = v;
           if (v > FILTER_ADVERT_HOURS_MAX) wholeInvalid = true;
@@ -1058,34 +1043,32 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
       case 3: {
         uint32_t childEnd = in.position() + len;
         if (childEnd > endPos) { wholeInvalid = true; break; }
-        FilterChannel localChan;
-        FilterChannel& dst = (apply && !badChans && nchans < FILTER_MAX_CHANNELS)
-                                 ? channels[nchans] : localChan;
+        FilterChannel dst;
         memset(&dst, 0, sizeof(dst));
         bool invalid = false;
         bool okRead = forkReadChannel(in, childEnd, dst, invalid);
         if (!in.skipTo(childEnd)) okRead = false;
         if (!okRead) { wholeInvalid = true; break; }
-        if (!badChans && !invalid && validChannel(&dst)) {
+        if (!badChans && !invalid && validChannel(&dst) && nchans < FILTER_MAX_CHANNELS) {
           mesh::Utils::sha256(&dst.hash, sizeof(dst.hash), dst.secret, dst.secret_len);
+          if (apply) channels[nchans] = dst;
           nchans++;
         } else {
-          badChans = true;
+          badChans = true;   // first invalid or excess element ends the prefix
         }
         break;
       }
       case 4: {
         uint32_t childEnd = in.position() + len;
         if (childEnd > endPos) { wholeInvalid = true; break; }
-        FilterRule localRule;
-        FilterRule& dst = (apply && !badRules && nrules < FILTER_MAX_RULES)
-                              ? rules[nrules] : localRule;
+        FilterRule dst;
         memset(&dst, 0, sizeof(dst));
         bool invalid = false;
         bool okRead = forkReadRule(in, childEnd, dst, invalid);
         if (!in.skipTo(childEnd)) okRead = false;
         if (!okRead) { wholeInvalid = true; break; }
-        if (!badRules && !invalid && validRule(&dst)) {
+        if (!badRules && !invalid && validRule(&dst) && nrules < FILTER_MAX_RULES) {
+          if (apply) rules[nrules] = dst;
           nrules++;
         } else {
           badRules = true;

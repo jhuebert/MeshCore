@@ -327,9 +327,10 @@ void HamMode::save(FILESYSTEM* fs) {
 // 4 tag (string, repeated; slots with holes are compacted on write).
 
 bool HamMode::forkWrite(ForkWriter& out) {
-  if (!out.u8f(1, cfg.enabled)) return false;
-  if (!out.i8f(2, cfg.ham_dbm)) return false;
-  if (!out.strf(3, cfg.callsign, sizeof(cfg.callsign))) return false;
+  if (!out.u8f(1, cfg.enabled) || !out.i8f(2, cfg.ham_dbm) ||
+      !out.strf(3, cfg.callsign, sizeof(cfg.callsign))) {
+    return false;
+  }
   for (int i = 0; i < HAM_MAX_TAGS; i++) {
     if (cfg.tags[i][0] == 0) continue;
     if (!out.strf(4, cfg.tags[i], sizeof(cfg.tags[i]))) return false;
@@ -347,13 +348,12 @@ bool HamMode::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   rec.ham_dbm = (int8_t)HAM_TX_POWER;
   int tagCount = 0;
   bool tooLong = false;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
-      case 1: if (!in.take(&rec.enabled, sizeof(rec.enabled), len)) return false; break;
-      case 2: if (!in.take(&rec.ham_dbm, sizeof(rec.ham_dbm), len)) return false; break;
+      case 1: if (!in.u8Value(len, rec.enabled)) return false; break;
+      case 2: if (!in.i8Value(len, rec.ham_dbm)) return false; break;
       case 3:
         if (!in.stringValue(len, rec.callsign, sizeof(rec.callsign), tooLong)) return false;
         break;

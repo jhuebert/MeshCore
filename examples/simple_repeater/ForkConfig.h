@@ -82,8 +82,8 @@ class MQTTObserver;
 // go: nowhere (measure a message length), a bounded RAM buffer (one
 // composite element), or the config file (with CRC accumulation).
 class ForkWriter {
-  uint32_t count_;
 protected:
+  uint32_t count_;
   virtual bool writeRaw(const uint8_t* data, size_t len) = 0;
 public:
   bool emitRaw(const uint8_t* data, size_t len) {
@@ -103,6 +103,7 @@ public:
     return emitRaw(h, sizeof(h));
   }
   bool u8f(uint16_t id, uint8_t v) { return header(id, 1) && emitRaw(&v, 1); }
+  bool boolf(uint16_t id, bool v) { return u8f(id, v ? 1 : 0); }
   bool i8f(uint16_t id, int8_t v) { return u8f(id, (uint8_t)v); }
   bool u16f(uint16_t id, uint16_t v) { return header(id, 2) && emitRaw((const uint8_t*)&v, 2); }
   bool u32f(uint16_t id, uint32_t v) { return header(id, 4) && emitRaw((const uint8_t*)&v, 4); }
@@ -134,16 +135,14 @@ protected:
 class ForkBufferWriter : public ForkWriter {
   uint8_t* buf_;
   size_t cap_;
-  size_t len_;
 protected:
   bool writeRaw(const uint8_t* data, size_t len) override {
-    if (len > cap_ - len_) return false;
-    memcpy(buf_ + len_, data, len);
-    len_ += len;
+    if (len > cap_ - count_) return false;
+    memcpy(buf_ + count_, data, len);
     return true;
   }
 public:
-  ForkBufferWriter(uint8_t* buf, size_t cap) : buf_(buf), cap_(cap), len_(0) {}
+  ForkBufferWriter(uint8_t* buf, size_t cap) : buf_(buf), cap_(cap) {}
 };
 
 class ForkFileWriter : public ForkWriter {
@@ -172,10 +171,13 @@ class ForkReader {
   uint16_t crc_;
   bool crcOn_;
   bool failed_;
-  bool pump(void* dst, size_t n) {
+  bool pump(void* dst, size_t n, bool eofIsFailure = true) {
     if (failed_) return false;
     if (n == 0) return true;
-    if (file_.read((uint8_t*)dst, n) != n) { failed_ = true; return false; }
+    if (file_.read((uint8_t*)dst, n) != n) {
+      if (eofIsFailure) failed_ = true;
+      return false;
+    }
     pos_ += (uint32_t)n;
     if (crcOn_) crc_ = crc16_ccitt_update(crc_, (const uint8_t*)dst, n);
     return true;
@@ -189,14 +191,7 @@ public:
   void crcEnd() { crcOn_ = false; }
 
   // One byte, for container-level loops. False means EOF (not a failure).
-  bool readByte(uint8_t& b) {
-    uint8_t x;
-    if (file_.read(&x, 1) != 1) return false;
-    pos_++;
-    if (crcOn_) crc_ = crc16_ccitt_update(crc_, &x, 1);
-    b = x;
-    return true;
-  }
+  bool readByte(uint8_t& b) { return pump(&b, 1, false); }
   bool readRaw(void* dst, size_t n) { return pump(dst, n); }
   bool skip(uint32_t n) {
     uint8_t buf[32];
@@ -223,6 +218,14 @@ public:
     if (len > end - pos_) { failed_ = true; return false; }
     return true;
   }
+  // Next field header in a message, for the usual codec loop:
+  //   while (in.nextField(end, id, len)) { switch (id) { ... } }
+  //   if (in.failed()) return false;
+  // False with failed() unset means the message is fully drained.
+  bool nextField(uint32_t end, uint16_t& id, uint16_t& len) {
+    if (position() >= end) return false;
+    return header(id, len, end);
+  }
   // Primitive value of a field: zero-fills dst, reads min(len, dstSize),
   // skips any excess. False only on IO failure or boundary violation.
   bool take(void* dst, size_t dstSize, uint16_t len) {
@@ -230,6 +233,21 @@ public:
     size_t n = len < dstSize ? len : dstSize;
     if (n > 0 && !pump(dst, n)) return false;
     if (len > n) return skip((uint32_t)(len - n));
+    return true;
+  }
+  // Typed primitive values, matching the writer's *f helpers. Each is
+  // exactly take() at the destination's size.
+  bool u8Value(uint16_t len, uint8_t& v) { return take(&v, sizeof(v), len); }
+  bool i8Value(uint16_t len, int8_t& v) { return take(&v, sizeof(v), len); }
+  bool u16Value(uint16_t len, uint16_t& v) { return take(&v, sizeof(v), len); }
+  bool u32Value(uint16_t len, uint32_t& v) { return take(&v, sizeof(v), len); }
+  bool floatValue(uint16_t len, float& v) { return take(&v, sizeof(v), len); }
+  // Bool field (writer boolf): a byte other than 0/1 sets `invalid`.
+  bool boolValue(uint16_t len, bool& v, bool& invalid) {
+    uint8_t b = 0;
+    if (!u8Value(len, b)) return false;
+    v = (b != 0);
+    if (b > 1) invalid = true;
     return true;
   }
   // Byte-array field into a fixed-capacity array. Returns false when the

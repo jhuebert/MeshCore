@@ -313,12 +313,11 @@ struct TinyFeature {
   bool forkWrite(ForkWriter& out) { return out.u32f(1, value); }
   bool forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     uint32_t v = 0;
-    while (in.position() < endPos) {
-      uint16_t id;
-      uint16_t len;
-      if (!in.header(id, len, endPos)) return false;
+    uint16_t id;
+    uint16_t len;
+    while (in.nextField(endPos, id, len)) {
       if (id == 1) {
-        if (!in.take(&v, sizeof(v), len)) return false;
+        if (!in.u32Value(len, v)) return false;
       } else if (!in.skip(len)) {
         return false;
       }
@@ -352,6 +351,33 @@ TEST(ForkConfig, DownstreamFeatureRegistration) {
   fork.save(&f.fs);
   std::string text(f.fs.files["/fork_cfg"].begin(), f.fs.files["/fork_cfg"].end());
   EXPECT_NE(text.find("\x01\x80"), std::string::npos);  // id 0x8001 little-endian
+}
+
+TEST(ForkConfig, ExcessElementsEndPrefixAtCapacity) {
+  std::vector<uint8_t> msg;
+  for (int i = 0; i <= FILTER_MAX_CHANNELS; i++) {
+    std::vector<uint8_t> chan;
+    std::string name = "c" + std::to_string(i);
+    appendField(chan, 1, std::vector<uint8_t>(name.begin(), name.end()));
+    appendField(chan, 2, std::vector<uint8_t>(16, 0));
+    appendField(msg, 3, chan);
+  }
+  for (int i = 0; i <= FILTER_MAX_RULES; i++) {
+    std::vector<uint8_t> rule;
+    appendField(rule, 1, { 1 });
+    appendField(rule, 2, { FILTER_ACT_DROP });
+    appendField(msg, 4, rule);
+  }
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  EXPECT_EQ(f.filter.getNumChannels(), FILTER_MAX_CHANNELS);
+  EXPECT_EQ(f.filter.getNumRules(), FILTER_MAX_RULES);
 }
 
 int main(int argc, char **argv) {

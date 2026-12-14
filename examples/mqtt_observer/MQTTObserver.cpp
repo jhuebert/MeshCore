@@ -240,6 +240,48 @@ bool MQTTObserver::saveConfig() {
 // 1 enabled u8, 2 port u16, 3 server, 4 username, 5 password, 6 audience,
 // 7 topic, 8 token, 9 owner, 10 email; strings).
 
+static bool forkWriteBroker(ForkWriter& out, const MQTTObserverBrokerConfig& b,
+                            uint8_t* scratch, size_t cap) {
+  ForkBufferWriter bw(scratch, cap);
+  if (!bw.u8f(1, b.enabled) || !bw.u16f(2, b.port) ||
+      !bw.strf(3, b.server, sizeof(b.server)) ||
+      !bw.strf(4, b.username, sizeof(b.username)) ||
+      !bw.strf(5, b.password, sizeof(b.password)) ||
+      !bw.strf(6, b.audience, sizeof(b.audience)) ||
+      !bw.strf(7, b.topic, sizeof(b.topic)) ||
+      !bw.strf(8, b.token, sizeof(b.token)) ||
+      !bw.strf(9, b.owner, sizeof(b.owner)) ||
+      !bw.strf(10, b.email, sizeof(b.email))) {
+    return false;
+  }
+  return out.header(13, (uint16_t)bw.count()) && out.emitRaw(scratch, bw.count());
+}
+
+static bool forkReadBroker(ForkReader& in, uint32_t childEnd,
+                           MQTTObserverBrokerConfig& b, bool& valid) {
+  bool brokerOk = true;
+  uint16_t bid;
+  uint16_t blen;
+  while (in.nextField(childEnd, bid, blen)) {
+    switch (bid) {
+      case 1: if (!in.u8Value(blen, b.enabled)) return false; break;
+      case 2: if (!in.u16Value(blen, b.port)) return false; break;
+      case 3: if (!in.stringValue(blen, b.server, sizeof(b.server), brokerOk)) return false; break;
+      case 4: if (!in.stringValue(blen, b.username, sizeof(b.username), brokerOk)) return false; break;
+      case 5: if (!in.stringValue(blen, b.password, sizeof(b.password), brokerOk)) return false; break;
+      case 6: if (!in.stringValue(blen, b.audience, sizeof(b.audience), brokerOk)) return false; break;
+      case 7: if (!in.stringValue(blen, b.topic, sizeof(b.topic), brokerOk)) return false; break;
+      case 8: if (!in.stringValue(blen, b.token, sizeof(b.token), brokerOk)) return false; break;
+      case 9: if (!in.stringValue(blen, b.owner, sizeof(b.owner), brokerOk)) return false; break;
+      case 10: if (!in.stringValue(blen, b.email, sizeof(b.email), brokerOk)) return false; break;
+      default: if (!in.skip(blen)) return false; break;
+    }
+  }
+  if (!in.skipTo(childEnd)) return false;
+  if (!brokerOk) valid = false;
+  return true;
+}
+
 bool MQTTObserver::forkWrite(ForkWriter& out) {
   copyConfig(_io_config);
   const MQTTObserverConfig& c = _io_config;
@@ -257,25 +299,9 @@ bool MQTTObserver::forkWrite(ForkWriter& out) {
     return false;
   }
   for (size_t i = 0; i < MQTT_OBSERVER_CONFIG_BROKER_CAPACITY; i++) {
-    const MQTTObserverBrokerConfig& b = c.brokers[i];
-    // _save_record doubles as the broker scratch buffer (managed mode keeps
-    // the legacy save path, its other user, out of the way).
-    ForkBufferWriter bw(_save_record, sizeof(_save_record));
-    if (!bw.u8f(1, b.enabled) || !bw.u16f(2, b.port) ||
-        !bw.strf(3, b.server, sizeof(b.server)) ||
-        !bw.strf(4, b.username, sizeof(b.username)) ||
-        !bw.strf(5, b.password, sizeof(b.password)) ||
-        !bw.strf(6, b.audience, sizeof(b.audience)) ||
-        !bw.strf(7, b.topic, sizeof(b.topic)) ||
-        !bw.strf(8, b.token, sizeof(b.token)) ||
-        !bw.strf(9, b.owner, sizeof(b.owner)) ||
-        !bw.strf(10, b.email, sizeof(b.email))) {
-      return false;
-    }
-    if (!out.header(13, (uint16_t)bw.count()) ||
-        !out.emitRaw(_save_record, bw.count())) {
-      return false;
-    }
+    // _save_record doubles as broker scratch (managed mode keeps the legacy
+    // save path, its other user, out of the way).
+    if (!forkWriteBroker(out, c.brokers[i], _save_record, sizeof(_save_record))) return false;
   }
   return true;
 }
@@ -285,48 +311,22 @@ bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   MQTTObserverConfig& c = _io_config;
   bool valid = true;
   size_t brokerCount = 0;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
-      case 1:
-        if (!in.take(&c.status_enabled, sizeof(c.status_enabled), len)) return false;
-        break;
-      case 2:
-        if (!in.take(&c.packets_enabled, sizeof(c.packets_enabled), len)) return false;
-        break;
-      case 3:
-        if (!in.take(&c.raw_enabled, sizeof(c.raw_enabled), len)) return false;
-        break;
-      case 4:
-        if (!in.take(&c.rx_enabled, sizeof(c.rx_enabled), len)) return false;
-        break;
-      case 5:
-        if (!in.take(&c.tx_enabled, sizeof(c.tx_enabled), len)) return false;
-        break;
-      case 6:
-        if (!in.take(&c.status_interval_minutes,
-                        sizeof(c.status_interval_minutes), len)) return false;
-        break;
-      case 7:
-        if (!in.take(&c.wifi_power_save, sizeof(c.wifi_power_save), len)) return false;
-        break;
-      case 8:
-        if (!in.stringValue(len, c.wifi_ssid, sizeof(c.wifi_ssid), valid)) return false;
-        break;
-      case 9:
-        if (!in.stringValue(len, c.wifi_password, sizeof(c.wifi_password), valid)) return false;
-        break;
-      case 10:
-        if (!in.stringValue(len, c.iata, sizeof(c.iata), valid)) return false;
-        break;
-      case 11:
-        if (!in.stringValue(len, c.origin, sizeof(c.origin), valid)) return false;
-        break;
-      case 12:
-        if (!in.stringValue(len, c.ntp_server, sizeof(c.ntp_server), valid)) return false;
-        break;
+      case 1: if (!in.u8Value(len, c.status_enabled)) return false; break;
+      case 2: if (!in.u8Value(len, c.packets_enabled)) return false; break;
+      case 3: if (!in.u8Value(len, c.raw_enabled)) return false; break;
+      case 4: if (!in.u8Value(len, c.rx_enabled)) return false; break;
+      case 5: if (!in.u8Value(len, c.tx_enabled)) return false; break;
+      case 6: if (!in.u8Value(len, c.status_interval_minutes)) return false; break;
+      case 7: if (!in.u8Value(len, c.wifi_power_save)) return false; break;
+      case 8: if (!in.stringValue(len, c.wifi_ssid, sizeof(c.wifi_ssid), valid)) return false; break;
+      case 9: if (!in.stringValue(len, c.wifi_password, sizeof(c.wifi_password), valid)) return false; break;
+      case 10: if (!in.stringValue(len, c.iata, sizeof(c.iata), valid)) return false; break;
+      case 11: if (!in.stringValue(len, c.origin, sizeof(c.origin), valid)) return false; break;
+      case 12: if (!in.stringValue(len, c.ntp_server, sizeof(c.ntp_server), valid)) return false; break;
       case 13: {
         uint32_t childEnd = in.position() + len;
         if (childEnd > endPos) return false;
@@ -335,44 +335,7 @@ bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
           if (!in.skipTo(childEnd)) return false;
           break;
         }
-        MQTTObserverBrokerConfig& b = c.brokers[brokerCount];
-        bool brokerOk = true;
-        while (in.position() < childEnd) {
-          uint16_t bid;
-          uint16_t blen;
-          if (!in.header(bid, blen, childEnd)) return false;
-          switch (bid) {
-            case 1: if (!in.take(&b.enabled, sizeof(b.enabled), blen)) return false; break;
-            case 2: if (!in.take(&b.port, sizeof(b.port), blen)) return false; break;
-            case 3:
-              if (!in.stringValue(blen, b.server, sizeof(b.server), brokerOk)) return false;
-              break;
-            case 4:
-              if (!in.stringValue(blen, b.username, sizeof(b.username), brokerOk)) return false;
-              break;
-            case 5:
-              if (!in.stringValue(blen, b.password, sizeof(b.password), brokerOk)) return false;
-              break;
-            case 6:
-              if (!in.stringValue(blen, b.audience, sizeof(b.audience), brokerOk)) return false;
-              break;
-            case 7:
-              if (!in.stringValue(blen, b.topic, sizeof(b.topic), brokerOk)) return false;
-              break;
-            case 8:
-              if (!in.stringValue(blen, b.token, sizeof(b.token), brokerOk)) return false;
-              break;
-            case 9:
-              if (!in.stringValue(blen, b.owner, sizeof(b.owner), brokerOk)) return false;
-              break;
-            case 10:
-              if (!in.stringValue(blen, b.email, sizeof(b.email), brokerOk)) return false;
-              break;
-            default: if (!in.skip(blen)) return false; break;
-          }
-        }
-        if (!in.skipTo(childEnd)) return false;
-        if (!brokerOk) valid = false;
+        if (!forkReadBroker(in, childEnd, c.brokers[brokerCount], valid)) return false;
         brokerCount++;
         break;
       }
@@ -380,13 +343,13 @@ bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     }
   }
   if (in.failed()) return false;
-  if (!valid || !MQTTObserverConfigCodec::valid(_io_config)) {
+  if (!valid || !MQTTObserverConfigCodec::valid(c)) {
     if (apply) forkReset();
     return false;
   }
   if (apply) {
     portENTER_CRITICAL(&_config_mux);
-    _config = _io_config;
+    _config = c;
     portEXIT_CRITICAL(&_config_mux);
     _save_state.reset();
   }

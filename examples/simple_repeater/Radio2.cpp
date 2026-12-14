@@ -607,19 +607,18 @@ bool Radio2::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   rec.policy_primary = RADIO2_ACTION_SAME;
   rec.policy_secondary = RADIO2_ACTION_SAME;
   rec.advert = RADIO2_ADVERT_PRIMARY;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
-      case 1: if (!in.take(&rec.enabled, sizeof(rec.enabled), len)) return false; break;
-      case 2: if (!in.take(&rec.policy_primary, sizeof(rec.policy_primary), len)) return false; break;
-      case 3: if (!in.take(&rec.policy_secondary, sizeof(rec.policy_secondary), len)) return false; break;
-      case 4: if (!in.take(&rec.advert, sizeof(rec.advert), len)) return false; break;
-      case 5: if (!in.take(&rec.sf, sizeof(rec.sf), len)) return false; break;
-      case 6: if (!in.take(&rec.cr, sizeof(rec.cr), len)) return false; break;
-      case 7: if (!in.take(&rec.freq_mhz, sizeof(rec.freq_mhz), len)) return false; break;
-      case 8: if (!in.take(&rec.bw_khz, sizeof(rec.bw_khz), len)) return false; break;
+      case 1: if (!in.u8Value(len, rec.enabled)) return false; break;
+      case 2: if (!in.u8Value(len, rec.policy_primary)) return false; break;
+      case 3: if (!in.u8Value(len, rec.policy_secondary)) return false; break;
+      case 4: if (!in.u8Value(len, rec.advert)) return false; break;
+      case 5: if (!in.u8Value(len, rec.sf)) return false; break;
+      case 6: if (!in.u8Value(len, rec.cr)) return false; break;
+      case 7: if (!in.floatValue(len, rec.freq_mhz)) return false; break;
+      case 8: if (!in.floatValue(len, rec.bw_khz)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
@@ -634,7 +633,6 @@ bool Radio2::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     secondary.bw = rec.bw_khz;
     secondary.sf = rec.sf;
     secondary.cr = rec.cr;
-    save_flag.reset();
   }
   return true;
 }

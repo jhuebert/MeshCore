@@ -536,8 +536,7 @@ void FleetManager::save(FILESYSTEM* fs) {
 // 3 tag (string, repeated in slot order), 4 reply window ms (u32).
 
 bool FleetManager::forkWrite(ForkWriter& out) {
-  if (!out.u8f(1, enabled ? 1 : 0)) return false;
-  if (!out.bytesf(2, psk, psk_len)) return false;
+  if (!out.boolf(1, enabled) || !out.bytesf(2, psk, psk_len)) return false;
   for (int i = 0; i < tag_count; i++) {
     if (!out.strf(3, tags[i], sizeof(tags[i]))) return false;
   }
@@ -545,7 +544,7 @@ bool FleetManager::forkWrite(ForkWriter& out) {
 }
 
 bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
-  uint8_t enabledByte = 0;
+  bool enabledFlag = false;
   uint8_t pskTmp[32] = {};
   uint16_t pskLen = 0;
   char tagTmp[FLEET_MAX_TAGS][FLEET_TAG_LEN + 1] = {};
@@ -553,13 +552,12 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   bool badTags = false;
   uint32_t replyWindow = FLEET_REPLY_WINDOW_MS;
   bool valid = true;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
       case 1:
-        if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false;
+        if (!in.boolValue(len, enabledFlag, valid)) return false;
         break;
       case 2:
         pskLen = len;
@@ -569,17 +567,16 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         if (badTags || tagCount >= FLEET_MAX_TAGS) {
           badTags = true;
           if (!in.skip(len)) return false;
-        } else if (!in.takeString(len, tagTmp[tagCount], sizeof(tagTmp[0]))) {
-          if (in.failed()) return false;
-          badTags = true;   // unterminated or empty slot ends the prefix (load() rule)
-        } else if (len == 0) {
-          badTags = true;
         } else {
-          tagCount++;
+          bool bad = false;
+          if (!in.stringValue(len, tagTmp[tagCount], sizeof(tagTmp[0]), bad)) return false;
+          // An oversize or empty slot ends the prefix (the load() rule).
+          if (bad || len == 0) badTags = true;
+          else tagCount++;
         }
         break;
       case 4:
-        if (!in.take(&replyWindow, sizeof(replyWindow), len)) return false;
+        if (!in.u32Value(len, replyWindow)) return false;
         break;
       default:
         if (!in.skip(len)) return false;
@@ -587,14 +584,14 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     }
   }
   if (in.failed()) return false;
-  if (enabledByte > 1 || (pskLen != 0 && pskLen != 16 && pskLen != 32)) valid = false;
+  if (pskLen != 0 && pskLen != 16 && pskLen != 32) valid = false;
   if (!valid) {
     if (apply) resetToDefaults();
     return false;
   }
   if (apply) {
     resetToDefaults();
-    enabled = (enabledByte == 1);
+    enabled = enabledFlag;
     psk_len = (uint8_t)pskLen;
     memcpy(psk, pskTmp, sizeof(psk));
     chan_hash = 0;

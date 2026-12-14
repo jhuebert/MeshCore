@@ -257,24 +257,23 @@ void ChatBot::load(FILESYSTEM* fs) {
 // psk_len).
 
 bool ChatBot::forkWrite(ForkWriter& out) {
-  return out.u8f(1, enabled ? 1 : 0) &&
+  return out.boolf(1, enabled) &&
          out.strf(2, name, sizeof(name)) &&
          out.bytesf(3, psk, psk_len);
 }
 
 bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
-  uint8_t enabledByte = 0;
+  bool enabledFlag = false;
   char nameTmp[sizeof(name)] = {};
   uint8_t pskTmp[32] = {};
   uint16_t pskLen = 0;
   bool valid = true;
-  while (in.position() < endPos) {
-    uint16_t id;
-    uint16_t len;
-    if (!in.header(id, len, endPos)) return false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
     switch (id) {
       case 1:
-        if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false;
+        if (!in.boolValue(len, enabledFlag, valid)) return false;
         break;
       case 2:
         if (!in.stringValue(len, nameTmp, sizeof(nameTmp), valid)) return false;
@@ -289,14 +288,14 @@ bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     }
   }
   if (in.failed()) return false;
-  if (enabledByte > 1 || (pskLen != 0 && pskLen != 16 && pskLen != 32)) valid = false;
+  if (pskLen != 0 && pskLen != 16 && pskLen != 32) valid = false;
   if (!valid) {
     if (apply) resetToDefaults();
     return false;
   }
   if (apply) {
     resetToDefaults();
-    enabled = (enabledByte == 1);
+    enabled = enabledFlag;
     memcpy(name, nameTmp, sizeof(name));
     psk_len = (uint8_t)pskLen;
     memcpy(psk, pskTmp, sizeof(psk));
