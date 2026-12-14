@@ -429,6 +429,39 @@ TEST(Radio2Timing, SymmetricShares) {
   EXPECT_EQ(t.secondary_visit_us, 61536u);
 }
 
+TEST(Radio2Timing, DisjointIntervalsUseNearestEndpoints) {
+  // LR11x0 capture cost (8 symbols) on an SF8/SF9 pair at 125 kHz: the safe
+  // intervals [capP, boundS] and [capS, boundP] are disjoint but nonempty, so
+  // each visit takes the nearest endpoint of its own interval.
+  {
+    FakeDevice dev;
+    dev.capture = 8.0f;
+    Radio2 r(dev);
+    r.setPrimary(910.525f, 125.0f, 8, 5);
+    ASSERT_EQ(r.setPreset(915.0f, 125.0f, 9, 5), RADIO2_SET_OK);
+
+    Radio2Timing t;
+    ASSERT_TRUE(r.timing(&t));
+    EXPECT_FALSE(t.lossy);
+    EXPECT_EQ(t.primary_visit_us, 24768u);    // secondary bound: top of primary interval
+    EXPECT_EQ(t.secondary_visit_us, 32768u);  // secondary capture: bottom of its interval
+  }
+  {
+    // Same pair swapped: the disjoint direction flips.
+    FakeDevice dev;
+    dev.capture = 8.0f;
+    Radio2 r(dev);
+    r.setPrimary(910.525f, 125.0f, 9, 5);
+    ASSERT_EQ(r.setPreset(915.0f, 125.0f, 8, 5), RADIO2_SET_OK);
+
+    Radio2Timing t;
+    ASSERT_TRUE(r.timing(&t));
+    EXPECT_FALSE(t.lossy);
+    EXPECT_EQ(t.primary_visit_us, 32768u);    // primary capture
+    EXPECT_EQ(t.secondary_visit_us, 24768u);  // primary bound
+  }
+}
+
 // Drive n visit switches through loop(), one per call, advancing mock time
 // far past any visit length. Each switch is one estimator sample.
 void runSwitches(Radio2& r, int n) {
@@ -749,6 +782,39 @@ TEST(Radio2Scheduler, AlternatesProfiles) {
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
   EXPECT_EQ(dev.retunes, 2);
+}
+
+TEST(Radio2Scheduler, VisitAfterSlowRetuneUsesLearnedEstimate) {
+  // The retune that enters a visit is also the sample that moves the
+  // estimate, so the visit just entered must be scheduled from the updated
+  // timing, not the pre-switch one.
+  g_mock_millis = 0;
+  g_mock_micros = 0;
+  FakeDevice dev;
+  dev.switch_us = 20000;   // attacks the estimate to 20000 us on the first switch
+  Radio2 r(dev);
+  r.setPrimary(910.525f, 125.0f, 8, 5);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 8, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_EQ(t.primary_visit_us, 28768u);   // SF8 pair midpoint at the 3 ms cold estimate
+  EXPECT_FALSE(t.lossy);
+
+  g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;   // past the primary visit
+  r.loop(&scheduler_fs, true);                               // switches and learns 20 ms
+  ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_TRUE(t.lossy);                      // 20 ms is past this pair's ceiling
+  EXPECT_EQ(t.secondary_visit_us, 12288u);   // visits clamped at the ceiling
+
+  // Past the clamped visit (13 ms) but well inside the stale 29 ms visit:
+  // the scheduler must already be back on the primary.
+  g_mock_millis += (t.secondary_visit_us + 999) / 1000 + 1;
+  r.loop(&scheduler_fs, true);
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
 }
 
 TEST(Radio2Scheduler, PrimaryInProgressDefers) {

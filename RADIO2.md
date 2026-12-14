@@ -534,7 +534,9 @@ preset a packet arrived on.
 - radio2 saves its settings in its own file, `/radio2_cfg`.
 - The preset, policy, advert setting and enabled flag survive reboots.
 - The learned retune time is RAM only: it resets to the 3 ms default at boot
-  and relearns within seconds of scanning. It is never saved.
+  and adapts as retunes are measured (a slower radio registers on the first
+  retune; a faster one takes a few hundred retunes to release). It is never
+  saved.
 - Saves are staged with a backup; a torn write falls back to the last good copy.
 - `radio2 off` keeps the preset and policy.
 - The RF change is deferred by about two seconds and waits for the outbound

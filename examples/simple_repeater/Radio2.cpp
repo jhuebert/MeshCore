@@ -455,8 +455,11 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
     rx_deadline_ms = 0;
   }
   if (switchTo(other, abort_receive)) {
-    rx_deadline_ms = 0;
-    phase_end_ms = now + usToMs(visitUsFor(t, other));
+    // scheduleFromNow() recomputes timing after the retune just measured
+    // (an upward attack lands on this switch) and starts the visit clock
+    // when the radio actually begins listening on the new preset, matching
+    // the dwell the capture and bound formulas describe.
+    scheduleFromNow();
   } else if (active) {
     phase_end_ms = now + RADIO2_SWITCH_RETRY_MS;
   }

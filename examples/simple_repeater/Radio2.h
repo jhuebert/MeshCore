@@ -54,7 +54,9 @@ struct Radio2Profile {
 struct Radio2Timing {
   // True when the learned retune estimate exceeds this pair's feasibility
   // ceiling: visits are computed at the ceiling and modeled loss is no
-  // longer zero. See Radio2::timing().
+  // longer zero. The bounds below are evaluated at the learned estimate;
+  // the visits at the learned estimate capped at the ceiling.
+  // See Radio2::timing().
   bool lossy;
   uint32_t primary_capture_us;
   uint32_t secondary_capture_us;
