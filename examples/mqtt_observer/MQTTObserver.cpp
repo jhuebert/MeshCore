@@ -282,6 +282,7 @@ bool MQTTObserver::forkWrite(ForkWriter& out) {
 
 bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   MQTTObserverConfigCodec::setDefaults(_io_config);
+  MQTTObserverConfig& c = _io_config;
   bool valid = true;
   size_t brokerCount = 0;
   while (in.position() < endPos) {
@@ -290,56 +291,41 @@ bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     if (!in.header(id, len, endPos)) return false;
     switch (id) {
       case 1:
-        if (!in.take(&_io_config.status_enabled, sizeof(_io_config.status_enabled), len)) return false;
+        if (!in.take(&c.status_enabled, sizeof(c.status_enabled), len)) return false;
         break;
       case 2:
-        if (!in.take(&_io_config.packets_enabled, sizeof(_io_config.packets_enabled), len)) return false;
+        if (!in.take(&c.packets_enabled, sizeof(c.packets_enabled), len)) return false;
         break;
       case 3:
-        if (!in.take(&_io_config.raw_enabled, sizeof(_io_config.raw_enabled), len)) return false;
+        if (!in.take(&c.raw_enabled, sizeof(c.raw_enabled), len)) return false;
         break;
       case 4:
-        if (!in.take(&_io_config.rx_enabled, sizeof(_io_config.rx_enabled), len)) return false;
+        if (!in.take(&c.rx_enabled, sizeof(c.rx_enabled), len)) return false;
         break;
       case 5:
-        if (!in.take(&_io_config.tx_enabled, sizeof(_io_config.tx_enabled), len)) return false;
+        if (!in.take(&c.tx_enabled, sizeof(c.tx_enabled), len)) return false;
         break;
       case 6:
-        if (!in.take(&_io_config.status_interval_minutes,
-                        sizeof(_io_config.status_interval_minutes), len)) return false;
+        if (!in.take(&c.status_interval_minutes,
+                        sizeof(c.status_interval_minutes), len)) return false;
         break;
       case 7:
-        if (!in.take(&_io_config.wifi_power_save, sizeof(_io_config.wifi_power_save), len)) return false;
+        if (!in.take(&c.wifi_power_save, sizeof(c.wifi_power_save), len)) return false;
         break;
       case 8:
-        if (!in.takeString(len, _io_config.wifi_ssid, sizeof(_io_config.wifi_ssid))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.stringValue(len, c.wifi_ssid, sizeof(c.wifi_ssid), valid)) return false;
         break;
       case 9:
-        if (!in.takeString(len, _io_config.wifi_password, sizeof(_io_config.wifi_password))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.stringValue(len, c.wifi_password, sizeof(c.wifi_password), valid)) return false;
         break;
       case 10:
-        if (!in.takeString(len, _io_config.iata, sizeof(_io_config.iata))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.stringValue(len, c.iata, sizeof(c.iata), valid)) return false;
         break;
       case 11:
-        if (!in.takeString(len, _io_config.origin, sizeof(_io_config.origin))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.stringValue(len, c.origin, sizeof(c.origin), valid)) return false;
         break;
       case 12:
-        if (!in.takeString(len, _io_config.ntp_server, sizeof(_io_config.ntp_server))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.stringValue(len, c.ntp_server, sizeof(c.ntp_server), valid)) return false;
         break;
       case 13: {
         uint32_t childEnd = in.position() + len;
@@ -349,7 +335,7 @@ bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
           if (!in.skipTo(childEnd)) return false;
           break;
         }
-        MQTTObserverBrokerConfig& b = _io_config.brokers[brokerCount];
+        MQTTObserverBrokerConfig& b = c.brokers[brokerCount];
         bool brokerOk = true;
         while (in.position() < childEnd) {
           uint16_t bid;
@@ -359,52 +345,28 @@ bool MQTTObserver::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
             case 1: if (!in.take(&b.enabled, sizeof(b.enabled), blen)) return false; break;
             case 2: if (!in.take(&b.port, sizeof(b.port), blen)) return false; break;
             case 3:
-              if (!in.takeString(blen, b.server, sizeof(b.server))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.server, sizeof(b.server), brokerOk)) return false;
               break;
             case 4:
-              if (!in.takeString(blen, b.username, sizeof(b.username))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.username, sizeof(b.username), brokerOk)) return false;
               break;
             case 5:
-              if (!in.takeString(blen, b.password, sizeof(b.password))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.password, sizeof(b.password), brokerOk)) return false;
               break;
             case 6:
-              if (!in.takeString(blen, b.audience, sizeof(b.audience))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.audience, sizeof(b.audience), brokerOk)) return false;
               break;
             case 7:
-              if (!in.takeString(blen, b.topic, sizeof(b.topic))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.topic, sizeof(b.topic), brokerOk)) return false;
               break;
             case 8:
-              if (!in.takeString(blen, b.token, sizeof(b.token))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.token, sizeof(b.token), brokerOk)) return false;
               break;
             case 9:
-              if (!in.takeString(blen, b.owner, sizeof(b.owner))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.owner, sizeof(b.owner), brokerOk)) return false;
               break;
             case 10:
-              if (!in.takeString(blen, b.email, sizeof(b.email))) {
-                if (in.failed()) return false;
-                brokerOk = false;
-              }
+              if (!in.stringValue(blen, b.email, sizeof(b.email), brokerOk)) return false;
               break;
             default: if (!in.skip(blen)) return false; break;
           }

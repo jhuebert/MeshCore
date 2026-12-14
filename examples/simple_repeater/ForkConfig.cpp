@@ -119,62 +119,26 @@ bool ForkConfig::writeContainer(File& f) {
   return true;
 }
 
-// ---------------------------------------------------------------- validate
+// ---------------------------------------------------------------- scan
 
 bool forkValidateFrameCb(File& f, void* ctx) {
-  return ((ForkConfig*)ctx)->validateContainer(f, false);
+  return ((ForkConfig*)ctx)->scanContainer(f, ForkConfig::SCAN_FRAME);
 }
 
 bool forkValidateWritebackCb(File& f, void* ctx) {
-  return ((ForkConfig*)ctx)->validateContainer(f, true);
+  return ((ForkConfig*)ctx)->scanContainer(f, ForkConfig::SCAN_VALIDATE);
 }
 
-// Frame check: magic, field framing, per-field CRCs, clean EOF. With
-// semantic=true each known field is also decoded validate-only (no live
-// state touched), which is the staged save's readback check.
-bool ForkConfig::validateContainer(File& f, bool semantic) {
-  ForkReader in(f);
-  uint8_t magic[4];
-  if (!in.readRaw(magic, 4)) return false;
-  if (memcmp(magic, kForkMagic, 4) != 0) return false;
-  uint16_t id;
-  uint8_t idByte, idHi;
-  while (in.readByte(idByte)) {
-    if (!in.readByte(idHi)) return false;
-    id = (uint16_t)idByte | ((uint16_t)idHi << 8);
-    if (id == 0) return false;
-    uint8_t lb[2];
-    if (!in.readRaw(lb, 2)) return false;
-    uint16_t len = (uint16_t)lb[0] | ((uint16_t)lb[1] << 8);
-    uint32_t end = in.position() + len;
-    in.crcBegin();
-    const ForkCodec* codec = findCodec(id);
-    bool ok = true;
-    if (semantic && codec != NULL) {
-      ok = codec->read(in, end, false, codec->ctx);
-    }
-    if (!in.skipTo(end)) return false;
-    uint16_t want = in.crc();
-    in.crcEnd();
-    uint8_t tb[2];
-    if (!in.readRaw(tb, 2)) return false;
-    uint16_t stored = (uint16_t)tb[0] | ((uint16_t)tb[1] << 8);
-    if (stored != want || !ok) return false;
-  }
-  return !in.failed();
-}
-
-// ---------------------------------------------------------------- load
-
-// Decode a frame-valid container, applying each known field. A field that
-// fails semantically (or a CRC mismatch slipping past the frame check,
-// which cannot happen for a static file) leaves that feature at its reset
+// One framing pass (magic, field headers, lengths, CRC trailers) behind
+// all three container consumers. In SCAN_DECODE a field that fails
+// semantically (or a CRC mismatch slipping past the frame choice, which
+// cannot happen for a static file) leaves only that feature at its reset
 // defaults; other features still load.
-bool ForkConfig::decodeFrom(File& f) {
+bool ForkConfig::scanContainer(File& f, ScanMode mode) {
   ForkReader in(f);
   uint8_t magic[4];
   if (!in.readRaw(magic, 4) || memcmp(magic, kForkMagic, 4) != 0) return false;
-  freeUnknowns();
+  if (mode == SCAN_DECODE) freeUnknowns();
   uint16_t id;
   uint8_t idByte, idHi;
   while (in.readByte(idByte)) {
@@ -190,7 +154,7 @@ bool ForkConfig::decodeFrom(File& f) {
     // rebuilt from id/len below; they are exactly what was read).
     uint8_t* stash = NULL;
     uint32_t stashTotal = (uint32_t)len + 6;
-    if (codec == NULL && len <= FORK_UNKNOWN_MAX_PAYLOAD &&
+    if (mode == SCAN_DECODE && codec == NULL && len <= FORK_UNKNOWN_MAX_PAYLOAD &&
         num_unknowns_ < FORK_UNKNOWN_MAX_FIELDS &&
         unknown_bytes_ + stashTotal <= FORK_UNKNOWN_MAX_TOTAL) {
       stash = (uint8_t*)malloc(stashTotal);
@@ -201,14 +165,10 @@ bool ForkConfig::decodeFrom(File& f) {
     }
     in.crcBegin();
     bool ok = true;
-    if (codec != NULL) {
-      ok = codec->read(in, end, true, codec->ctx);
-      if (!in.skipTo(end)) ok = false;
-    } else if (stash != NULL) {
-      ok = in.readRaw(stash + 4, len);
-    } else {
-      ok = in.skipTo(end);
+    if (mode != SCAN_FRAME && codec != NULL) {
+      ok = codec->read(in, end, mode == SCAN_DECODE, codec->ctx);
     }
+    if (!in.skipTo(end)) ok = false;
     uint16_t want = in.crc();
     in.crcEnd();
     uint8_t tb[2];
@@ -216,6 +176,7 @@ bool ForkConfig::decodeFrom(File& f) {
     uint16_t stored = (uint16_t)tb[0] | ((uint16_t)tb[1] << 8);
     if (stored != want) ok = false;
     if (!ok) {
+      if (mode != SCAN_DECODE) { free(stash); return false; }
       if (codec != NULL) codec->reset(codec->ctx);
       free(stash);
       continue;
@@ -239,7 +200,7 @@ int ForkConfig::loadContainer(FILESYSTEM* fs) {
   if (src == PERSIST_LOAD_NONE) return -1;
   File f = fsOpenRead(fs, path);
   if (!f) return -1;
-  bool ok = decodeFrom(f);
+  bool ok = scanContainer(f, SCAN_DECODE);
   f.close();
   return ok ? (int)src : -1;
 }
@@ -260,23 +221,22 @@ void ForkConfig::begin(FILESYSTEM* fs) {
   loaded_ = true;
   clearAllDirty();
   save_flag_.markDirty();
-  if (saveStaged(fs, FORK_CFG_FILE, forkWriteContainerCb, this,
-                 forkValidateWritebackCb, this, forkValidateFrameCb, this)) {
-    clearAllDirty();
+  if (saveNow(fs)) {
     removeLegacyConfigs(fs);
   } else {
     save_flag_.retryLater();
   }
 }
 
-void ForkConfig::save(FILESYSTEM* fs) {
+bool ForkConfig::saveNow(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, FORK_CFG_FILE, forkWriteContainerCb, this,
                        forkValidateWritebackCb, this, forkValidateFrameCb, this);
-  if (ok) {
-    clearAllDirty();
-  } else {
-    save_flag_.retryLater();
-  }
+  if (ok) clearAllDirty();
+  return ok;
+}
+
+void ForkConfig::save(FILESYSTEM* fs) {
+  if (!saveNow(fs)) save_flag_.retryLater();
 }
 
 void ForkConfig::loop(FILESYSTEM* fs) {

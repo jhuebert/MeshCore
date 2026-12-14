@@ -563,10 +563,7 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         break;
       case 2:
         pskLen = len;
-        if (!in.takeBytes(len, pskTmp, sizeof(pskTmp))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.bytesValue(len, pskTmp, sizeof(pskTmp), valid)) return false;
         break;
       case 3:
         if (badTags || tagCount >= FLEET_MAX_TAGS) {

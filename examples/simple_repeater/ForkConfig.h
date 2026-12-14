@@ -248,6 +248,21 @@ public:
     dst[len] = 0;
     return true;
   }
+  // Checked forms for codec loops: false only on IO failure; a field that
+  // does not fit sets `invalid` (bytes are skipped either way) so the
+  // caller can mark its record invalid and keep draining the message.
+  bool bytesValue(uint16_t len, uint8_t* dst, size_t cap, bool& invalid) {
+    if (takeBytes(len, dst, cap)) return true;
+    if (failed()) return false;
+    invalid = true;
+    return true;
+  }
+  bool stringValue(uint16_t len, char* dst, size_t cap, bool& invalid) {
+    if (takeString(len, dst, cap)) return true;
+    if (failed()) return false;
+    invalid = true;
+    return true;
+  }
 };
 
 // ---------------------------------------------------------------- container
@@ -295,7 +310,8 @@ public:
   // Extension point for downstream forks: register a feature object that
   // implements forkWrite/forkRead/forkReset/forkDirty/forkClearDirty/
   // setForkManaged (BatteryGate is the smallest template to copy). Call
-  // before begin(). Allocate ids from 0x8000 upward (see header comment):
+  // before begin(). The store holds at most 12 registered codecs total.
+  // Allocate ids from 0x8000 upward (see header comment):
   //   fork.addFeature(0x8001, myFeature);
   // Adding a field to an existing feature needs no registration: pick the
   // next unused id in that message scope, add one write line and one read
@@ -346,13 +362,19 @@ private:
   void clearAllDirty();
   const ForkCodec* findCodec(uint16_t id) const;
   bool writeContainer(File& f);
-  bool validateContainer(File& f, bool semantic);
+  bool saveNow(FILESYSTEM* fs);
+  // One framing pass for validation and loading. SCAN_FRAME checks
+  // framing and CRCs only; SCAN_VALIDATE also decodes known fields
+  // validate-only and fails on any invalid field; SCAN_DECODE applies
+  // fields, resetting individual features that fail, and captures
+  // unknown top-level fields into the stash.
+  enum ScanMode { SCAN_FRAME, SCAN_VALIDATE, SCAN_DECODE };
+  bool scanContainer(File& f, ScanMode mode);
   friend bool forkWriteContainerCb(File& f, void* ctx);
   friend bool forkValidateFrameCb(File& f, void* ctx);
   friend bool forkValidateWritebackCb(File& f, void* ctx);
   // Returns the load source, or -1 when nothing usable was decoded.
   int loadContainer(FILESYSTEM* fs);
-  bool decodeFrom(File& f);
   void freeUnknowns();
 };
 

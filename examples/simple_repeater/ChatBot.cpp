@@ -277,17 +277,11 @@ bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         if (!in.take(&enabledByte, sizeof(enabledByte), len)) return false;
         break;
       case 2:
-        if (!in.takeString(len, nameTmp, sizeof(nameTmp))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.stringValue(len, nameTmp, sizeof(nameTmp), valid)) return false;
         break;
       case 3:
         pskLen = len;
-        if (!in.takeBytes(len, pskTmp, sizeof(pskTmp))) {
-          if (in.failed()) return false;
-          valid = false;
-        }
+        if (!in.bytesValue(len, pskTmp, sizeof(pskTmp), valid)) return false;
         break;
       default:
         if (!in.skip(len)) return false;

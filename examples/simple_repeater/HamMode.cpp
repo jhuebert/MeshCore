@@ -355,18 +355,14 @@ bool HamMode::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
       case 1: if (!in.take(&rec.enabled, sizeof(rec.enabled), len)) return false; break;
       case 2: if (!in.take(&rec.ham_dbm, sizeof(rec.ham_dbm), len)) return false; break;
       case 3:
-        if (!in.takeString(len, rec.callsign, sizeof(rec.callsign))) {
-          if (in.failed()) return false;
-          tooLong = true;
-        }
+        if (!in.stringValue(len, rec.callsign, sizeof(rec.callsign), tooLong)) return false;
         break;
       case 4:
         if (tagCount >= HAM_MAX_TAGS) {
           if (!in.skip(len)) return false;
           tooLong = true;
-        } else if (!in.takeString(len, rec.tags[tagCount], sizeof(rec.tags[0]))) {
-          if (in.failed()) return false;
-          tooLong = true;
+        } else if (!in.stringValue(len, rec.tags[tagCount], sizeof(rec.tags[0]), tooLong)) {
+          return false;
         } else {
           tagCount++;
         }

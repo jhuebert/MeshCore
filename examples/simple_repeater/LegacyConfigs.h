@@ -24,7 +24,7 @@ class HamMode;
 // MQTTObserver::begin() before ForkConfig::begin() runs, so it needs no
 // importer here. FilterRules::begin() always runs so a fresh node gets the
 // Public channel provision exactly as before.
-bool importLegacyConfigs(FILESYSTEM* fs, FilterRules& filter, BatteryGate& batt,
+void importLegacyConfigs(FILESYSTEM* fs, FilterRules& filter, BatteryGate& batt,
                          FleetManager& fleet, ChatBot& bot, MeshClockSync& clock,
                          Radio2& radio2, HamMode& ham);
 

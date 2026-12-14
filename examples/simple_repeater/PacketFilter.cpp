@@ -961,22 +961,12 @@ static bool forkReadChannel(ForkReader& in, uint32_t end, FilterChannel& c, bool
     uint16_t len;
     if (!in.header(id, len, end)) return false;
     switch (id) {
-      case 1:
-        if (!in.takeString(len, c.name, sizeof(c.name))) {
-          if (in.failed()) return false;
-          invalid = true;
-        }
-        break;
+      case 1: if (!in.stringValue(len, c.name, sizeof(c.name), invalid)) return false; break;
       case 2:
         secretLen = len;
-        if (!in.takeBytes(len, c.secret, sizeof(c.secret))) {
-          if (in.failed()) return false;
-          invalid = true;
-        }
+        if (!in.bytesValue(len, c.secret, sizeof(c.secret), invalid)) return false;
         break;
-      default:
-        if (!in.skip(len)) return false;
-        break;
+      default: if (!in.skip(len)) return false; break;
     }
   }
   if (secretLen == 16 || secretLen == 32) c.secret_len = (uint8_t)secretLen;
@@ -990,62 +980,44 @@ static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& inva
     uint16_t len;
     if (!in.header(id, len, end)) return false;
     switch (id) {
-      case 1: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false;
-                r.enabled = (v != 0); if (v > 1) invalid = true; break; }
-      case 2: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.action = v; break; }
-      case 3: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.type_mask = v; break; }
-      case 4: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.type_mask_hi = v; break; }
-      case 5: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.route_mask = v; break; }
-      case 6: { uint16_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.hops.lo = v; break; }
-      case 7: { uint16_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.hops.hi = v; break; }
-      case 8: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.hops.flags = v; break; }
-      case 9: { uint16_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.len.lo = v; break; }
-      case 10: { uint16_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.len.hi = v; break; }
-      case 11: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.len.flags = v; break; }
-      case 12: { uint16_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.snr.lo = v; break; }
-      case 13: { uint16_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.snr.hi = v; break; }
-      case 14: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.snr.flags = v; break; }
+      case 1: {
+        uint8_t v = 0;
+        if (!in.take(&v, sizeof(v), len)) return false;
+        r.enabled = (v != 0);
+        if (v > 1) invalid = true;
+        break;
+      }
+      case 2: if (!in.take(&r.action, sizeof(r.action), len)) return false; break;
+      case 3: if (!in.take(&r.type_mask, sizeof(r.type_mask), len)) return false; break;
+      case 4: if (!in.take(&r.type_mask_hi, sizeof(r.type_mask_hi), len)) return false; break;
+      case 5: if (!in.take(&r.route_mask, sizeof(r.route_mask), len)) return false; break;
+      case 6: if (!in.take(&r.hops.lo, sizeof(r.hops.lo), len)) return false; break;
+      case 7: if (!in.take(&r.hops.hi, sizeof(r.hops.hi), len)) return false; break;
+      case 8: if (!in.take(&r.hops.flags, sizeof(r.hops.flags), len)) return false; break;
+      case 9: if (!in.take(&r.len.lo, sizeof(r.len.lo), len)) return false; break;
+      case 10: if (!in.take(&r.len.hi, sizeof(r.len.hi), len)) return false; break;
+      case 11: if (!in.take(&r.len.flags, sizeof(r.len.flags), len)) return false; break;
+      case 12: if (!in.take(&r.snr.lo, sizeof(r.snr.lo), len)) return false; break;
+      case 13: if (!in.take(&r.snr.hi, sizeof(r.snr.hi), len)) return false; break;
+      case 14: if (!in.take(&r.snr.flags, sizeof(r.snr.flags), len)) return false; break;
       case 15:
-        if (!in.takeBytes(len, &r.path.bytes[0][0], sizeof(r.path.bytes))) {
-          if (in.failed()) return false;
-          invalid = true;
-        }
+        if (!in.bytesValue(len, &r.path.bytes[0][0], sizeof(r.path.bytes), invalid)) return false;
         break;
       case 16:
-        if (!in.takeBytes(len, r.path.len, sizeof(r.path.len))) {
-          if (in.failed()) return false;
-          invalid = true;
-        }
+        if (!in.bytesValue(len, r.path.len, sizeof(r.path.len), invalid)) return false;
         break;
-      case 17: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.path.count = v; break; }
-      case 18: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.path.pos = v; break; }
-      case 19: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.hash_size_mask = v; break; }
-      case 20: { uint32_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.chan_mask = v; break; }
-      case 21: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.chan_hash = v; break; }
-      case 22: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.chan_flags = v; break; }
-      case 23:
-        if (!in.takeString(len, r.sender, sizeof(r.sender))) {
-          if (in.failed()) return false;
-          invalid = true;
-        }
-        break;
-      case 24:
-        if (!in.takeString(len, r.text, sizeof(r.text))) {
-          if (in.failed()) return false;
-          invalid = true;
-        }
-        break;
-      case 25:
-        if (!in.takeString(len, r.regions, sizeof(r.regions))) {
-          if (in.failed()) return false;
-          invalid = true;
-        }
-        break;
-      case 26: { uint8_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.prob = v; break; }
-      case 27: { uint16_t v = 0; if (!in.take(&v, sizeof(v), len)) return false; r.throttle = v; break; }
-      default:
-        if (!in.skip(len)) return false;
-        break;
+      case 17: if (!in.take(&r.path.count, sizeof(r.path.count), len)) return false; break;
+      case 18: if (!in.take(&r.path.pos, sizeof(r.path.pos), len)) return false; break;
+      case 19: if (!in.take(&r.hash_size_mask, sizeof(r.hash_size_mask), len)) return false; break;
+      case 20: if (!in.take(&r.chan_mask, sizeof(r.chan_mask), len)) return false; break;
+      case 21: if (!in.take(&r.chan_hash, sizeof(r.chan_hash), len)) return false; break;
+      case 22: if (!in.take(&r.chan_flags, sizeof(r.chan_flags), len)) return false; break;
+      case 23: if (!in.stringValue(len, r.sender, sizeof(r.sender), invalid)) return false; break;
+      case 24: if (!in.stringValue(len, r.text, sizeof(r.text), invalid)) return false; break;
+      case 25: if (!in.stringValue(len, r.regions, sizeof(r.regions), invalid)) return false; break;
+      case 26: if (!in.take(&r.prob, sizeof(r.prob), len)) return false; break;
+      case 27: if (!in.take(&r.throttle, sizeof(r.throttle), len)) return false; break;
+      default: if (!in.skip(len)) return false; break;
     }
   }
   return !in.failed();
