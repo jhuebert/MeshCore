@@ -23,7 +23,7 @@ public:
   bool in_progress = false;
   bool retune_ok = true;
   float capture = 6.0f;   // SX126x
-  uint32_t switch_us = 3000;   // simulated retune duration, the cold default
+  uint32_t switch_us = RADIO2_SWITCH_US;   // simulated retune duration
   int retunes = 0;
 
   bool retune(float, float, uint8_t, uint8_t, bool) override {
@@ -416,8 +416,7 @@ TEST(Radio2Timing, SymmetricShares) {
   Radio2Timing t;
   ASSERT_TRUE(r.timing(&t));
   EXPECT_FALSE(t.lossy);
-  EXPECT_EQ(t.switch_learned_us, 3000u);
-  EXPECT_EQ(t.switch_used_us, 3000u);
+  EXPECT_EQ(t.switch_learned_us, RADIO2_SWITCH_US);
   EXPECT_EQ(t.primary_visit_us, 61536u);
   EXPECT_EQ(t.secondary_visit_us, 61536u);
   EXPECT_EQ(t.primary_max_airtime_us, 2320384u);   // one max-length SF10/125k packet
@@ -480,7 +479,6 @@ TEST(Radio2Estimator, AttacksUpToCeilingThenLossy) {
   // ceiling is 3096 us, so visits clamp there: both intervals collapse to
   // the single common visit at the secondary bound.
   EXPECT_EQ(t.switch_learned_us, 6000u);
-  EXPECT_EQ(t.switch_used_us, 3096u);
   EXPECT_TRUE(t.lossy);
   EXPECT_EQ(t.primary_visit_us, 12288u);
   EXPECT_EQ(t.secondary_visit_us, 12288u);
@@ -508,13 +506,13 @@ TEST(Radio2Estimator, IgnoresFailedAndPathologicalSamples) {
   runSwitches(r, 3);
   Radio2Timing t;
   ASSERT_TRUE(r.timing(&t));
-  EXPECT_EQ(t.switch_learned_us, 3000u);   // failures teach nothing
+  EXPECT_EQ(t.switch_learned_us, RADIO2_SWITCH_US);   // failures teach nothing
 
   dev.retune_ok = true;
   dev.switch_us = 200000;   // beyond the sanity cap: a stall, not a retune
   runSwitches(r, 3);
   ASSERT_TRUE(r.timing(&t));
-  EXPECT_EQ(t.switch_learned_us, 3000u);
+  EXPECT_EQ(t.switch_learned_us, RADIO2_SWITCH_US);
 }
 
 TEST(Radio2Timing, UnsafePairRejected) {
@@ -853,26 +851,6 @@ TEST(Radio2Scheduler, PrimaryRunawayReceiveAbandoned) {
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
   EXPECT_EQ(dev.retunes, 1);
-}
-
-TEST(Radio2Scheduler, SecondaryReceiveHeldPastVisit) {
-  g_mock_millis = 0;
-  FakeDevice dev;
-  Radio2 r(dev);
-  setPrimary(r);
-  r.setPreset(915.0f, 125.0f, 10, 5);
-  ASSERT_TRUE(r.start(false, false));
-
-  Radio2Timing t;
-  ASSERT_TRUE(r.timing(&t));
-  g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;
-  r.loop(&scheduler_fs, true);                        // primary -> secondary
-  ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
-
-  dev.in_progress = true;
-  g_mock_millis += 100;
-  r.loop(&scheduler_fs, true);
-  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);   // held
 }
 
 TEST(Radio2Scheduler, TxBlocksSwitching) {

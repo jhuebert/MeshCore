@@ -68,17 +68,23 @@ static int32_t toUsSigned(float v) {
   return (int32_t)(v >= 0.0f ? v + 0.5f : v - 0.5f);
 }
 
+static uint32_t preambleSymbols(const Radio2Profile& p) {
+  return p.sf <= 8 ? 32 : 16;   // mirrors RadioLibWrapper::preambleLengthForSF()
+}
+
+static float symbolUs(const Radio2Profile& p) {
+  return ((float)(1UL << p.sf) * 1000.0f) / p.bw;
+}
+
 // Visit bounds: a capture window is long enough to latch the sender's preamble,
 // and the opposite visit is short enough that the preamble survives to the next
-// visit. The preamble length mirrors RadioLibWrapper::preambleLengthForSF().
-// The bound is signed and evaluated at the given retune estimate.
+// visit. The bound is signed and evaluated at the given retune estimate.
 static void profileTiming(const Radio2Profile& p, float capture_symbols,
                           uint32_t switch_us, uint32_t* capture_us,
                           int32_t* bound_us) {
-  uint32_t preamble_symbols = p.sf <= 8 ? 32 : 16;
-  float symbol_us = ((float)(1UL << p.sf) * 1000.0f) / p.bw;
+  float symbol_us = symbolUs(p);
   float capture = capture_symbols * symbol_us;
-  float bound = ((float)preamble_symbols - capture_symbols) * symbol_us
+  float bound = ((float)preambleSymbols(p) - capture_symbols) * symbol_us
                 - 2.0f * (float)switch_us - (float)RADIO2_LOOP_MARGIN_US;
   *capture_us = toUs(capture);
   *bound_us = toUsSigned(bound);
@@ -89,15 +95,17 @@ static uint32_t usToMs(uint32_t us) { return (us + 999) / 1000; }
 
 // Floor division by two for possibly negative values (ceiling arithmetic).
 static int32_t halfFloor(int32_t v) {
-  return v >= 0 ? v / 2 : -((int32_t)(-(int64_t)v + 1) / 2);
+  int64_t x = v;
+  return (int32_t)(x >= 0 ? x / 2 : -((-x + 1) / 2));
 }
 
 // Symmetric visit lengths. Each visit must lie in its safe interval: at
-// least its own capture time, at most the other preset's bound. When a
-// common visit fits both intervals, both visits take the overlap midpoint,
-// balancing margin above capture against margin below the tighter bound.
-// When the intervals are disjoint, each visit takes the nearest endpoint,
-// the closest duty split that keeps both visits inside their intervals.
+// least its own capture time, at most the other preset's bound. Callers
+// guarantee both intervals are nonempty. When a common visit fits both
+// intervals, both visits take the overlap midpoint, balancing margin above
+// capture against margin below the tighter bound. When the intervals are
+// disjoint, each visit takes the nearest endpoint, the closest duty split
+// that keeps both visits inside their intervals.
 static void symmetricVisits(uint32_t primary_capture_us,
                             uint32_t secondary_capture_us,
                             int32_t primary_bound_us,
@@ -131,14 +139,18 @@ static void symmetricVisits(uint32_t primary_capture_us,
 // for SF11/12, which over-estimates rather than under-estimates the bound.
 static uint32_t profileMaxAirtimeUs(const Radio2Profile& p) {
   static constexpr uint32_t kMaxOnAirBytes = MAX_PACKET_PAYLOAD + MAX_PATH_SIZE + 6;
-  uint32_t preamble_symbols = p.sf <= 8 ? 32 : 16;
-  float symbol_us = ((float)(1UL << p.sf) * 1000.0f) / p.bw;
+  float symbol_us = symbolUs(p);
   uint32_t de = p.sf >= 11 ? 1 : 0;
   float num = 8.0f * (float)kMaxOnAirBytes - 4.0f * (float)p.sf + 28.0f + 16.0f;
   float den = 4.0f * (float)(p.sf - 2 * de);
   uint32_t payload_symbols = 8 + (uint32_t)ceilf(num / den) * (uint32_t)p.cr;
-  float symbols = (float)preamble_symbols + 4.25f + (float)payload_symbols;
+  float symbols = (float)preambleSymbols(p) + 4.25f + (float)payload_symbols;
   return toUs(symbols * symbol_us);
+}
+
+static uint32_t visitUsFor(const Radio2Timing& t, uint8_t profile) {
+  return profile == RADIO_PROFILE_SECONDARY ? t.secondary_visit_us
+                                            : t.primary_visit_us;
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -304,7 +316,6 @@ bool Radio2::timing(Radio2Timing* out) const {
   // learned slower than this pair wants keeps scanning at the ceiling
   // (lossy) instead of oscillating in and out of conflict=timing.
   uint32_t used = (int32_t)switch_est_us > ceiling ? (uint32_t)ceiling : switch_est_us;
-  out->switch_used_us = used;
   int32_t round_up = 2 * ((int32_t)switch_est_us - (int32_t)used);
   symmetricVisits(out->primary_capture_us, out->secondary_capture_us,
                   primary_bound_l + round_up, secondary_bound_l + round_up,
@@ -338,8 +349,7 @@ void Radio2::scheduleFromNow() {
   Radio2Timing t;
   if (!timing(&t)) return;
   rx_deadline_ms = 0;
-  phase_end_ms = millis() + usToMs(current == RADIO_PROFILE_SECONDARY
-                                   ? t.secondary_visit_us : t.primary_visit_us);
+  phase_end_ms = millis() + usToMs(visitUsFor(t, current));
 }
 
 bool Radio2::switchTo(uint8_t profile, bool abort_receive, bool force) {
@@ -428,8 +438,7 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
   // preamble on noise) from holding the other preset indefinitely.
   const uint8_t other = current == RADIO_PROFILE_SECONDARY
                             ? RADIO_PROFILE_PRIMARY : RADIO_PROFILE_SECONDARY;
-  const uint32_t other_visit_us = other == RADIO_PROFILE_SECONDARY
-                                      ? t.secondary_visit_us : t.primary_visit_us;
+  bool abort_receive = false;
   if (device.isReceiveInProgress()) {
     if (rx_deadline_ms == 0) {
       uint32_t max_airtime_us = current == RADIO_PROFILE_SECONDARY
@@ -441,17 +450,13 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
       phase_end_ms = now + 1;
       return;
     }
-    if (switchTo(other, true)) {
-      rx_deadline_ms = 0;
-      phase_end_ms = now + usToMs(other_visit_us);
-    } else if (active) {
-      phase_end_ms = now + RADIO2_SWITCH_RETRY_MS;
-    }
-    return;
+    abort_receive = true;   // deadline passed: abandon the stuck receive
+  } else {
+    rx_deadline_ms = 0;
   }
-  rx_deadline_ms = 0;
-  if (switchTo(other, false)) {
-    phase_end_ms = now + usToMs(other_visit_us);
+  if (switchTo(other, abort_receive)) {
+    rx_deadline_ms = 0;
+    phase_end_ms = now + usToMs(visitUsFor(t, other));
   } else if (active) {
     phase_end_ms = now + RADIO2_SWITCH_RETRY_MS;
   }

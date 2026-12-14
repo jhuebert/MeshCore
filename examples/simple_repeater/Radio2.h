@@ -63,7 +63,6 @@ struct Radio2Timing {
   uint32_t primary_visit_us;
   uint32_t secondary_visit_us;
   uint32_t switch_learned_us;   // estimate measured on this node, RAM only
-  uint32_t switch_used_us;      // learned estimate capped at the pair ceiling
   // Longest packet each preset can carry. Once a receive has started, the
   // scheduler lets it finish for at most this long, so one packet (not an
   // arbitrary stuck receive) can hold the other preset waiting.
