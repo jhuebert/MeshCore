@@ -62,11 +62,12 @@ static uint32_t clockAbsDiff(uint32_t a, uint32_t b) {
   return delta < 0 ? 0u - d : d;
 }
 
-// Mesh decision math over predicted "now" candidates: median (not mean, so
-// a minority of wrong clocks cannot drag the result), inlier count (answers
-// "is there a cluster?" without a standard deviation an extreme value would
-// inflate) and the min/max/median deltas against the node clock. The batch
-// lifecycle stays with the caller (mesh fills to slots).
+// Mesh decision math over each sample's predicted "now" (local_now plus its
+// recorded offset): median (not mean, so a minority of wrong clocks cannot
+// drag the result), inlier count (answers "is there a cluster?" without a
+// standard deviation an extreme value would inflate) and the min/max/median
+// deltas against the node clock. The batch lifecycle stays with the caller
+// (mesh fills to slots).
 struct MeshClockEval {
   uint32_t median;
   int inliers;
@@ -75,10 +76,10 @@ struct MeshClockEval {
   int32_t max_delta;
 };
 
-static void evalCandidates(const uint32_t* cand, int n, uint32_t local_now,
+static void evalCandidates(const MeshClockSample* samples, int n, uint32_t local_now,
                            uint16_t tolerance, MeshClockEval& out) {
   uint32_t sorted[MESHCLOCK_SLOTS];
-  memcpy(sorted, cand, n * sizeof(uint32_t));
+  for (int i = 0; i < n; i++) sorted[i] = local_now + samples[i].offset;
   for (int i = 1; i < n; i++) {   // small insertion sort
     uint32_t v = sorted[i];
     int j = i - 1;
@@ -88,12 +89,12 @@ static void evalCandidates(const uint32_t* cand, int n, uint32_t local_now,
   out.median = sorted[n / 2];   // odd count: the middle value; even: the upper-middle
 
   out.inliers = 0;
-  out.min_delta = (int32_t)(cand[0] - local_now);
+  out.min_delta = (int32_t)(sorted[0] - local_now);
   out.max_delta = out.min_delta;
   for (int i = 0; i < n; i++) {
-    const uint32_t d = cand[i] > out.median ? cand[i] - out.median : out.median - cand[i];
+    const uint32_t d = sorted[i] > out.median ? sorted[i] - out.median : out.median - sorted[i];
     if (d <= tolerance) out.inliers++;
-    const int32_t delta = (int32_t)(cand[i] - local_now);   // exact within ±68 years
+    const int32_t delta = (int32_t)(sorted[i] - local_now);   // exact within ±68 years
     if (delta < out.min_delta) out.min_delta = delta;
     if (delta > out.max_delta) out.max_delta = delta;
   }
@@ -106,15 +107,12 @@ static void evalCandidates(const uint32_t* cand, int n, uint32_t local_now,
 void MeshClockSync::reset() {
   memset(samples, 0, sizeof(samples));
   memset(trusted_keys, 0, sizeof(trusted_keys));
-  memset(replay_high, 0, sizeof(replay_high));
-  memset(replay_heard, 0, sizeof(replay_heard));
   count = 0;
   enabled = false;
   mode = MODE_MESH;
   timeout_hours = MESHCLOCK_TIMEOUT_HOURS;
   trusted_count = 0;
-  src_state = SRC_MESH;
-  last_trusted_mono = 0;
+  resetTrusted();   // empty replay guard, mesh source state
   slots = MESHCLOCK_SLOTS;
   min_agree = MESHCLOCK_MIN_AGREE;
   tolerance = MESHCLOCK_TOLERANCE_SECS;
@@ -204,9 +202,7 @@ bool MeshClockSync::setTimeoutHours(uint16_t hours) {
 }
 
 bool MeshClockSync::addTrustedKey(const uint8_t* key) {
-  for (int i = 0; i < trusted_count; i++) {
-    if (memcmp(trusted_keys[i], key, PUB_KEY_SIZE) == 0) return false;   // duplicate
-  }
+  if (trustedIndex(key) >= 0) return false;   // duplicate
   if (trusted_count >= MESHCLOCK_TRUSTED_MAX) return false;   // full
   memcpy(trusted_keys[trusted_count], key, PUB_KEY_SIZE);
   trusted_count++;
@@ -235,12 +231,16 @@ void MeshClockSync::clearTrustedKeys() {
   markDirty();
 }
 
-int MeshClockSync::findTrustedKey(const uint8_t* pub_key) const {
-  if (mode == MODE_MESH) return -1;   // the list only matters in trusted/auto
+int MeshClockSync::trustedIndex(const uint8_t* key) const {
   for (int i = 0; i < trusted_count; i++) {
-    if (memcmp(trusted_keys[i], pub_key, PUB_KEY_SIZE) == 0) return i;
+    if (memcmp(trusted_keys[i], key, PUB_KEY_SIZE) == 0) return i;
   }
   return -1;
+}
+
+int MeshClockSync::findTrustedKey(const uint8_t* pub_key) const {
+  if (mode == MODE_MESH) return -1;   // the list only matters in trusted/auto
+  return trustedIndex(pub_key);
 }
 
 // ---------------------------------------------------------------- collection
@@ -275,15 +275,7 @@ void MeshClockSync::onAdvert(uint32_t advert_ts, const uint8_t* pub_key, uint32_
     // agree within it never thrash the clock; the latest trusted advert
     // heard wins when they do not. A trusted advert never seeds the mesh
     // batch: a pinned key is on the trusted path only.
-    last_delta = (int32_t)(advert_ts - local_now);   // wraps like the RTC
-    if (clockAbsDiff(advert_ts, local_now) <= min_diff) {
-      last_result = IN_SYNC;
-    } else if (set_fn == NULL) {
-      return;   // no clock service wired: nothing to claim
-    } else {
-      set_fn(set_ctx, advert_ts);
-      last_result = SET_CLOCK;
-    }
+    if (!decideStep(advert_ts, local_now)) return;   // no clock service wired: nothing claimed
     src_state = SRC_TRUSTED;
     clear();   // samples gathered under the old clock must not decide later
     return;
@@ -308,17 +300,31 @@ void MeshClockSync::onAdvert(uint32_t advert_ts, const uint8_t* pub_key, uint32_
 
 // ---------------------------------------------------------------- decision
 
-void MeshClockSync::evaluate(uint32_t local_now, bool allow_step) {
-  // Reconstruct each source's predicted current UTC: local_now + offset. Because
-  // the local clock advances at ~real rate even while wrong, local_now now minus
-  // local_now at receipt equals the real elapsed time, so every sample predicts
-  // the same "now", samples taken hours apart still cluster. That is why no
-  // per-sample uptime and no collection window are needed.
-  uint32_t cand[MESHCLOCK_SLOTS];
-  for (int i = 0; i < count; i++) cand[i] = local_now + samples[i].offset;
+bool MeshClockSync::decideStep(uint32_t decided, uint32_t local_now) {
+  // Deadband vs the node's own clock: a difference of min_diff or less is in
+  // sync (the knob is the minimum difference that counts as out of sync, and
+  // MESHCLOCK.md says "within 60 s" for the default). The delta is recorded
+  // either way; last_result is claimed only when there is a clock service
+  // to carry a step out (an in-sync verdict needs none).
+  last_delta = (int32_t)(decided - local_now);   // wraps like the RTC
+  if (clockAbsDiff(decided, local_now) <= min_diff) {
+    last_result = IN_SYNC;
+    return true;
+  }
+  if (set_fn == NULL) return false;
+  set_fn(set_ctx, decided);
+  last_result = SET_CLOCK;
+  return true;
+}
 
+void MeshClockSync::evaluate(uint32_t local_now, bool allow_step) {
+  // Each sample predicts the current UTC as local_now + its offset. Because
+  // the local clock advances at ~real rate even while wrong, local_now now
+  // minus local_now at receipt equals the real elapsed time, so every sample
+  // predicts the same "now" and samples taken hours apart still cluster.
+  // That is why no per-sample uptime and no collection window are needed.
   MeshClockEval ev;
-  evalCandidates(cand, count, local_now, tolerance, ev);
+  evalCandidates(samples, count, local_now, tolerance, ev);
 
   // Recorded on every evaluation, before the floor and quorum gates, so the
   // stats command shows the batch that just failed as well as the one that
@@ -329,38 +335,16 @@ void MeshClockSync::evaluate(uint32_t local_now, bool allow_step) {
   stats_max_delta = ev.max_delta;
   stats_inliers = ev.inliers;
 
-  if (!allow_step) {   // silent batch while trusted is primary: stats only
-    clear();
-    return;
+  if (allow_step) {
+    // No consensus: not enough agreeing sources (the median itself also gets
+    // the defensive floor check).
+    if ((int32_t)(ev.median - buildFloor()) < 0 || ev.inliers < min_agree) {
+      last_result = NO_CONSENSUS;
+    } else {
+      decideStep(ev.median, local_now);
+    }
   }
-
-  // No consensus: not enough agreeing sources (the median itself also gets
-  // the defensive floor check). The batch is dropped either way.
-  if ((int32_t)(ev.median - buildFloor()) < 0 || ev.inliers < min_agree) {
-    last_result = NO_CONSENSUS;
-    clear();
-    return;
-  }
-
-  // deadband vs the node's own clock: a difference of min_diff or less is in
-  // sync (the knob is the minimum difference that counts as out of sync, and
-  // MESHCLOCK.md says "within 60 s" for the default)
-  last_delta = ev.median_delta;
-  if (clockAbsDiff(ev.median, local_now) <= min_diff) {
-    last_result = IN_SYNC;
-    clear();
-    return;
-  }
-
-  if (set_fn == NULL) {
-    // no clock service wired: the decision cannot be carried out, and nothing
-    // is claimed either way
-    clear();
-    return;
-  }
-  set_fn(set_ctx, ev.median);
-  last_result = SET_CLOCK;
-  clear();
+  clear();   // every evaluation drops the batch: silent, no-consensus, in-sync, stepped or unclaimable
 }
 
 // ---------------------------------------------------------------- persistence
@@ -429,31 +413,43 @@ static bool clockWriteFile(File& f, void* ctx) {
   return f.write((const uint8_t*)&rec, sizeof(rec)) == sizeof(rec);
 }
 
-static bool clockValidateFile(File& f, void* ctx) {
-  (void)ctx;
-  MeshClockCfg rec;
+// Exact-size record validation, shared by the three on-disk formats: the
+// record must fill the file precisely (a trailing byte means a torn or
+// foreign write) and pass the format's own validator.
+template<typename Rec>
+static bool validateRecordFile(File& f, bool (*valid)(const Rec&)) {
+  Rec rec;
   if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) return false;
   uint8_t extra;
-  if (f.read(&extra, 1) != 0) return false;   // record must be exactly sizeof(rec)
-  return clockRecordValid(rec);
+  if (f.read(&extra, 1) != 0) return false;
+  return valid(rec);
+}
+
+// Same check for a record whose version byte was already consumed (the
+// any-format probe below dispatches on it first).
+template<typename Rec>
+static bool validateRecordTail(File& f, uint8_t ver, bool (*valid)(const Rec&)) {
+  Rec rec;
+  rec.version = ver;
+  if (f.read(((uint8_t*)&rec) + 1, sizeof(rec) - 1) != sizeof(rec) - 1) return false;
+  uint8_t extra;
+  if (f.read(&extra, 1) != 0) return false;
+  return valid(rec);
+}
+
+static bool clockValidateFile(File& f, void* ctx) {
+  (void)ctx;
+  return validateRecordFile<MeshClockCfg>(f, clockRecordValid);
 }
 
 static bool clockValidateFileV2(File& f, void* ctx) {
   (void)ctx;
-  MeshClockCfgV2 rec;
-  if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) return false;
-  uint8_t extra;
-  if (f.read(&extra, 1) != 0) return false;   // record must be exactly sizeof(rec)
-  return clockRecordValidV2(rec);
+  return validateRecordFile<MeshClockCfgV2>(f, clockRecordValidV2);
 }
 
 static bool clockValidateFileV1(File& f, void* ctx) {
   (void)ctx;
-  MeshClockCfgV1 rec;
-  if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) return false;
-  uint8_t extra;
-  if (f.read(&extra, 1) != 0) return false;   // record must be exactly sizeof(rec)
-  return clockRecordValidV1(rec);
+  return validateRecordFile<MeshClockCfgV1>(f, clockRecordValidV1);
 }
 
 // usableFn for the staged save's canonical check only: accepts any format
@@ -464,30 +460,9 @@ static bool clockValidateFileAnyFormat(File& f, void* ctx) {
   (void)ctx;
   uint8_t ver;
   if (f.read(&ver, 1) != 1) return false;
-  if (ver == 1) {
-    MeshClockCfgV1 rec;
-    rec.version = ver;
-    if (f.read(((uint8_t*)&rec) + 1, sizeof(rec) - 1) != sizeof(rec) - 1) return false;
-    uint8_t extra;
-    if (f.read(&extra, 1) != 0) return false;
-    return clockRecordValidV1(rec);
-  }
-  if (ver == 2) {
-    MeshClockCfgV2 rec;
-    rec.version = ver;
-    if (f.read(((uint8_t*)&rec) + 1, sizeof(rec) - 1) != sizeof(rec) - 1) return false;
-    uint8_t extra;
-    if (f.read(&extra, 1) != 0) return false;
-    return clockRecordValidV2(rec);
-  }
-  if (ver == MESHCLOCK_CFG_VERSION) {
-    MeshClockCfg rec;
-    rec.version = ver;
-    if (f.read(((uint8_t*)&rec) + 1, sizeof(rec) - 1) != sizeof(rec) - 1) return false;
-    uint8_t extra;
-    if (f.read(&extra, 1) != 0) return false;
-    return clockRecordValid(rec);
-  }
+  if (ver == 1) return validateRecordTail<MeshClockCfgV1>(f, ver, clockRecordValidV1);
+  if (ver == 2) return validateRecordTail<MeshClockCfgV2>(f, ver, clockRecordValidV2);
+  if (ver == MESHCLOCK_CFG_VERSION) return validateRecordTail<MeshClockCfg>(f, ver, clockRecordValid);
   return false;
 }
 
@@ -525,7 +500,6 @@ bool MeshClockSync::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   // the slot/tolerance/timeout/mode validators run directly as before.
   MeshClockCfg rec;
   memset(&rec, 0, sizeof(rec));
-  rec.version = MESHCLOCK_CFG_VERSION;
   rec.slots = MESHCLOCK_SLOTS;
   rec.min_agree = MESHCLOCK_MIN_AGREE;
   rec.tolerance = MESHCLOCK_TOLERANCE_SECS;
@@ -720,10 +694,38 @@ static void clockStats(MeshClockSync& c, char* reply) {
            (long)c.getMeshMaxDelta(), c.getMeshInliers());
 }
 
-// List pinned keys from `start`, following `filter chan list`: entries are
-// appended whole, a truncated listing ends with `; next=N` naming the first
-// index not shown, and `trusted del` takes an index, so a key cut off by
-// truncation must still be reachable.
+// One page of the trusted listing from `start`: entries ("<idx>:<64 hex>",
+// space-joined) are appended whole while they fit. A paginated page holds
+// room back for the continuation marker and appends it, naming the first
+// index not shown (the resume point `trusted list <next>` starts from);
+// returns true when the whole tail fit on the page.
+static bool clockTrustedPage(MeshClockSync& c, int start, char* reply, bool paginate) {
+  const int n = c.getTrustedCount();
+  const int reserve = paginate ? 10 : 0;   // room for "; next=NN" + NUL
+  CliBuf buf(reply, CLI_REPLY_MAX);
+  char entry[80];   // "<idx>:<64 hex>", plus a leading space
+  int i = start;
+  for (; i < n; i++) {
+    char hex[PUB_KEY_SIZE * 2 + 1];
+    const uint8_t* key = c.getTrustedKey(i);
+    for (int b = 0; b < PUB_KEY_SIZE; b++) {
+      snprintf(hex + b * 2, 3, "%02x", key[b]);
+    }
+    snprintf(entry, sizeof(entry), "%s%d:%s", (i > start) ? " " : "", i, hex);
+    if ((int)strlen(entry) + reserve >= buf.remain()) break;
+    buf.addStr(entry);
+  }
+  if (i >= n) return true;
+  if (paginate) {
+    size_t len = buf.len();
+    snprintf(reply + len, CLI_REPLY_MAX - len, "; next=%d", i);
+  }
+  return false;
+}
+
+// List pinned keys from `start`, following `filter chan list`: a listing that
+// fits is plain; a truncated one ends with `; next=N`, and `trusted del`
+// takes an index, so a key cut off by truncation must still be reachable.
 static void clockTrustedList(MeshClockSync& c, int start, char* reply) {
   const int n = c.getTrustedCount();
   if (n == 0) {
@@ -735,38 +737,11 @@ static void clockTrustedList(MeshClockSync& c, int start, char* reply) {
              start, n - 1);
     return;
   }
-
-  char entry[80];   // "<idx>:<64 hex>", plus a leading space
-  // pass 1: the plain listing, so a list that fits is unchanged
-  CliBuf buf(reply, CLI_REPLY_MAX);
-  int i = start;
-  bool complete = true;
-  for (; i < n; i++) {
-    char hex[PUB_KEY_SIZE * 2 + 1];
-    const uint8_t* key = c.getTrustedKey(i);
-    for (int b = 0; b < PUB_KEY_SIZE; b++) {
-      snprintf(hex + b * 2, 3, "%02x", key[b]);
-    }
-    snprintf(entry, sizeof(entry), "%s%d:%s", (i > start) ? " " : "", i, hex);
-    if ((int)strlen(entry) >= buf.remain()) { complete = false; break; }
-    buf.addStr(entry);
+  // Pass 1 is the plain listing; only a list that does not fit gets a second,
+  // paginated pass with room held back for the continuation marker.
+  if (!clockTrustedPage(c, start, reply, false)) {
+    clockTrustedPage(c, start, reply, true);
   }
-  if (complete) return;
-
-  // pass 2: re-list with room held back for the continuation marker
-  CliBuf page(reply, CLI_REPLY_MAX);   // includes room held back for "; next=NN" + NUL
-  i = start;
-  for (; i < n; i++) {
-    char hex[PUB_KEY_SIZE * 2 + 1];
-    const uint8_t* key = c.getTrustedKey(i);
-    for (int b = 0; b < PUB_KEY_SIZE; b++) {
-      snprintf(hex + b * 2, 3, "%02x", key[b]);
-    }
-    snprintf(entry, sizeof(entry), "%s%d:%s", (i > start) ? " " : "", i, hex);
-    if ((int)(strlen(entry) + 10) >= page.remain()) break;   // keep room for the marker
-    page.addStr(entry);
-  }
-  page.add("; next=%d", i);   // resume here
 }
 
 static void clockTrustedCLI(MeshClockSync& clock, char* p, char* reply) {
@@ -838,6 +813,23 @@ static void clockTrustedCLI(MeshClockSync& clock, char* p, char* reply) {
   }
 }
 
+// Parse one required numeric argument: a digits-only token outside [lo, hi]
+// is a value mistake and gets the caller's range wording, anything else that
+// does not parse is a usage mistake. Returns false with `reply` filled in.
+static bool clockParseRange(char* tok, long lo, long hi, long* out, char* reply,
+                            const char* rangeFmt, ...) {
+  if (parseIntRange(tok, lo, hi, out)) return true;
+  if (allDigits(tok)) {
+    va_list ap;
+    va_start(ap, rangeFmt);
+    vsnprintf(reply, CLI_REPLY_MAX, rangeFmt, ap);
+    va_end(ap);
+  } else {
+    strcpy(reply, MESHCLOCK_USAGE);
+  }
+  return false;
+}
+
 void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, char* reply) {
   // An oversized command is refused whole rather than acted on as a prefix, and
   // unbalanced quotes are an error rather than a silent misparse.
@@ -879,13 +871,9 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
   } else if (strcmp(cmd, "timeout") == 0) {
     char* tok = nextToken(&p);
     long hours;
-    if (!parseIntRange(tok, MESHCLOCK_TIMEOUT_MIN_HOURS, MESHCLOCK_TIMEOUT_MAX_HOURS, &hours)) {
-      if (allDigits(tok)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - timeout must be %d..%d hours",
-                 MESHCLOCK_TIMEOUT_MIN_HOURS, MESHCLOCK_TIMEOUT_MAX_HOURS);
-      } else {
-        strcpy(reply, MESHCLOCK_USAGE);
-      }
+    if (!clockParseRange(tok, MESHCLOCK_TIMEOUT_MIN_HOURS, MESHCLOCK_TIMEOUT_MAX_HOURS, &hours, reply,
+                         "Err - timeout must be %d..%d hours",
+                         MESHCLOCK_TIMEOUT_MIN_HOURS, MESHCLOCK_TIMEOUT_MAX_HOURS)) {
       return;
     }
     if (!cliNoExtra(p, reply, MESHCLOCK_USAGE)) return;
@@ -898,23 +886,14 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
     // a pair or not at all
     char* tok = nextToken(&p);
     long s;
-    if (!parseIntRange(tok, MESHCLOCK_SLOTS_MIN, MESHCLOCK_SLOTS, &s)) {
-      if (allDigits(tok)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - slots must be %d..%d",
-                 MESHCLOCK_SLOTS_MIN, MESHCLOCK_SLOTS);
-      } else {
-        strcpy(reply, MESHCLOCK_USAGE);
-      }
+    if (!clockParseRange(tok, MESHCLOCK_SLOTS_MIN, MESHCLOCK_SLOTS, &s, reply,
+                         "Err - slots must be %d..%d",
+                         MESHCLOCK_SLOTS_MIN, MESHCLOCK_SLOTS)) {
       return;
     }
     tok = nextToken(&p);
     long a;
-    if (!parseIntRange(tok, 2, s, &a)) {
-      if (allDigits(tok)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - min-agree must be 2..%ld", s);
-      } else {
-        strcpy(reply, MESHCLOCK_USAGE);
-      }
+    if (!clockParseRange(tok, 2, s, &a, reply, "Err - min-agree must be 2..%ld", s)) {
       return;
     }
     if (!cliNoExtra(p, reply, MESHCLOCK_USAGE)) return;
@@ -927,22 +906,12 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
     // `clock mesh tolerance <tolerance-s> <min-diff-s>`: both values required
     char* tok = nextToken(&p);
     long t;
-    if (!parseIntRange(tok, 1, 65535, &t)) {
-      if (allDigits(tok)) {
-        strcpy(reply, "Err - tolerance must be 1..65535 seconds");
-      } else {
-        strcpy(reply, MESHCLOCK_USAGE);
-      }
+    if (!clockParseRange(tok, 1, 65535, &t, reply, "Err - tolerance must be 1..65535 seconds")) {
       return;
     }
     tok = nextToken(&p);
     long d;
-    if (!parseIntRange(tok, 0, 65535, &d)) {
-      if (allDigits(tok)) {
-        strcpy(reply, "Err - min-diff must be 0..65535 seconds");
-      } else {
-        strcpy(reply, MESHCLOCK_USAGE);
-      }
+    if (!clockParseRange(tok, 0, 65535, &d, reply, "Err - min-diff must be 0..65535 seconds")) {
       return;
     }
     if (!cliNoExtra(p, reply, MESHCLOCK_USAGE)) return;

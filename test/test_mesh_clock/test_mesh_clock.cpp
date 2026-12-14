@@ -34,10 +34,23 @@ static void makeKey(uint8_t* key, int id) {
   key[26] = (uint8_t)(id + 3);
 }
 
-static void feed(MeshClockSync& c, int id, uint32_t advert_ts, uint32_t local_now) {
+// feedAt() drives the monotonic clock explicitly (the trusted timeout
+// tests); feed() rides the shared mock millis.
+static void feedAt(MeshClockSync& c, int id, uint32_t advert_ts, uint32_t local_now, uint32_t mono) {
   uint8_t key[PUB_KEY_SIZE];
   makeKey(key, id);
-  c.onAdvert(advert_ts, key, local_now, g_mock_millis);
+  c.onAdvert(advert_ts, key, local_now, mono);
+}
+
+static void feed(MeshClockSync& c, int id, uint32_t advert_ts, uint32_t local_now) {
+  feedAt(c, id, advert_ts, local_now, g_mock_millis);
+}
+
+// The makeKey() key for a source id, hex-encoded into `hex` (65 bytes).
+static void makeKeyHex(int id, char* hex) {
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, id);
+  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex + b * 2, 3, "%02x", key[b]);
 }
 
 // Hand-craft a v1 /meshclock record (enabled flag only, as the shipped
@@ -702,14 +715,7 @@ TEST_F(ClockTest, CliStatusShowsKnobsWhenOff) {
 
 // ------------------------------------------------------------- trusted mode
 
-// Trusted helpers: a trusted key is the full makeKey() key, and feedAt()
-// drives the monotonic clock explicitly for timeout tests.
-static void feedAt(MeshClockSync& c, int id, uint32_t advert_ts, uint32_t local_now, uint32_t mono) {
-  uint8_t key[PUB_KEY_SIZE];
-  makeKey(key, id);
-  c.onAdvert(advert_ts, key, local_now, mono);
-}
-
+// A trusted key is the full makeKey() key.
 static void addTrusted(MeshClockSync& c, int id) {
   uint8_t key[PUB_KEY_SIZE];
   makeKey(key, id);
@@ -1022,8 +1028,7 @@ TEST_F(ClockTest, CliTrustedListAddDelClear) {
   uint8_t key[PUB_KEY_SIZE];
   char hex[65];
   for (int id = 1; id <= 3; id++) {
-    makeKey(key, id);
-    for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex + b * 2, 3, "%02x", key[b]);
+    makeKeyHex(id, hex);
     char cmd[96];
     snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
     meshClockCLI(clock, NOW_TEXT, cmd, reply);
@@ -1031,14 +1036,12 @@ TEST_F(ClockTest, CliTrustedListAddDelClear) {
   }
   EXPECT_EQ(clock.getTrustedCount(), 3);
   // Duplicate and full list are refused whole.
-  makeKey(key, 1);
-  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex + b * 2, 3, "%02x", key[b]);
+  makeKeyHex(1, hex);
   char cmd[96];
   snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
   meshClockCLI(clock, NOW_TEXT, cmd, reply);
   EXPECT_STREQ(reply, "Err - trusted key already present");
-  makeKey(key, 4);
-  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex + b * 2, 3, "%02x", key[b]);
+  makeKeyHex(4, hex);
   snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
   meshClockCLI(clock, NOW_TEXT, cmd, reply);
   EXPECT_STREQ(reply, "Err - trusted list is full");
@@ -1050,18 +1053,14 @@ TEST_F(ClockTest, CliTrustedListAddDelClear) {
   EXPECT_NE(strstr(reply, "; next=2"), nullptr) << reply;
   EXPECT_LT(strlen(reply), (size_t)CLI_REPLY_MAX);
   char expected[160];
-  makeKey(key, 1);
-  char hex1[65];
-  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex1 + b * 2, 3, "%02x", key[b]);
-  makeKey(key, 2);
-  char hex2[65];
-  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex2 + b * 2, 3, "%02x", key[b]);
+  char hex1[65], hex2[65];
+  makeKeyHex(1, hex1);
+  makeKeyHex(2, hex2);
   snprintf(expected, sizeof(expected), "0:%s 1:%s; next=2", hex1, hex2);
   EXPECT_STREQ(reply, expected);
   meshClockCLI(clock, NOW_TEXT, "trusted list 2", reply);
-  makeKey(key, 3);
   char hex3[65];
-  for (int b = 0; b < PUB_KEY_SIZE; b++) snprintf(hex3 + b * 2, 3, "%02x", key[b]);
+  makeKeyHex(3, hex3);
   snprintf(expected, sizeof(expected), "2:%s", hex3);
   EXPECT_STREQ(reply, expected);
   meshClockCLI(clock, NOW_TEXT, "trusted list 3", reply);
