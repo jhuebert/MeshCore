@@ -349,11 +349,14 @@ primary only when radio2 is off, paused, or cannot scan.
 - **Equal visits.** Each visit is at least long enough to catch a preamble on
   that preset, and at most short enough that a preamble on the other preset
   survives until the next visit. When one common visit length fits both
-  limits, both visits use the middle of the overlap, which splits listening
-  time about evenly. When no common length fits, the visits take the closest
-  safe lengths instead: the split can skew toward one preset, but neither
-  preamble is modeled lost. `radio2 timing` shows the resulting visits and
-  split for your pair.
+  limits, both visits use the shortest common safe length, the longer of the
+  two capture times. Shorter visits mean more visits per preamble, so a packet
+  whose sync word would otherwise land during the other visit still gets
+  another chance; a longer visit only buys margin below the bound while
+  stretching the scan cycle toward the preamble length. When no common length
+  fits, the visits take the closest safe lengths instead: the split can skew
+  toward one preset, but neither preamble is modeled lost. `radio2 timing`
+  shows the resulting visits and split for your pair.
 - **Packet in progress.** Once a packet has started on either preset, it is
   allowed to finish: switching away mid-packet would lose it, and the other
   preset stands to miss only that one packet. The wait is bounded by the
@@ -365,7 +368,9 @@ primary only when radio2 is off, paused, or cannot scan.
 
 There is no way to listen on both presets at once. The visit lengths are chosen
 so the *preamble* of a packet on the other preset survives until the next visit,
-not so the whole packet is heard.
+not so the whole packet is heard. They are also kept as short as the pair
+allows, so the scan cycle stays under the preamble length and every packet gets
+more than one chance to be seen.
 
 ## Common setups
 
@@ -566,8 +571,8 @@ preset a packet arrived on.
 
 - **One transceiver.** The node cannot receive both presets at once. A packet
   can be missed while the radio is on the other preset or transmitting. The
-  visit math keeps the modeled miss chance even on both presets, but
-  real-world losses (retune overhead, transmit time, noise) apply to both.
+  shortest-safe visits keep the scan cycle short, but real-world losses
+  (retune overhead, transmit time, noise) still apply to both presets.
 - **A packet in progress holds the radio.** A packet that has started on
   either preset is allowed to finish, up to one maximum-length packet for
   that preset, so the other preset can be blind for that long. A receive

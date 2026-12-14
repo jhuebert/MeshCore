@@ -24,11 +24,13 @@ public:
   bool retune_ok = true;
   float capture = 6.0f;   // SX126x
   uint32_t switch_us = RADIO2_SWITCH_US;   // simulated retune duration
+  uint32_t switch_ms = 0;                  // slow-retune advance on the millis clock
   int retunes = 0;
 
   bool retune(float, float, uint8_t, uint8_t, bool) override {
     retunes++;
     g_mock_micros += switch_us;
+    g_mock_millis += switch_ms;
     return retune_ok;
   }
   bool hasCompletedReceive() const override { return completed; }
@@ -350,9 +352,10 @@ TEST(Radio2Timing, UserPairOnSx126x) {
   ASSERT_TRUE(r.timing(&t));
   EXPECT_EQ(t.primary_capture_us, 12288u);
   EXPECT_EQ(t.secondary_bound_us, 12480u);
-  // Overlap interval is [12288, 12480] us: both visits at its midpoint.
-  EXPECT_EQ(t.primary_visit_us, 12384u);
-  EXPECT_EQ(t.secondary_visit_us, 12384u);
+  // Overlap interval is [12288, 12480] us: both visits take its shortest
+  // common safe length, the primary capture.
+  EXPECT_EQ(t.primary_visit_us, 12288u);
+  EXPECT_EQ(t.secondary_visit_us, 12288u);
   EXPECT_FALSE(t.lossy);
 }
 
@@ -412,21 +415,22 @@ TEST(Radio2Timing, SymmetricShares) {
   ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
   ASSERT_TRUE(r.start(false, false));
 
-  // Overlap interval is [49152, 73920] us: midpoint for both visits.
+  // Overlap interval is [49152, 73920] us: both visits take its shortest
+  // common safe length, the capture time.
   Radio2Timing t;
   ASSERT_TRUE(r.timing(&t));
   EXPECT_FALSE(t.lossy);
   EXPECT_EQ(t.switch_learned_us, RADIO2_SWITCH_US);
-  EXPECT_EQ(t.primary_visit_us, 61536u);
-  EXPECT_EQ(t.secondary_visit_us, 61536u);
+  EXPECT_EQ(t.primary_visit_us, 49152u);
+  EXPECT_EQ(t.secondary_visit_us, 49152u);
   EXPECT_EQ(t.primary_max_airtime_us, 2320384u);   // one max-length SF10/125k packet
   EXPECT_EQ(t.secondary_max_airtime_us, 2320384u);
 
   // No mode depends on elapsed time, packet history, or boot age.
   g_mock_millis += 3600000UL;
   ASSERT_TRUE(r.timing(&t));
-  EXPECT_EQ(t.primary_visit_us, 61536u);
-  EXPECT_EQ(t.secondary_visit_us, 61536u);
+  EXPECT_EQ(t.primary_visit_us, 49152u);
+  EXPECT_EQ(t.secondary_visit_us, 49152u);
 }
 
 TEST(Radio2Timing, DisjointIntervalsUseNearestEndpoints) {
@@ -488,7 +492,8 @@ TEST(Radio2Estimator, ConvergesDownToMeasuredRetune) {
   // cold default has decayed by about 90%.
   EXPECT_GE(t.switch_learned_us, 1250u);
   EXPECT_LT(t.switch_learned_us, 1500u);
-  EXPECT_GT(t.primary_visit_us, 61536u);   // wider bounds, longer midpoint visit
+  EXPECT_EQ(t.primary_visit_us, 49152u);   // shortest safe visit is the capture
+  EXPECT_GT(t.primary_bound_us, 73920u);   // a faster retune widens the safe interval
 }
 
 TEST(Radio2Estimator, AttacksUpToCeilingThenLossy) {
@@ -504,13 +509,13 @@ TEST(Radio2Estimator, AttacksUpToCeilingThenLossy) {
   Radio2Timing t;
   ASSERT_TRUE(r.timing(&t));
   EXPECT_FALSE(t.lossy);
-  EXPECT_EQ(t.primary_visit_us, 12384u);
+  EXPECT_EQ(t.primary_visit_us, 12288u);
 
   runSwitches(r, 3);
   ASSERT_TRUE(r.timing(&t));
   // The first 6000 us sample raises the estimate immediately. This pair's
   // ceiling is 3096 us, so visits clamp there: both intervals collapse to
-  // the single common visit at the secondary bound.
+  // the single common visit at the capture time.
   EXPECT_EQ(t.switch_learned_us, 6000u);
   EXPECT_TRUE(t.lossy);
   EXPECT_EQ(t.primary_visit_us, 12288u);
@@ -787,11 +792,13 @@ TEST(Radio2Scheduler, AlternatesProfiles) {
 TEST(Radio2Scheduler, VisitAfterSlowRetuneUsesLearnedEstimate) {
   // The retune that enters a visit is also the sample that moves the
   // estimate, so the visit just entered must be scheduled from the updated
-  // timing, not the pre-switch one.
+  // timing and anchored when listening actually starts, not when the switch
+  // began.
   g_mock_millis = 0;
   g_mock_micros = 0;
   FakeDevice dev;
   dev.switch_us = 20000;   // attacks the estimate to 20000 us on the first switch
+  dev.switch_ms = 20;      // and consumes 20 ms of the visit clock
   Radio2 r(dev);
   r.setPrimary(910.525f, 125.0f, 8, 5);
   ASSERT_EQ(r.setPreset(915.0f, 125.0f, 8, 5), RADIO2_SET_OK);
@@ -799,20 +806,24 @@ TEST(Radio2Scheduler, VisitAfterSlowRetuneUsesLearnedEstimate) {
 
   Radio2Timing t;
   ASSERT_TRUE(r.timing(&t));
-  EXPECT_EQ(t.primary_visit_us, 28768u);   // SF8 pair midpoint at the 3 ms cold estimate
+  EXPECT_EQ(t.primary_visit_us, 12288u);   // shortest safe visit for this pair
   EXPECT_FALSE(t.lossy);
 
   g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;   // past the primary visit
   r.loop(&scheduler_fs, true);                               // switches and learns 20 ms
   ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+  EXPECT_EQ(g_mock_millis, 34u);            // the retune itself advanced the clock
 
   ASSERT_TRUE(r.timing(&t));
   EXPECT_TRUE(t.lossy);                      // 20 ms is past this pair's ceiling
   EXPECT_EQ(t.secondary_visit_us, 12288u);   // visits clamped at the ceiling
 
-  // Past the clamped visit (13 ms) but well inside the stale 29 ms visit:
-  // the scheduler must already be back on the primary.
-  g_mock_millis += (t.secondary_visit_us + 999) / 1000 + 1;
+  // The retune consumed 20 ms. A stale pre-retune anchor would already have
+  // expired; the fresh visit runs for its full length after listening starts.
+  g_mock_millis = 40;
+  r.loop(&scheduler_fs, true);
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+  g_mock_millis = 47;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
 }
@@ -1225,9 +1236,10 @@ TEST(Radio2Cli, Timing) {
   char reply[CLI_REPLY_MAX];
   radio2CLI(r, false, false, "915,125,10,5", reply);
   radio2CLI(r, false, false, "timing", reply);
-  // Symmetric SF10 pair at the cold-start estimate: equal 61 ms visits, and
-  // no mode field (there is no mode to report any more).
-  EXPECT_STREQ(reply, "primary=61ms; secondary=61ms; split=50/50; switch=3ms");
+  // Symmetric SF10 pair at the cold-start estimate: equal 49 ms visits (the
+  // shortest safe length), and no mode field (there is no mode to report any
+  // more).
+  EXPECT_STREQ(reply, "primary=49ms; secondary=49ms; split=50/50; switch=3ms");
   EXPECT_EQ(strstr(reply, "mode="), nullptr);
   EXPECT_EQ(strstr(reply, "lossy"), nullptr);
   EXPECT_LE(strlen(reply), (size_t)CLI_REPLY_MAX - 1);

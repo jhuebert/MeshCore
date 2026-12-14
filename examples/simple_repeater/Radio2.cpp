@@ -101,11 +101,14 @@ static int32_t halfFloor(int32_t v) {
 
 // Symmetric visit lengths. Each visit must lie in its safe interval: at
 // least its own capture time, at most the other preset's bound. Callers
-// guarantee both intervals are nonempty. When a common visit fits both
-// intervals, both visits take the overlap midpoint, balancing margin above
-// capture against margin below the tighter bound. When the intervals are
-// disjoint, each visit takes the nearest endpoint, the closest duty split
-// that keeps both visits inside their intervals.
+// guarantee both intervals are nonempty. Both visits take the shortest common
+// safe length, the larger of the two capture times. A shorter visit means more
+// visits per preamble, so a packet whose sync word would otherwise fall during
+// the other visit still gets another chance to latch. The middle of the
+// interval only buys margin below the bound while stretching the scan cycle
+// toward the preamble length, which is where real packets are lost. When the
+// intervals are disjoint, each visit takes the nearest endpoint, the closest
+// duty split that keeps both visits inside their intervals.
 static void symmetricVisits(uint32_t primary_capture_us,
                             uint32_t secondary_capture_us,
                             int32_t primary_bound_us,
@@ -116,7 +119,7 @@ static void symmetricVisits(uint32_t primary_capture_us,
   int32_t overlap_hi = primary_bound_us < secondary_bound_us
                            ? primary_bound_us : secondary_bound_us;
   if (overlap_hi >= 0 && overlap_lo <= (uint32_t)overlap_hi) {
-    uint32_t visit = overlap_lo + ((uint32_t)overlap_hi - overlap_lo) / 2;
+    uint32_t visit = overlap_lo;
     *primary_visit_us = visit;
     *secondary_visit_us = visit;
     return;
