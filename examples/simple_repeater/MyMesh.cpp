@@ -554,16 +554,23 @@ bool MyMesh::isLooped(const mesh::Packet* packet, const uint8_t max_counters[]) 
   return n >= max_counters[hash_size];
 }
 
-void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size) {
-  TransportKey req_scope;
+CliReplyScope MyMesh::replyScopeForRecv() {
   bool is_wildcard = recv_pkt_region != NULL && recv_pkt_region->isWildcard();
+  TransportKey req_scope;
   bool req_scope_known = recv_pkt_region != NULL && !is_wildcard
                       && region_map.getTransportKeysFor(*recv_pkt_region, &req_scope, 1) > 0;
+  return makeReplyScope(req_scope_known, is_wildcard, req_scope.key, !default_scope.isNull());
+}
 
-  switch (mesh::chooseReplyScope(req_scope_known, is_wildcard, !default_scope.isNull())) {
-    case mesh::REPLY_SCOPE_REQUEST:
+void MyMesh::sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
+                              uint32_t delay_millis, uint8_t path_hash_size) {
+  switch (reply_scope.scope) {
+    case mesh::REPLY_SCOPE_REQUEST: {
+      TransportKey req_scope;
+      memcpy(req_scope.key, reply_scope.key, sizeof(req_scope.key));
       sendFloodScoped(req_scope, packet, delay_millis, path_hash_size);   // reply with same scope as request
       break;
+    }
     case mesh::REPLY_SCOPE_DEFAULT:
       // requester's scope is unknown: DIRECT request (no transport codes), or code matched no Region.
       // un-scoped would be dropped at hop 0 by repeaters running flood.max.unscoped=0
@@ -575,11 +582,14 @@ void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, ui
   }
 }
 
+void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size) {
+  sendFloodReplyOn(replyScopeForRecv(), packet, delay_millis, path_hash_size);
+}
+
 bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   // A policy drop is a deliberate routing decision, evaluated before the
-  // battery/filter gates and counted on its own.
+  // battery/filter gates.
   if (!rx_forward_allowed) {
-    radio2.notePolicyDrop();
     return false;
   }
   // Fleet-channel packets bypass the battery gate (fleet.checkForward returns
@@ -638,7 +648,11 @@ void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::Gro
   // fleet management must work when the battery is low — a node in trouble is
   // exactly the node you need to reach. Scripts enqueue and run while
   // suspension would otherwise skip the whole receive handler.
-  fleet.onGroupData(packet, type, channel, data, len);
+  // The reply scope is resolved here too, while recv_pkt_region still describes
+  // this request; a disabled or channelless fleet computes nothing.
+  if (fleet.isEnabled() && fleet.hasChannel()) {
+    fleet.onGroupData(packet, type, channel, data, len, replyScopeForRecv());
+  }
 
   // The battery gate outranks the filter. Without this, decryptable group traffic
   // runs the content rules and banks hits/airtime while a suspended repeater is
@@ -848,7 +862,7 @@ void MyMesh::radio2QueueDuplicate(mesh::Packet* pkt, mesh::DispatcherAction acti
   uint8_t priority = (uint8_t)((action >> 24) - 1);
   uint32_t delay = action & 0xFFFFFF;
   mesh::Packet* copy = obtainNewPacket();
-  if (!copy) { radio2.noteBothDrop(); return; }
+  if (!copy) return;
   *copy = *pkt;
   copy->setTxProfile(origin ^ 1);
   sendPacket(copy, priority, delay);
@@ -1278,7 +1292,8 @@ static const char* fleetNodeName(void* ctx) {
 // retry reproduces the exact same packet (hash).
 static bool fleetReplySend(void* ctx, const uint8_t* chan_secret, uint8_t chan_hash,
                            uint32_t ts, const char* sender_name, const char* body,
-                           uint8_t radio_profile, uint8_t* out_pkt_hash) {
+                           uint8_t radio_profile, const CliReplyScope& reply_scope,
+                           uint8_t* out_pkt_hash) {
   MyMesh* m = (MyMesh*)ctx;
   mesh::GroupChannel chan;
   memset(&chan, 0, sizeof(chan));
@@ -1300,9 +1315,9 @@ static bool fleetReplySend(void* ctx, const uint8_t* chan_secret, uint8_t chan_h
   pkt->setTxProfile(radio_profile);
   if (out_pkt_hash) pkt->calculatePacketHash(out_pkt_hash);
   // flood is the only reply route (group texts carry no pubkey); the hook
-  // method applies the repeater's configured path-hash size and its default
-  // flood scope when set (unscoped otherwise)
-  m->sendFleetReply(pkt);
+  // method applies the repeater's configured path-hash size and the scope
+  // captured when the request arrived
+  m->sendFleetReply(pkt, reply_scope);
   return true;
 }
 
@@ -1388,6 +1403,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   battGate.begin(fs);
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
+  wifiOps.begin(&ota);
 #ifdef WITH_MQTT_OBSERVER
   onlineOtaNet.begin(&mqttObserver);
   onlineOta.begin(&onlineOtaNet, &ota,
@@ -1863,6 +1879,13 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // new private power.
     _cli.handleCommand(sender_timestamp, command, reply);
     ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
+  } else if (strcmp(command, "start ota") == 0) {
+    _cli.handleCommand(sender_timestamp, command, reply);
+    // The common CLI started ElegantOTA and the WiFi address. Start the
+    // LoRa ops server only when that address was reported.
+    if (strncmp(reply, "Started:", 8) == 0) {
+      wifiOps.start();
+    }
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }

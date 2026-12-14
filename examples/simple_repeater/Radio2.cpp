@@ -125,8 +125,8 @@ void Radio2::resetToDefaults() {
   switch_failures = 0;
 
   rx_primary = rx_secondary = tx_primary = tx_secondary = 0;
-  both = both_drop = policy_drop = aborts = 0;
-  switches = switch_errors = 0;
+  both = 0;
+  switch_errors = 0;
   save_flag.reset();
 }
 
@@ -240,15 +240,12 @@ bool Radio2::timing(Radio2Timing* out) const {
   profileTiming(primary, capture_symbols, &out->primary_capture_us, &out->primary_bound_us);
   profileTiming(secondary, capture_symbols, &out->secondary_capture_us, &out->secondary_bound_us);
 
-  out->usable = out->secondary_capture_us <= out->primary_bound_us &&
-                out->primary_capture_us <= out->secondary_bound_us;
   out->active_mode = usesActiveMode();
   out->primary_visit_us = primaryVisitUs(*out);
   out->secondary_visit_us = secondaryVisitUs(*out);
-  out->secondary_lossy = out->active_mode &&
-                         out->primary_visit_us > out->secondary_bound_us;
   out->secondary_max_airtime_us = profileMaxAirtimeUs(secondary);
-  return out->usable;
+  return out->secondary_capture_us <= out->primary_bound_us &&
+         out->primary_capture_us <= out->secondary_bound_us;
 }
 
 bool Radio2::usesActiveMode() const {
@@ -298,7 +295,6 @@ bool Radio2::switchTo(uint8_t profile, bool abort_receive, bool force) {
   switch_failures = 0;
   conflict_state = RADIO2_CONFLICT_NONE;
   current = profile;
-  switches++;
   return true;
 }
 
@@ -373,14 +369,13 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
     // A packet has started. Switching away now guarantees its loss, and the
     // primary only stands to miss one packet, so let it finish. The wait is
     // bounded by the largest packet the secondary preset can carry: a receive
-    // that never completes is abandoned (and counted) rather than holding the
-    // primary indefinitely.
+    // that never completes is abandoned rather than holding the primary
+    // indefinitely.
     if (secondary_rx_deadline_ms == 0) {
       secondary_rx_deadline_ms = now + usToMs(t.secondary_max_airtime_us) + 1;
     }
     if ((int32_t)(now - secondary_rx_deadline_ms) < 0) return;
     if (switchTo(RADIO_PROFILE_PRIMARY, true)) {
-      noteAbort();
       secondary_rx_deadline_ms = 0;
       phase = PHASE_PRIMARY;
       phase_end_ms = now + usToMs(primaryVisitUs(t));
@@ -652,31 +647,22 @@ static void radio2Status(Radio2& r, char* reply) {
   }
 
   Radio2Timing t;
-  bool usable = r.timing(&t);
-  unsigned pct = 50;
-  if (usable) {
-    uint32_t total = t.primary_visit_us + t.secondary_visit_us;
-    if (total > 0) pct = (unsigned)((uint64_t)t.primary_visit_us * 100 / total);
-  }
+  r.timing(&t);
 
+  // Keep this line short: it is cut to CLI_REPLY_MAX, and the preset at the end
+  // must survive on long-uptime nodes whose counters have grown digits.
   char line[256];
   CliBuf buf(line, sizeof(line));
   buf.add("on");
   if (r.hasPendingApply()) buf.add("; apply=pending");
   buf.add("; at=%s", r.currentProfile() == RADIO_PROFILE_SECONDARY ? "radio2" : "primary");
   buf.add("; mode=%s", t.active_mode ? "active" : "idle");
-  if (t.secondary_lossy) buf.add("; lossy");
-  buf.add("; split=%u/%u", pct, 100 - pct);
-  buf.add("; nf=%d", r.getNoiseFloor());
-  buf.add("; sw=%lu; swf=%lu", (unsigned long)r.getSwitchCount(),
-          (unsigned long)r.getSwitchErrors());
+  buf.add("; swf=%lu", (unsigned long)r.getSwitchErrors());
   buf.add("; rx=%lu/%lu", (unsigned long)r.getRxPrimary(),
           (unsigned long)r.getRxSecondary());
   buf.add("; tx=%lu/%lu", (unsigned long)r.getTxPrimary(),
           (unsigned long)r.getTxSecondary());
-  buf.add("; both=%lu; bdrop=%lu; drop=%lu; abrt=%lu", (unsigned long)r.getBoth(),
-          (unsigned long)r.getBothDrop(), (unsigned long)r.getPolicyDrop(),
-          (unsigned long)r.getAborts());
+  buf.add("; both=%lu", (unsigned long)r.getBoth());
   buf.add("; preset=%s", preset);
   cliCutReply(reply, CLI_REPLY_MAX, line);
 }
