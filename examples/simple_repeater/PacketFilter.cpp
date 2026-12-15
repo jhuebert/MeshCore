@@ -3,6 +3,7 @@
 
 #include "PacketFilter.h"
 #include "CliUtil.h"
+#include "ForkConfig.h"
 #include "AdvertRateLimiter.h"
 #include "KeyedChannel.h"
 #include <helpers/TxtDataHelpers.h>
@@ -83,13 +84,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
   uptimeMillis(millis());
-  if (save_flag.due()) save(fs);
-  if (spam_save.due()) saveSpam(fs);
-  if (spam.getMode() != SPAM_MODE_OFF && uptimeSeconds() - spam_names_saved_s >= SPAM_NAMES_SAVE_S) {
-    spam_names_saved_s = uptimeSeconds();   // hourly, success or not: a failing disk is not hammered
-    saveSpamNames(fs);
-    saveSpamLines(fs);
-  }
+  if (!fork_managed && save_flag.due()) save(fs);
 }
 
 // ---------------------------------------------------------------- enable / stats
@@ -930,6 +925,19 @@ static bool filterValidateFile(File& f, void* ctx) {
   return true;
 }
 
+// A rule whose chan_mask named a channel the file did not adopt still
+// counts, but its mask is confined to the channels that exist: MASK_SET
+// with no bits is the documented inert rule, never a catch-all. Shared by
+// the legacy loader and the fork-store codec, which adopt channels the
+// same way.
+static void confineChanMasks(FilterRule* rules, int num_rules, int num_channels) {
+  for (int i = 0; i < num_rules; i++) {
+    uint32_t keep = 0;
+    for (int c = 0; c < num_channels; c++) if (rules[i].chan_mask & (1u << c)) keep |= (1u << c);
+    rules[i].chan_mask = keep;
+  }
+}
+
 void FilterRules::load(FILESYSTEM* fs) {
   resetToDefaults();   // the file decides everything below; nothing survives from before
   save_flag.reset();   // a reload supersedes any edit still waiting to be written
@@ -955,14 +963,7 @@ void FilterRules::load(FILESYSTEM* fs) {
     limiter.setHours(rl);
     num_rules = nr;
     num_channels = nc;
-    // a rule whose chan_mask named a channel we did not adopt still counts, but
-    // its mask is confined to the channels that exist: MASK_SET with no bits is
-    // the documented inert rule, never a catch-all
-    for (int i = 0; i < num_rules; i++) {
-      uint32_t keep = 0;
-      for (int c = 0; c < num_channels; c++) if (rules[i].chan_mask & (1u << c)) keep |= (1u << c);
-      rules[i].chan_mask = keep;
-    }
+    confineChanMasks(rules, num_rules, num_channels);
   } else {
     file.close();
     resetToDefaults();   // a partial parse must not leave half a store behind
@@ -985,6 +986,192 @@ void FilterRules::save(FILESYSTEM* fs) {
   // Dirty state is cleared only once the new file is committed and validated.
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+}
+
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Field ids: message 1 enabled, 2 advert hours, 3 channel (repeated),
+// 4 rule (repeated). Channel: 1 name, 2 secret. Rule fields are the
+// FilterRule members flattened in declaration order; RAM-only tail state
+// (hits, airtime, throttle stamps) is never written.
+
+static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
+  return out.strf(1, c.name, sizeof(c.name)) &&
+         out.bytesf(2, c.secret, c.secret_len);
+}
+
+static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
+  return out.boolf(1, r.enabled) &&
+         out.u8f(2, r.action) &&
+         out.u8f(3, r.type_mask) &&
+         out.u8f(4, r.type_mask_hi) &&
+         out.u8f(5, r.route_mask) &&
+         out.u16f(6, r.hops.lo) && out.u16f(7, r.hops.hi) && out.u8f(8, r.hops.flags) &&
+         out.u16f(9, r.len.lo) && out.u16f(10, r.len.hi) && out.u8f(11, r.len.flags) &&
+         out.u16f(12, r.snr.lo) && out.u16f(13, r.snr.hi) && out.u8f(14, r.snr.flags) &&
+         out.bytesf(15, &r.path.bytes[0][0], sizeof(r.path.bytes)) &&
+         out.bytesf(16, r.path.len, sizeof(r.path.len)) &&
+         out.u8f(17, r.path.count) && out.u8f(18, r.path.pos) &&
+         out.u8f(19, r.hash_size_mask) &&
+         out.u32f(20, r.chan_mask) &&
+         out.u8f(21, r.chan_hash) && out.u8f(22, r.chan_flags) &&
+         out.strf(23, r.sender, sizeof(r.sender)) &&
+         out.strf(24, r.text, sizeof(r.text)) &&
+         out.strf(25, r.regions, sizeof(r.regions)) &&
+         out.u8f(26, r.prob) &&
+         out.u16f(27, r.throttle);
+}
+
+bool FilterRules::forkWrite(ForkWriter& out) {
+  if (!out.boolf(1, enabled)) return false;
+  if (!out.u16f(2, getAdvertRatelimit())) return false;
+  for (int i = 0; i < num_channels; i++) {
+    if (!out.composite(3, forkWriteChannel, channels[i])) return false;
+  }
+  for (int i = 0; i < num_rules; i++) {
+    if (!out.composite(4, forkWriteRule, rules[i])) return false;
+  }
+  return true;
+}
+
+static bool forkReadChannel(ForkReader& in, uint32_t end, FilterChannel& c, bool& invalid) {
+  uint16_t secretLen = 0;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(end, id, len)) {
+    switch (id) {
+      case 1: if (!in.stringValue(len, c.name, sizeof(c.name), invalid)) return false; break;
+      case 2:
+        secretLen = len;
+        if (!in.bytesValue(len, c.secret, sizeof(c.secret), invalid)) return false;
+        break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (secretLen == 16 || secretLen == 32) c.secret_len = (uint8_t)secretLen;
+  else invalid = true;
+  return !in.failed();
+}
+
+static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& invalid) {
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(end, id, len)) {
+    switch (id) {
+      case 1: if (!in.boolValue(len, r.enabled, invalid)) return false; break;
+      case 2: if (!in.u8Value(len, r.action)) return false; break;
+      case 3: if (!in.u8Value(len, r.type_mask)) return false; break;
+      case 4: if (!in.u8Value(len, r.type_mask_hi)) return false; break;
+      case 5: if (!in.u8Value(len, r.route_mask)) return false; break;
+      case 6: if (!in.u16Value(len, r.hops.lo)) return false; break;
+      case 7: if (!in.u16Value(len, r.hops.hi)) return false; break;
+      case 8: if (!in.u8Value(len, r.hops.flags)) return false; break;
+      case 9: if (!in.u16Value(len, r.len.lo)) return false; break;
+      case 10: if (!in.u16Value(len, r.len.hi)) return false; break;
+      case 11: if (!in.u8Value(len, r.len.flags)) return false; break;
+      case 12: if (!in.u16Value(len, r.snr.lo)) return false; break;
+      case 13: if (!in.u16Value(len, r.snr.hi)) return false; break;
+      case 14: if (!in.u8Value(len, r.snr.flags)) return false; break;
+      case 15:
+        if (!in.bytesValue(len, &r.path.bytes[0][0], sizeof(r.path.bytes), invalid)) return false;
+        break;
+      case 16:
+        if (!in.bytesValue(len, r.path.len, sizeof(r.path.len), invalid)) return false;
+        break;
+      case 17: if (!in.u8Value(len, r.path.count)) return false; break;
+      case 18: if (!in.u8Value(len, r.path.pos)) return false; break;
+      case 19: if (!in.u8Value(len, r.hash_size_mask)) return false; break;
+      case 20: if (!in.u32Value(len, r.chan_mask)) return false; break;
+      case 21: if (!in.u8Value(len, r.chan_hash)) return false; break;
+      case 22: if (!in.u8Value(len, r.chan_flags)) return false; break;
+      case 23: if (!in.stringValue(len, r.sender, sizeof(r.sender), invalid)) return false; break;
+      case 24: if (!in.stringValue(len, r.text, sizeof(r.text), invalid)) return false; break;
+      case 25: if (!in.stringValue(len, r.regions, sizeof(r.regions), invalid)) return false; break;
+      case 26: if (!in.u8Value(len, r.prob)) return false; break;
+      case 27: if (!in.u16Value(len, r.throttle)) return false; break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  return !in.failed();
+}
+
+bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  if (apply) resetToDefaults();
+  bool enabledLocal = true;
+  uint16_t advertLocal = 0;
+  bool wholeInvalid = false;
+  bool badChans = false;
+  bool badRules = false;
+  int nchans = 0;
+  int nrules = 0;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1:
+        if (!in.boolValue(len, enabledLocal, wholeInvalid)) wholeInvalid = true;
+        break;
+      case 2: {
+        uint16_t v = 0;
+        if (!in.u16Value(len, v)) wholeInvalid = true;
+        else {
+          advertLocal = v;
+          if (v > FILTER_ADVERT_HOURS_MAX) wholeInvalid = true;
+        }
+        break;
+      }
+      case 3: {
+        uint32_t childEnd = in.position() + len;
+        if (childEnd > endPos) { wholeInvalid = true; break; }
+        FilterChannel dst;
+        memset(&dst, 0, sizeof(dst));
+        bool invalid = false;
+        // finishField resyncs a malformed element to its end and marks it
+        // invalid, like a semantic rejection; the prefix ends there.
+        forkReadChannel(in, childEnd, dst, invalid);
+        if (!in.finishField(childEnd, invalid)) { wholeInvalid = true; break; }
+        if (!badChans && !invalid && validChannel(&dst) && nchans < FILTER_MAX_CHANNELS) {
+          mesh::Utils::sha256(&dst.hash, sizeof(dst.hash), dst.secret, dst.secret_len);
+          if (apply) channels[nchans] = dst;
+          nchans++;
+        } else {
+          badChans = true;   // first invalid or excess element ends the prefix
+        }
+        break;
+      }
+      case 4: {
+        uint32_t childEnd = in.position() + len;
+        if (childEnd > endPos) { wholeInvalid = true; break; }
+        FilterRule dst;
+        memset(&dst, 0, sizeof(dst));
+        bool invalid = false;
+        forkReadRule(in, childEnd, dst, invalid);
+        if (!in.finishField(childEnd, invalid)) { wholeInvalid = true; break; }
+        if (!badRules && !invalid && validRule(&dst) && nrules < FILTER_MAX_RULES) {
+          if (apply) rules[nrules] = dst;
+          nrules++;
+        } else {
+          badRules = true;
+        }
+        break;
+      }
+      default:
+        if (!in.skip(len)) wholeInvalid = true;
+        break;
+    }
+    if (wholeInvalid) break;
+  }
+  if (wholeInvalid || in.failed()) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    enabled = enabledLocal;
+    limiter.setHours(advertLocal);
+    num_channels = nchans;
+    num_rules = nrules;
+    confineChanMasks(rules, num_rules, num_channels);
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- CLI

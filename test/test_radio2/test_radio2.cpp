@@ -23,17 +23,19 @@ public:
   bool in_progress = false;
   bool retune_ok = true;
   float capture = 6.0f;   // SX126x
-  int noise = -117;
+  uint32_t switch_us = RADIO2_SWITCH_US;   // simulated retune duration
+  uint32_t switch_ms = 0;                  // slow-retune advance on the millis clock
   int retunes = 0;
 
   bool retune(float, float, uint8_t, uint8_t, bool) override {
     retunes++;
+    g_mock_micros += switch_us;
+    g_mock_millis += switch_ms;
     return retune_ok;
   }
   bool hasCompletedReceive() const override { return completed; }
   bool isReceiveInProgress() override { return in_progress; }
   bool isInRecvMode() const override { return in_recv; }
-  int getNoiseFloor() const override { return noise; }
   float captureCostSymbols() const override { return capture; }
 };
 
@@ -338,7 +340,6 @@ TEST(Radio2Timing, KnownPresetMath) {
   EXPECT_EQ(t.secondary_capture_us, 49152u);
   EXPECT_EQ(t.primary_bound_us, 73920u);
   EXPECT_EQ(t.secondary_bound_us, 73920u);
-  EXPECT_TRUE(t.usable);
 }
 
 TEST(Radio2Timing, UserPairOnSx126x) {
@@ -351,6 +352,11 @@ TEST(Radio2Timing, UserPairOnSx126x) {
   ASSERT_TRUE(r.timing(&t));
   EXPECT_EQ(t.primary_capture_us, 12288u);
   EXPECT_EQ(t.secondary_bound_us, 12480u);
+  // Overlap interval is [12288, 12480] us: both visits take its shortest
+  // common safe length, the primary capture.
+  EXPECT_EQ(t.primary_visit_us, 12288u);
+  EXPECT_EQ(t.secondary_visit_us, 12288u);
+  EXPECT_FALSE(t.lossy);
 }
 
 TEST(Radio2Timing, UserPairRejectedOnLr11x0) {
@@ -402,26 +408,149 @@ TEST(Radio2Timing, ReportsNoPreset) {
   EXPECT_STREQ(reply, "unusable: no preset configured");
 }
 
-TEST(Radio2Timing, ActiveAndIdleShares) {
+TEST(Radio2Timing, SymmetricShares) {
   FakeDevice dev;
   Radio2 r(dev);
   setPrimary(r);
   ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
-  ASSERT_TRUE(r.start(false, false));   // active mode from boot
+  ASSERT_TRUE(r.start(false, false));
+
+  // Overlap interval is [49152, 73920] us: both visits take its shortest
+  // common safe length, the capture time.
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_FALSE(t.lossy);
+  EXPECT_EQ(t.switch_learned_us, RADIO2_SWITCH_US);
+  EXPECT_EQ(t.primary_visit_us, 49152u);
+  EXPECT_EQ(t.secondary_visit_us, 49152u);
+  EXPECT_EQ(t.primary_max_airtime_us, 2320384u);   // one max-length SF10/125k packet
+  EXPECT_EQ(t.secondary_max_airtime_us, 2320384u);
+
+  // No mode depends on elapsed time, packet history, or boot age.
+  g_mock_millis += 3600000UL;
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_EQ(t.primary_visit_us, 49152u);
+  EXPECT_EQ(t.secondary_visit_us, 49152u);
+}
+
+TEST(Radio2Timing, DisjointIntervalsUseNearestEndpoints) {
+  // LR11x0 capture cost (8 symbols) on an SF8/SF9 pair at 125 kHz: the safe
+  // intervals [capP, boundS] and [capS, boundP] are disjoint but nonempty, so
+  // each visit takes the nearest endpoint of its own interval.
+  {
+    FakeDevice dev;
+    dev.capture = 8.0f;
+    Radio2 r(dev);
+    r.setPrimary(910.525f, 125.0f, 8, 5);
+    ASSERT_EQ(r.setPreset(915.0f, 125.0f, 9, 5), RADIO2_SET_OK);
+
+    Radio2Timing t;
+    ASSERT_TRUE(r.timing(&t));
+    EXPECT_FALSE(t.lossy);
+    EXPECT_EQ(t.primary_visit_us, 24768u);    // secondary bound: top of primary interval
+    EXPECT_EQ(t.secondary_visit_us, 32768u);  // secondary capture: bottom of its interval
+  }
+  {
+    // Same pair swapped: the disjoint direction flips.
+    FakeDevice dev;
+    dev.capture = 8.0f;
+    Radio2 r(dev);
+    r.setPrimary(910.525f, 125.0f, 9, 5);
+    ASSERT_EQ(r.setPreset(915.0f, 125.0f, 8, 5), RADIO2_SET_OK);
+
+    Radio2Timing t;
+    ASSERT_TRUE(r.timing(&t));
+    EXPECT_FALSE(t.lossy);
+    EXPECT_EQ(t.primary_visit_us, 32768u);    // primary capture
+    EXPECT_EQ(t.secondary_visit_us, 24768u);  // primary bound
+  }
+}
+
+// Drive n visit switches through loop(), one per call, advancing mock time
+// far past any visit length. Each switch is one estimator sample.
+void runSwitches(Radio2& r, int n) {
+  for (int i = 0; i < n; i++) {
+    g_mock_millis += 1000;
+    r.loop(&scheduler_fs, true);
+  }
+}
+
+TEST(Radio2Estimator, ConvergesDownToMeasuredRetune) {
+  g_mock_millis = 0;
+  g_mock_micros = 0;
+  FakeDevice dev;
+  dev.switch_us = 1200;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+
+  runSwitches(r, 600);
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  // Samples quantize to 1250 us; after 600 samples the gap to the 3000 us
+  // cold default has decayed by about 90%.
+  EXPECT_GE(t.switch_learned_us, 1250u);
+  EXPECT_LT(t.switch_learned_us, 1500u);
+  EXPECT_EQ(t.primary_visit_us, 49152u);   // shortest safe visit is the capture
+  EXPECT_GT(t.primary_bound_us, 73920u);   // a faster retune widens the safe interval
+}
+
+TEST(Radio2Estimator, AttacksUpToCeilingThenLossy) {
+  g_mock_millis = 0;
+  g_mock_micros = 0;
+  FakeDevice dev;
+  dev.switch_us = 6000;
+  Radio2 r(dev);
+  r.setPrimary(910.525f, 62.5f, 7, 8);
+  ASSERT_EQ(r.setPreset(911.5f, 500.0f, 10, 8), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
 
   Radio2Timing t;
   ASSERT_TRUE(r.timing(&t));
-  EXPECT_TRUE(t.active_mode);
-  EXPECT_EQ(t.secondary_visit_us, 49152u);
-  EXPECT_EQ(t.primary_visit_us, 4 * 49152u);
-  EXPECT_TRUE(t.secondary_lossy);
-  EXPECT_EQ(t.secondary_max_airtime_us, 2320384u);   // one max-length SF10/125k packet
+  EXPECT_FALSE(t.lossy);
+  EXPECT_EQ(t.primary_visit_us, 12288u);
 
-  g_mock_millis += RADIO2_ACTIVE_HOLD_MS + 1;
+  runSwitches(r, 3);
   ASSERT_TRUE(r.timing(&t));
-  EXPECT_FALSE(t.active_mode);
-  EXPECT_EQ(t.primary_visit_us, 49152u);
-  EXPECT_EQ(t.secondary_visit_us, t.primary_bound_us);
+  // The first 6000 us sample raises the estimate immediately. This pair's
+  // ceiling is 3096 us, so visits clamp there: both intervals collapse to
+  // the single common visit at the capture time.
+  EXPECT_EQ(t.switch_learned_us, 6000u);
+  EXPECT_TRUE(t.lossy);
+  EXPECT_EQ(t.primary_visit_us, 12288u);
+  EXPECT_EQ(t.secondary_visit_us, 12288u);
+
+  // A spike decays: back at 3000 us samples, the estimate releases below
+  // the ceiling within a few hundred retunes and lossy clears.
+  dev.switch_us = 3000;
+  runSwitches(r, 1200);
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_LT(t.switch_learned_us, 3096u);
+  EXPECT_FALSE(t.lossy);
+}
+
+TEST(Radio2Estimator, IgnoresFailedAndPathologicalSamples) {
+  g_mock_millis = 0;
+  g_mock_micros = 0;
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+
+  dev.retune_ok = false;
+  dev.switch_us = 9000;
+  runSwitches(r, 3);
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_EQ(t.switch_learned_us, RADIO2_SWITCH_US);   // failures teach nothing
+
+  dev.retune_ok = true;
+  dev.switch_us = 200000;   // beyond the sanity cap: a stall, not a retune
+  runSwitches(r, 3);
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_EQ(t.switch_learned_us, RADIO2_SWITCH_US);
 }
 
 TEST(Radio2Timing, UnsafePairRejected) {
@@ -647,15 +776,56 @@ TEST(Radio2Scheduler, AlternatesProfiles) {
   r.setPreset(915.0f, 125.0f, 10, 5);
   ASSERT_TRUE(r.start(false, false));
 
-  g_mock_millis += 200;   // past the active primary visit
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;   // past the primary visit
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
   EXPECT_EQ(dev.retunes, 1);
 
-  g_mock_millis += 50;    // past the active secondary visit
+  g_mock_millis += (t.secondary_visit_us + 999) / 1000 + 1;   // past the secondary visit
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
   EXPECT_EQ(dev.retunes, 2);
+}
+
+TEST(Radio2Scheduler, VisitAfterSlowRetuneUsesLearnedEstimate) {
+  // The retune that enters a visit is also the sample that moves the
+  // estimate, so the visit just entered must be scheduled from the updated
+  // timing and anchored when listening actually starts, not when the switch
+  // began.
+  g_mock_millis = 0;
+  g_mock_micros = 0;
+  FakeDevice dev;
+  dev.switch_us = 20000;   // attacks the estimate to 20000 us on the first switch
+  dev.switch_ms = 20;      // and consumes 20 ms of the visit clock
+  Radio2 r(dev);
+  r.setPrimary(910.525f, 125.0f, 8, 5);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 8, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_EQ(t.primary_visit_us, 12288u);   // shortest safe visit for this pair
+  EXPECT_FALSE(t.lossy);
+
+  g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;   // past the primary visit
+  r.loop(&scheduler_fs, true);                               // switches and learns 20 ms
+  ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+  EXPECT_EQ(g_mock_millis, 34u);            // the retune itself advanced the clock
+
+  ASSERT_TRUE(r.timing(&t));
+  EXPECT_TRUE(t.lossy);                      // 20 ms is past this pair's ceiling
+  EXPECT_EQ(t.secondary_visit_us, 12288u);   // visits clamped at the ceiling
+
+  // The retune consumed 20 ms. A stale pre-retune anchor would already have
+  // expired; the fresh visit runs for its full length after listening starts.
+  g_mock_millis = 40;
+  r.loop(&scheduler_fs, true);
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+  g_mock_millis = 47;
+  r.loop(&scheduler_fs, true);
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
 }
 
 TEST(Radio2Scheduler, PrimaryInProgressDefers) {
@@ -677,7 +847,7 @@ TEST(Radio2Scheduler, PrimaryInProgressDefers) {
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
 }
 
-TEST(Radio2Scheduler, ActiveKeepsSecondaryReceive) {
+TEST(Radio2Scheduler, SecondaryReceiveFinishesPastVisit) {
   g_mock_millis = 0;
   FakeDevice dev;
   Radio2 r(dev);
@@ -685,18 +855,19 @@ TEST(Radio2Scheduler, ActiveKeepsSecondaryReceive) {
   r.setPreset(915.0f, 125.0f, 10, 5);
   ASSERT_TRUE(r.start(false, false));
 
-  g_mock_millis += 200;
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;
   r.loop(&scheduler_fs, true);
   ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
 
-  // The primary is busy, but a packet has started: switching away would lose
-  // it and cost the primary at most one packet, so the receive is allowed to
-  // finish instead of being abandoned at the visit deadline.
+  // A packet has started: switching away now would lose it and cost the
+  // other preset at most one packet, so the receive is allowed to finish
+  // instead of being abandoned at the visit deadline.
   dev.in_progress = true;
-  g_mock_millis += 50;
+  g_mock_millis += (t.secondary_visit_us + 999) / 1000 + 1;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
-  EXPECT_EQ(r.getAborts(), 0u);
 
   // Completion is handed to the core before the scheduler may retune.
   dev.in_progress = false;
@@ -708,10 +879,9 @@ TEST(Radio2Scheduler, ActiveKeepsSecondaryReceive) {
   g_mock_millis += 2;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
-  EXPECT_EQ(r.getAborts(), 0u);
 }
 
-TEST(Radio2Scheduler, ActiveAbortsRunawaySecondaryReceive) {
+TEST(Radio2Scheduler, SecondaryRunawayReceiveAbandoned) {
   g_mock_millis = 0;
   FakeDevice dev;
   Radio2 r(dev);
@@ -719,25 +889,24 @@ TEST(Radio2Scheduler, ActiveAbortsRunawaySecondaryReceive) {
   r.setPreset(915.0f, 125.0f, 10, 5);
   ASSERT_TRUE(r.start(false, false));
 
-  g_mock_millis += 200;
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
+  g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;
   r.loop(&scheduler_fs, true);
   ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
 
   // A receive that never completes is bounded by one full packet's airtime.
   dev.in_progress = true;
-  g_mock_millis += 50;
+  g_mock_millis += (t.secondary_visit_us + 999) / 1000 + 1;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
 
-  Radio2Timing t;
-  ASSERT_TRUE(r.timing(&t));
   g_mock_millis += (t.secondary_max_airtime_us + 999) / 1000 + 10;
   r.loop(&scheduler_fs, true);
   EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
-  EXPECT_EQ(r.getAborts(), 1u);
 }
 
-TEST(Radio2Scheduler, IdleHoldsSecondaryReceive) {
+TEST(Radio2Scheduler, PrimaryRunawayReceiveAbandoned) {
   g_mock_millis = 0;
   FakeDevice dev;
   Radio2 r(dev);
@@ -745,15 +914,20 @@ TEST(Radio2Scheduler, IdleHoldsSecondaryReceive) {
   r.setPreset(915.0f, 125.0f, 10, 5);
   ASSERT_TRUE(r.start(false, false));
 
-  g_mock_millis += RADIO2_ACTIVE_HOLD_MS + 1;   // idle
-  r.loop(&scheduler_fs, true);                        // primary -> secondary
-  ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+  Radio2Timing t;
+  ASSERT_TRUE(r.timing(&t));
 
+  // Same bound on the primary side: a stuck receive there must not hold the
+  // secondary visit indefinitely either.
   dev.in_progress = true;
-  g_mock_millis += 100;
+  g_mock_millis += (t.primary_visit_us + 999) / 1000 + 1;
   r.loop(&scheduler_fs, true);
-  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);   // held
-  EXPECT_EQ(r.getAborts(), 0u);
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
+
+  g_mock_millis += (t.primary_max_airtime_us + 999) / 1000 + 10;
+  r.loop(&scheduler_fs, true);
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+  EXPECT_EQ(dev.retunes, 1);
 }
 
 TEST(Radio2Scheduler, TxBlocksSwitching) {
@@ -789,7 +963,7 @@ TEST(Radio2Scheduler, SwitchFailureDisablesScanning) {
   EXPECT_EQ(r.getSwitchErrors(), RADIO2_MAX_SWITCH_FAILURES);
 }
 
-TEST(Radio2Scheduler, PrimaryPacketStartsActiveMode) {
+TEST(Radio2Scheduler, TimingIgnoresHeardPrimaryPackets) {
   g_mock_millis = 0;
   FakeDevice dev;
   Radio2 r(dev);
@@ -797,13 +971,19 @@ TEST(Radio2Scheduler, PrimaryPacketStartsActiveMode) {
   r.setPreset(915.0f, 125.0f, 10, 5);
   ASSERT_TRUE(r.start(false, false));
 
-  g_mock_millis += RADIO2_ACTIVE_HOLD_MS + 1;
-  Radio2Timing t;
-  r.timing(&t);
-  EXPECT_FALSE(t.active_mode);
-  r.notePrimaryPacket();
-  r.timing(&t);
-  EXPECT_TRUE(t.active_mode);
+  Radio2Timing before;
+  ASSERT_TRUE(r.timing(&before));
+
+  // Neither elapsed time nor primary packets heard change the visits: only
+  // measured retunes move the estimate, and none happened without loop().
+  g_mock_millis += 3600000UL;
+  for (int i = 0; i < 100; i++) r.noteRx(RADIO_PROFILE_PRIMARY);
+  Radio2Timing after;
+  ASSERT_TRUE(r.timing(&after));
+  EXPECT_EQ(after.primary_visit_us, before.primary_visit_us);
+  EXPECT_EQ(after.secondary_visit_us, before.secondary_visit_us);
+  EXPECT_EQ(after.switch_learned_us, before.switch_learned_us);
+  EXPECT_FALSE(after.lossy);
 }
 
 // ---------------------------------------------------------------- persistence
@@ -927,6 +1107,55 @@ TEST(Radio2Cli, SetPresetAndStatus) {
   EXPECT_LE(strlen(reply), (size_t)CLI_REPLY_MAX - 1);
 }
 
+// The scanning line must stay short as counters grow digits: a cut at the reply
+// bound would lose the preset at the end, which other tools parse from status.
+// The 139-char bound: text plus the 5-byte direct-reply header fills exactly
+// one 144-byte cipher block, a 150-byte raw frame at zero path bytes, under
+// the stock companion firmware's 173-byte log-forward limit with headroom
+// for path bytes.
+TEST(Radio2Cli, ScanningStatusKeepsPresetWithLargeCounters) {
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  char reply[CLI_REPLY_MAX];
+
+  radio2CLI(r, false, false, "915,125,10,5", reply);
+  g_mock_millis += RADIO2_APPLY_DELAY_MS;
+  r.loop(&scheduler_fs, true);
+  ASSERT_TRUE(r.isScanning());
+
+  for (int i = 0; i < 200000; i++) {
+    r.noteRx(RADIO_PROFILE_PRIMARY);
+    r.noteRx(RADIO_PROFILE_SECONDARY);
+    r.noteTx(RADIO_PROFILE_PRIMARY);
+    r.noteTx(RADIO_PROFILE_SECONDARY);
+    r.noteBoth();
+  }
+  radio2CLI(r, false, false, "status", reply);
+  const char* preset = strstr(reply, "; preset=915,125,10,5");
+  ASSERT_NE(preset, nullptr) << reply;
+  EXPECT_STREQ(preset, "; preset=915,125,10,5");
+  EXPECT_EQ(strstr(reply, "..."), nullptr) << reply;
+  EXPECT_LE(strlen(reply), (size_t)139) << reply;
+  EXPECT_EQ(strstr(reply, "lossy"), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "split="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "nf="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "sw="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "bdrop="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "drop="), nullptr) << reply;
+  EXPECT_EQ(strstr(reply, "abrt="), nullptr) << reply;
+
+  // The pending form is the longest variant ("; apply=pending" adds 15 chars):
+  // it must keep the new preset whole at the same bound.
+  radio2CLI(r, false, false, "915,125,10,6", reply);
+  radio2CLI(r, false, false, "status", reply);
+  EXPECT_NE(strstr(reply, "apply=pending"), nullptr) << reply;
+  preset = strstr(reply, "; preset=915,125,10,6");
+  ASSERT_NE(preset, nullptr) << reply;
+  EXPECT_STREQ(preset, "; preset=915,125,10,6");
+  EXPECT_LE(strlen(reply), (size_t)139) << reply;
+}
+
 TEST(Radio2Cli, PolicyAndAdvert) {
   FakeDevice dev;
   Radio2 r(dev);
@@ -1007,8 +1236,12 @@ TEST(Radio2Cli, Timing) {
   char reply[CLI_REPLY_MAX];
   radio2CLI(r, false, false, "915,125,10,5", reply);
   radio2CLI(r, false, false, "timing", reply);
-  EXPECT_NE(strstr(reply, "primary="), nullptr);
-  EXPECT_NE(strstr(reply, "secondary="), nullptr);
+  // Symmetric SF10 pair at the cold-start estimate: equal 49 ms visits (the
+  // shortest safe length), and no mode field (there is no mode to report any
+  // more).
+  EXPECT_STREQ(reply, "primary=49ms; secondary=49ms; split=50/50; switch=3ms");
+  EXPECT_EQ(strstr(reply, "mode="), nullptr);
+  EXPECT_EQ(strstr(reply, "lossy"), nullptr);
   EXPECT_LE(strlen(reply), (size_t)CLI_REPLY_MAX - 1);
 }
 

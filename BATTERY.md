@@ -99,7 +99,7 @@ configured the gate behaves exactly as before and stays silent.
 
 ## Persistence
 
-Thresholds (and the enabled flag) persist in **`/batt_cfg`**. The suspended
+Thresholds (and the enabled flag) persist in the unified **`/fork_cfg`** file (battery field). The suspended
 flag itself is **never persisted**: it is recomputed from the live voltage on
 every boot, so a reboot mid-suspend can never leave the repeater off after the
 battery recovers. The consequence, stated plainly: a reboot also restarts the
@@ -109,7 +109,7 @@ A `battery` command is written to flash about **3 seconds** later; a power cut
 inside that window loses that change, not the whole file. The write itself is
 staged (scratch copy, read back and checked, previous config kept as a backup,
 and only then swapped in), so a crash mid-write cannot leave you without a
-usable configuration. If `/batt_cfg` ever fails to load, the backup is used and
+usable configuration. If `/fork_cfg` ever fails to load, the backup copy is used and
 repaired on the next save.
 
 ## CLI reference

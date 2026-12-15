@@ -588,9 +588,8 @@ void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, ui
 
 bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   // A policy drop is a deliberate routing decision, evaluated before the
-  // battery/filter gates and counted on its own.
+  // battery/filter gates.
   if (!rx_forward_allowed) {
-    radio2.notePolicyDrop();
     return false;
   }
   // Fleet-channel packets bypass the battery gate (fleet.checkForward returns
@@ -708,7 +707,6 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
     const uint8_t rx = radio2.currentProfile();
     pkt->setRxProfile(rx);
     radio2.noteRx(rx);
-    if (rx == RADIO_PROFILE_PRIMARY) radio2.notePrimaryPacket();
   }
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.capture(pkt, score);
@@ -863,7 +861,7 @@ void MyMesh::radio2QueueDuplicate(mesh::Packet* pkt, mesh::DispatcherAction acti
   uint8_t priority = (uint8_t)((action >> 24) - 1);
   uint32_t delay = action & 0xFFFFFF;
   mesh::Packet* copy = obtainNewPacket();
-  if (!copy) { radio2.noteBothDrop(); return; }
+  if (!copy) return;
   *copy = *pkt;
   copy->setTxProfile(origin ^ 1);
   sendPacket(copy, priority, delay);
@@ -957,7 +955,7 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   // the call site so a disabled feature costs nothing on the receive path
   // (the getCurrentTime() call in particular).
   if (meshClock.isEnabled()) {
-    meshClock.onAdvert(timestamp, id.pub_key, getRTCClock()->getCurrentTime());
+    meshClock.onAdvert(timestamp, id.pub_key, getRTCClock()->getCurrentTime(), millis());
   }
 
   // if this a zero hop advert (and not via 'Share'), add it to neighbours
@@ -1181,6 +1179,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
       region_map(key_store), temp_map(key_store),
       _cli(board, rtc, sensors, region_map, acl, &_prefs, this),
       radio2(radio2_device),
+      fork(filter, battGate, fleet, bot, meshClock, radio2, ham),
       telemetry(MAX_PACKET_PAYLOAD - 4),
       discover_limiter(4, 120),  // max 4 every 2 minutes
       anon_limiter(4, 180)   // max 4 every 3 minutes
@@ -1392,18 +1391,29 @@ void MyMesh::begin(FILESYSTEM *fs) {
   _fs = fs;
   // load persisted prefs
   _cli.loadPrefs(_fs);
-  radio2.begin(_fs);
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.begin(_fs, &self_id, _prefs.node_name, board.getManufacturerName(),
                      FIRMWARE_VERSION, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   mqttObserver.setStatusStatsFn(mqttStatusStats, this);
 #endif
   acl.load(_fs, self_id);
-  filter.begin(fs);
-  ham.load(_fs);
-  battGate.begin(fs);
+  // Device-service wiring precedes the unified load, so applying a stored
+  // fleet/bot/clock config never depends on wiring order.
+  fleet.setClock(fleetClock, this);
+  fleet.setJitter(fleetJitter, this);
+  fleet.setNameProvider(fleetNodeName, this);
+  fleet.setSender(fleetReplySend, this);
+  bot.wire(this, botSend, botJitter);
+  meshClock.setClockFn(meshClockSet, this);
+#ifdef WITH_MQTT_OBSERVER
+  fork.addFeature(FORK_FIELD_MQTT, mqttObserver);
+#endif
+  // Unified store: loads /fork_cfg, or imports the legacy per-feature
+  // files once and writes the unified file (see ForkConfig.h).
+  fork.begin(fs);
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
+  wifiOps.begin(&ota);
 #ifdef WITH_MQTT_OBSERVER
   onlineOtaNet.begin(&mqttObserver);
   onlineOta.begin(&onlineOtaNet, &ota,
@@ -1414,14 +1424,6 @@ void MyMesh::begin(FILESYSTEM *fs) {
  #endif
                   ota.slotSize());
 #endif
-  fleet.setClock(fleetClock, this);
-  fleet.setJitter(fleetJitter, this);
-  fleet.setNameProvider(fleetNodeName, this);
-  fleet.setSender(fleetReplySend, this);
-  fleet.begin(fs);
-  bot.begin(fs, this, botSend, botJitter);
-  meshClock.setClockFn(meshClockSet, this);
-  meshClock.begin(fs);
   // TODO: key_store.begin();
   region_map.load(_fs);
 
@@ -1879,6 +1881,13 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // new private power.
     _cli.handleCommand(sender_timestamp, command, reply);
     ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
+  } else if (strcmp(command, "start ota") == 0) {
+    _cli.handleCommand(sender_timestamp, command, reply);
+    // The common CLI started ElegantOTA and the WiFi address. Start the
+    // LoRa ops server only when that address was reported.
+    if (strncmp(reply, "Started:", 8) == 0) {
+      wifiOps.start();
+    }
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }
@@ -2013,13 +2022,15 @@ void MyMesh::loop() {
   // lazy dirty-flag save for the packet filter config
   filter.loop(_fs);
   bot.loop(_fs);
+  // unified fork-store flush (replaces the per-feature saves when managed)
+  fork.loop(_fs);
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.setRadio(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   mqttObserver.loop();
 #endif
 
   // lazy dirty-flag save for the mesh clock sync config
-  meshClock.loop(_fs);
+  meshClock.loop(_fs, millis());
 
   // fleet config save + script drain (one per pass, after mesh::Mesh::loop()
   // and outside the receive bracket that produced it — never while the filter

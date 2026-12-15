@@ -229,6 +229,9 @@ public:
   }
 };
 
+class ForkReader;
+class ForkWriter;
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
@@ -267,6 +270,7 @@ class FilterRules {
   } content_verdict;
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
 public:
   FilterRules();
@@ -398,6 +402,14 @@ public:
   // persistence
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
+
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { resetToDefaults(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
 
 private:
   // state of a fresh node, and the baseline load() resets to before reading

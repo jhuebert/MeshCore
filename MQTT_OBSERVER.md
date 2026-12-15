@@ -116,7 +116,7 @@ Settings are split in two:
   credentials, topic layout, and the enable switch. This matches the reference
   observer's CLI, and broker-specific data is never ambiguous.
 
-Everything is saved to `/mqtt_prefs` lazily (about three seconds after a change)
+Everything is saved in the unified `/fork_cfg` file (observer field), lazily (about three seconds after a change)
 and survives reboots.
 
 ### Wi-Fi and time
@@ -600,7 +600,7 @@ point at the path or the TLS session; `config` never opened a socket at all.
 | Packet/raw network timeout | 2.5 s |
 | Liveness probe | status message (or one packet/raw per interval when status is off); 60 s PUBACK timeout |
 | TLS heap gate | ~64 KB free and ~18 KB largest block in the TLS pool (PSRAM when present, otherwise internal), plus ~24 KB free and ~8 KB largest internal for a secure connect |
-| Config file | `/mqtt_prefs`, version 5, CRC-checked |
+| Config file | `/fork_cfg` (observer field), CRC-checked |
 
 - **Stale-session recovery.** Some brokers keep the previous session or
   authentication state bound to the identity and silently close an in-process
@@ -614,9 +614,9 @@ point at the path or the TLS session; `config` never opened a socket at all.
 - **Not included:** broker presets, per-slot packet-type allowlists, neighbour
   queries, a WebConfig portal, SNMP, and alerting. Every packet type is captured
   when the switches allow it.
-- **No migration from other observers.** `/mqtt_prefs` uses this fork's own
-  `MQO1` record magic, so flashing from another MeshCore observer build rejects
-  its config and starts from defaults rather than misreading it, so you re-enter
-  the settings once. There is no migration from earlier prototype formats.
+- **No migration from other observers.** Settings from another MeshCore
+  observer build are not read, so you re-enter them once. This fork's earlier
+  `/mqtt_prefs` file is migrated automatically on the first boot with the
+  unified file.
 - **Partial capture is expected** under heavy RF or packet-pool pressure; the
   observer is a window on the mesh, not a guaranteed record of it.

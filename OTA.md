@@ -124,6 +124,13 @@ The app sends only what changed when it can match the running image, and it
 confirms success by reading back the new image's hash after the reboot. A lost
 reply is treated as unknown, not as success.
 
+On ESP32 fork builds, `start ota` also starts a WiFi ops server on port 8080
+alongside the ElegantOTA page on port 80. The app prefers that server when
+the firmware advertises `OTA_FEAT_WIFI_OTA`: it mirrors `ota stage` and
+`ota apply` as HTTP endpoints and feeds the same op frames in windows, so a
+nearby phone runs the verified pipeline without LoRa airtime. The stock page
+stays as a fallback, and a node without the feature bit behaves as before.
+
 ## If something goes wrong
 
 Nothing boots until you confirm. If the new image cannot start its radio on
@@ -148,7 +155,9 @@ stripped dual slot: `-Oz`, no display, no GPS and no BSEC IAQ, so the image
 fits the 96 page cap. GPS clock
 setting is replaced by mesh clock sync, and raw BME680 telemetry stays
 available without BSEC. The phone side and the `ota` CLI are identical on
-both tracks, and the wire format does not change.
+both tracks, and the wire format does not change. Both tracks inflate
+raw DEFLATE (4 KiB window on nRF52) and accept 124-byte LZ chunks; the
+app negotiates each capability from the `OP_INFO` report.
 
 ### Installing the seed (USB, one time)
 

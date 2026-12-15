@@ -9,6 +9,7 @@
 #include <Utils.h>
 
 #include "CliUtil.h"
+#include "ForkConfig.h"
 
 // ---------------------------------------------------------------- helpers
 
@@ -60,39 +61,100 @@ static uint32_t toUs(float v) {
   return (uint32_t)(v + 0.5f);
 }
 
+// Signed variant for bounds, which go negative for pairs too fast to scan:
+// the ceiling arithmetic needs the true negative value, not a clamped zero.
+static int32_t toUsSigned(float v) {
+  if (!(v > -2000000000.0f)) return -2000000000;
+  if (v > 2000000000.0f) return 2000000000;
+  return (int32_t)(v >= 0.0f ? v + 0.5f : v - 0.5f);
+}
+
+static uint32_t preambleSymbols(const Radio2Profile& p) {
+  return p.sf <= 8 ? 32 : 16;   // mirrors RadioLibWrapper::preambleLengthForSF()
+}
+
+static float symbolUs(const Radio2Profile& p) {
+  return ((float)(1UL << p.sf) * 1000.0f) / p.bw;
+}
+
 // Visit bounds: a capture window is long enough to latch the sender's preamble,
 // and the opposite visit is short enough that the preamble survives to the next
-// visit. The preamble length mirrors RadioLibWrapper::preambleLengthForSF().
+// visit. The bound is signed and evaluated at the given retune estimate.
 static void profileTiming(const Radio2Profile& p, float capture_symbols,
-                          uint32_t* capture_us, uint32_t* bound_us) {
-  uint32_t preamble_symbols = p.sf <= 8 ? 32 : 16;
-  float symbol_us = ((float)(1UL << p.sf) * 1000.0f) / p.bw;
+                          uint32_t switch_us, uint32_t* capture_us,
+                          int32_t* bound_us) {
+  float symbol_us = symbolUs(p);
   float capture = capture_symbols * symbol_us;
-  float bound = ((float)preamble_symbols - capture_symbols) * symbol_us
-                - 2.0f * (float)RADIO2_SWITCH_US - (float)RADIO2_LOOP_MARGIN_US;
+  float bound = ((float)preambleSymbols(p) - capture_symbols) * symbol_us
+                - 2.0f * (float)switch_us - (float)RADIO2_LOOP_MARGIN_US;
   *capture_us = toUs(capture);
-  *bound_us = toUs(bound);
+  *bound_us = toUsSigned(bound);
 }
 
 static uint32_t maxUs(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static uint32_t usToMs(uint32_t us) { return (us + 999) / 1000; }
 
+// Floor division by two for possibly negative values (ceiling arithmetic).
+static int32_t halfFloor(int32_t v) {
+  int64_t x = v;
+  return (int32_t)(x >= 0 ? x / 2 : -((-x + 1) / 2));
+}
+
+// Symmetric visit lengths. Each visit must lie in its safe interval: at
+// least its own capture time, at most the other preset's bound. Callers
+// guarantee both intervals are nonempty. Both visits take the shortest common
+// safe length, the larger of the two capture times. A shorter visit means more
+// visits per preamble, so a packet whose sync word would otherwise fall during
+// the other visit still gets another chance to latch. The middle of the
+// interval only buys margin below the bound while stretching the scan cycle
+// toward the preamble length, which is where real packets are lost. When the
+// intervals are disjoint, each visit takes the nearest endpoint, the closest
+// duty split that keeps both visits inside their intervals.
+static void symmetricVisits(uint32_t primary_capture_us,
+                            uint32_t secondary_capture_us,
+                            int32_t primary_bound_us,
+                            int32_t secondary_bound_us,
+                            uint32_t* primary_visit_us,
+                            uint32_t* secondary_visit_us) {
+  uint32_t overlap_lo = maxUs(primary_capture_us, secondary_capture_us);
+  int32_t overlap_hi = primary_bound_us < secondary_bound_us
+                           ? primary_bound_us : secondary_bound_us;
+  if (overlap_hi >= 0 && overlap_lo <= (uint32_t)overlap_hi) {
+    uint32_t visit = overlap_lo;
+    *primary_visit_us = visit;
+    *secondary_visit_us = visit;
+    return;
+  }
+  if ((int32_t)primary_capture_us > primary_bound_us) {
+    // Primary interval sits above the secondary interval.
+    *primary_visit_us = primary_capture_us;
+    *secondary_visit_us = (uint32_t)primary_bound_us;
+  } else {
+    *primary_visit_us = (uint32_t)secondary_bound_us;
+    *secondary_visit_us = secondary_capture_us;
+  }
+}
+
 // Longest packet the preset can carry, using MeshCore's maximum on-air length
 // (payload + path + header/transport) with an explicit header and payload CRC.
-// Once a secondary receive has started the scheduler must not switch away (that
-// guarantees a lost packet); this is the upper bound on how long it may keep
-// the primary waiting. Low-data-rate optimization is assumed on for SF11/12,
-// which over-estimates rather than under-estimates the bound.
+// Once a receive has started the scheduler must not switch away (that
+// guarantees a lost packet); this is the upper bound on how long one packet
+// may keep the other preset waiting. Low-data-rate optimization is assumed on
+// for SF11/12, which over-estimates rather than under-estimates the bound.
 static uint32_t profileMaxAirtimeUs(const Radio2Profile& p) {
   static constexpr uint32_t kMaxOnAirBytes = MAX_PACKET_PAYLOAD + MAX_PATH_SIZE + 6;
-  uint32_t preamble_symbols = p.sf <= 8 ? 32 : 16;
-  float symbol_us = ((float)(1UL << p.sf) * 1000.0f) / p.bw;
+  float symbol_us = symbolUs(p);
   uint32_t de = p.sf >= 11 ? 1 : 0;
   float num = 8.0f * (float)kMaxOnAirBytes - 4.0f * (float)p.sf + 28.0f + 16.0f;
   float den = 4.0f * (float)(p.sf - 2 * de);
   uint32_t payload_symbols = 8 + (uint32_t)ceilf(num / den) * (uint32_t)p.cr;
-  float symbols = (float)preamble_symbols + 4.25f + (float)payload_symbols;
+  float symbols = (float)preambleSymbols(p) + 4.25f + (float)payload_symbols;
   return toUs(symbols * symbol_us);
+}
+
+static uint32_t visitUsFor(const Radio2Timing& t, uint8_t profile) {
+  return profile == RADIO_PROFILE_SECONDARY ? t.secondary_visit_us
+                                            : t.primary_visit_us;
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -117,16 +179,15 @@ void Radio2::resetToDefaults() {
   pending_apply = false;
   pending_apply_at_ms = 0;
   conflict_state = RADIO2_CONFLICT_NONE;
-  phase = PHASE_PRIMARY;
   current = RADIO_PROFILE_PRIMARY;
   phase_end_ms = 0;
-  secondary_rx_deadline_ms = 0;
-  last_primary_packet_ms = 0;
+  rx_deadline_ms = 0;
+  switch_est_us = RADIO2_SWITCH_US;
   switch_failures = 0;
 
   rx_primary = rx_secondary = tx_primary = tx_secondary = 0;
-  both = both_drop = policy_drop = aborts = 0;
-  switches = switch_errors = 0;
+  both = 0;
+  switch_errors = 0;
   save_flag.reset();
 }
 
@@ -154,16 +215,14 @@ bool Radio2::start(bool rxps_enabled, bool extra_sf_enabled) {
 
   active = true;
   current = RADIO_PROFILE_PRIMARY;
-  phase = PHASE_PRIMARY;
   switch_failures = 0;
-  last_primary_packet_ms = millis();  // start in active mode for the first 30 s
   scheduleFromNow();
   return true;
 }
 
 void Radio2::pauseForPrimaryChange() {
   paused = true;
-  secondary_rx_deadline_ms = 0;
+  rx_deadline_ms = 0;
   if (active && current != RADIO_PROFILE_PRIMARY) {
     switchTo(RADIO_PROFILE_PRIMARY, false);   // loop() retries if busy
   }
@@ -183,8 +242,6 @@ void Radio2::resumeAfterPrimaryChange(bool rxps_enabled, bool extra_sf_enabled) 
   if (!active) {
     active = true;
     current = RADIO_PROFILE_PRIMARY;
-    phase = PHASE_PRIMARY;
-    last_primary_packet_ms = millis();
   }
   switch_failures = 0;
   scheduleFromNow();
@@ -237,33 +294,57 @@ bool Radio2::timing(Radio2Timing* out) const {
   if (!validTuple(secondary.freq, secondary.bw, secondary.sf, secondary.cr)) return false;
 
   float capture_symbols = device.captureCostSymbols();
-  profileTiming(primary, capture_symbols, &out->primary_capture_us, &out->primary_bound_us);
-  profileTiming(secondary, capture_symbols, &out->secondary_capture_us, &out->secondary_bound_us);
-
-  out->usable = out->secondary_capture_us <= out->primary_bound_us &&
-                out->primary_capture_us <= out->secondary_bound_us;
-  out->active_mode = usesActiveMode();
-  out->primary_visit_us = primaryVisitUs(*out);
-  out->secondary_visit_us = secondaryVisitUs(*out);
-  out->secondary_lossy = out->active_mode &&
-                         out->primary_visit_us > out->secondary_bound_us;
+  int32_t primary_bound_l, secondary_bound_l;
+  profileTiming(primary, capture_symbols, switch_est_us,
+                &out->primary_capture_us, &primary_bound_l);
+  profileTiming(secondary, capture_symbols, switch_est_us,
+                &out->secondary_capture_us, &secondary_bound_l);
+  out->primary_bound_us = primary_bound_l > 0 ? (uint32_t)primary_bound_l : 0;
+  out->secondary_bound_us = secondary_bound_l > 0 ? (uint32_t)secondary_bound_l : 0;
+  out->primary_max_airtime_us = profileMaxAirtimeUs(primary);
   out->secondary_max_airtime_us = profileMaxAirtimeUs(secondary);
-  return out->usable;
+  out->switch_learned_us = switch_est_us;
+
+  // Feasibility ceiling: the largest retune estimate at which both safe
+  // intervals stay nonempty. Each bound falls by 2 us per us of estimate, so
+  // a slack of s us at the learned estimate buys s/2 of headroom.
+  int32_t slack_p = primary_bound_l - (int32_t)out->secondary_capture_us;
+  int32_t slack_s = secondary_bound_l - (int32_t)out->primary_capture_us;
+  int32_t ceiling_p = (int32_t)switch_est_us + halfFloor(slack_p);
+  int32_t ceiling_s = (int32_t)switch_est_us + halfFloor(slack_s);
+  int32_t ceiling = ceiling_p < ceiling_s ? ceiling_p : ceiling_s;
+  out->lossy = ceiling < (int32_t)switch_est_us;
+  if (ceiling < 0) return false;
+
+  // Visits use the learned estimate capped at the ceiling: a radio that has
+  // learned slower than this pair wants keeps scanning at the ceiling
+  // (lossy) instead of oscillating in and out of conflict=timing.
+  uint32_t used = (int32_t)switch_est_us > ceiling ? (uint32_t)ceiling : switch_est_us;
+  int32_t round_up = 2 * ((int32_t)switch_est_us - (int32_t)used);
+  symmetricVisits(out->primary_capture_us, out->secondary_capture_us,
+                  primary_bound_l + round_up, secondary_bound_l + round_up,
+                  &out->primary_visit_us, &out->secondary_visit_us);
+  return true;
 }
 
-bool Radio2::usesActiveMode() const {
-  return (uint32_t)(millis() - last_primary_packet_ms) < RADIO2_ACTIVE_HOLD_MS;
-}
-
-uint32_t Radio2::primaryVisitUs(const Radio2Timing& t) const {
-  if (!t.active_mode) return maxUs(t.primary_capture_us, RADIO2_MIN_VISIT_US);
-  uint32_t sv = maxUs(t.secondary_capture_us, RADIO2_MIN_VISIT_US);
-  return maxUs(t.primary_capture_us, RADIO2_ACTIVE_SECONDARY_DIV * sv);
-}
-
-uint32_t Radio2::secondaryVisitUs(const Radio2Timing& t) const {
-  if (!t.active_mode) return t.primary_bound_us;   // the maximum safe share
-  return maxUs(t.secondary_capture_us, RADIO2_MIN_VISIT_US);
+// Adapt the retune estimate to one measured retune. The bound math needs a
+// worst-case retune time, so the estimate tracks the recent upper envelope:
+// it jumps immediately to a slower sample, then releases slowly toward
+// faster ones. The state is a single bounded integer with a memory of a few
+// hundred retunes, so long uptimes cannot accumulate error or drift, and
+// micros() wraparound is handled by the caller's unsigned subtraction.
+void Radio2::noteRetuneSample(uint32_t sample_us) {
+  if (sample_us > RADIO2_SWITCH_SANITY_MAX_US) return;   // a stall, not a retune
+  uint32_t q = ((sample_us + RADIO2_SWITCH_QUANTUM_US - 1) /
+                RADIO2_SWITCH_QUANTUM_US) *
+               RADIO2_SWITCH_QUANTUM_US;
+  if (q == 0) q = RADIO2_SWITCH_QUANTUM_US;
+  if (q > switch_est_us) {
+    switch_est_us = q;
+  } else if (q < switch_est_us) {
+    switch_est_us -= (switch_est_us - q + RADIO2_SWITCH_DECAY_DIV - 1) /
+                     RADIO2_SWITCH_DECAY_DIV;
+  }
 }
 
 // ---------------------------------------------------------------- scheduler
@@ -271,10 +352,8 @@ uint32_t Radio2::secondaryVisitUs(const Radio2Timing& t) const {
 void Radio2::scheduleFromNow() {
   Radio2Timing t;
   if (!timing(&t)) return;
-  secondary_rx_deadline_ms = 0;
-  phase = current == RADIO_PROFILE_SECONDARY ? PHASE_SECONDARY : PHASE_PRIMARY;
-  phase_end_ms = millis() + usToMs(current == RADIO_PROFILE_SECONDARY
-                                   ? secondaryVisitUs(t) : primaryVisitUs(t));
+  rx_deadline_ms = 0;
+  phase_end_ms = millis() + usToMs(visitUsFor(t, current));
 }
 
 bool Radio2::switchTo(uint8_t profile, bool abort_receive, bool force) {
@@ -286,7 +365,10 @@ bool Radio2::switchTo(uint8_t profile, bool abort_receive, bool force) {
   if (!abort_receive && device.isReceiveInProgress()) return false;
 
   const Radio2Profile& p = profile == RADIO_PROFILE_PRIMARY ? primary : secondary;
-  if (!device.retune(p.freq, p.bw, p.sf, p.cr, abort_receive)) {
+  uint32_t retune_start_us = micros();
+  bool retuned = device.retune(p.freq, p.bw, p.sf, p.cr, abort_receive);
+  uint32_t sample_us = (uint32_t)(micros() - retune_start_us);
+  if (!retuned) {
     switch_failures++;
     switch_errors++;
     if (switch_failures >= RADIO2_MAX_SWITCH_FAILURES) {
@@ -295,10 +377,10 @@ bool Radio2::switchTo(uint8_t profile, bool abort_receive, bool force) {
     }
     return false;
   }
+  noteRetuneSample(sample_us);
   switch_failures = 0;
   conflict_state = RADIO2_CONFLICT_NONE;
   current = profile;
-  switches++;
   return true;
 }
 
@@ -318,7 +400,7 @@ bool Radio2::selectTxProfile(uint8_t profile) {
 }
 
 void Radio2::loop(FILESYSTEM* fs, bool quiet) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed && save_flag.due()) save(fs);
 
   uint32_t now = millis();
 
@@ -353,46 +435,35 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
     return;
   }
 
-  if (phase == PHASE_PRIMARY) {
-    if (device.isReceiveInProgress()) {   // primary wins
+  // Visit ended: switch to the other preset, identically in both directions.
+  // A receive in progress is never abandoned until it has had a full longest
+  // packet's airtime on the current preset: switching away mid-packet
+  // guarantees its loss, and the bound keeps one stuck receive (a false
+  // preamble on noise) from holding the other preset indefinitely.
+  const uint8_t other = current == RADIO_PROFILE_SECONDARY
+                            ? RADIO_PROFILE_PRIMARY : RADIO_PROFILE_SECONDARY;
+  bool abort_receive = false;
+  if (device.isReceiveInProgress()) {
+    if (rx_deadline_ms == 0) {
+      uint32_t max_airtime_us = current == RADIO_PROFILE_SECONDARY
+                                    ? t.secondary_max_airtime_us
+                                    : t.primary_max_airtime_us;
+      rx_deadline_ms = now + usToMs(max_airtime_us) + 1;
+    }
+    if ((int32_t)(now - rx_deadline_ms) < 0) {
       phase_end_ms = now + 1;
       return;
     }
-    if (switchTo(RADIO_PROFILE_SECONDARY, false)) {
-      phase = PHASE_SECONDARY;
-      secondary_rx_deadline_ms = 0;
-      phase_end_ms = now + usToMs(secondaryVisitUs(t));
-    } else if (active) {
-      phase_end_ms = now + RADIO2_SWITCH_RETRY_MS;
-    }
-    return;
+    abort_receive = true;   // deadline passed: abandon the stuck receive
+  } else {
+    rx_deadline_ms = 0;
   }
-
-  // PHASE_SECONDARY
-  if (device.isReceiveInProgress()) {
-    // A packet has started. Switching away now guarantees its loss, and the
-    // primary only stands to miss one packet, so let it finish. The wait is
-    // bounded by the largest packet the secondary preset can carry: a receive
-    // that never completes is abandoned (and counted) rather than holding the
-    // primary indefinitely.
-    if (secondary_rx_deadline_ms == 0) {
-      secondary_rx_deadline_ms = now + usToMs(t.secondary_max_airtime_us) + 1;
-    }
-    if ((int32_t)(now - secondary_rx_deadline_ms) < 0) return;
-    if (switchTo(RADIO_PROFILE_PRIMARY, true)) {
-      noteAbort();
-      secondary_rx_deadline_ms = 0;
-      phase = PHASE_PRIMARY;
-      phase_end_ms = now + usToMs(primaryVisitUs(t));
-    } else if (active) {
-      phase_end_ms = now + RADIO2_SWITCH_RETRY_MS;
-    }
-    return;
-  }
-  secondary_rx_deadline_ms = 0;
-  if (switchTo(RADIO_PROFILE_PRIMARY, false)) {
-    phase = PHASE_PRIMARY;
-    phase_end_ms = now + usToMs(primaryVisitUs(t));
+  if (switchTo(other, abort_receive)) {
+    // scheduleFromNow() recomputes timing after the retune just measured
+    // (an upward attack lands on this switch) and starts the visit clock
+    // when the radio actually begins listening on the new preset, matching
+    // the dwell the capture and bound formulas describe.
+    scheduleFromNow();
   } else if (active) {
     phase_end_ms = now + RADIO2_SWITCH_RETRY_MS;
   }
@@ -419,7 +490,6 @@ bool Radio2::applyPending() {
     active = was_active;
     return false;   // busy: retry on a later loop pass
   }
-  last_primary_packet_ms = millis();
   scheduleFromNow();
   return true;
 }
@@ -448,10 +518,6 @@ uint32_t Radio2::getSleepMs() {
 }
 
 // ---------------------------------------------------------------- counters
-
-void Radio2::notePrimaryPacket() {
-  last_primary_packet_ms = millis();
-}
 
 void Radio2::noteRx(uint8_t profile) {
   if (profile == RADIO_PROFILE_SECONDARY) rx_secondary++;
@@ -587,6 +653,64 @@ void Radio2::save(FILESYSTEM* fs) {
   else save_flag.retryLater();
 }
 
+// --- unified fork-store codec (see ForkConfig.h) ---
+// Fields: 1 enabled, 2 policy primary, 3 policy secondary, 4 advert,
+// 5 sf, 6 cr (all u8), 7 freq MHz and 8 bw kHz (float). Decoding assembles
+// the same record the legacy loader validates, then applies it the same way.
+
+bool Radio2::forkWrite(ForkWriter& out) {
+  return out.u8f(1, cfg.enabled) &&
+         out.u8f(2, cfg.policy_primary) &&
+         out.u8f(3, cfg.policy_secondary) &&
+         out.u8f(4, cfg.advert) &&
+         out.u8f(5, secondary.sf) &&
+         out.u8f(6, secondary.cr) &&
+         out.floatf(7, secondary.freq) &&
+         out.floatf(8, secondary.bw);
+}
+
+bool Radio2::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  Radio2CfgRecord rec;
+  memset(&rec, 0, sizeof(rec));
+  memcpy(rec.magic, RADIO2_CFG_MAGIC, 4);
+  rec.version = RADIO2_CFG_VERSION;
+  rec.policy_primary = RADIO2_ACTION_SAME;
+  rec.policy_secondary = RADIO2_ACTION_SAME;
+  rec.advert = RADIO2_ADVERT_PRIMARY;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1: if (!in.u8Value(len, rec.enabled)) return false; break;
+      case 2: if (!in.u8Value(len, rec.policy_primary)) return false; break;
+      case 3: if (!in.u8Value(len, rec.policy_secondary)) return false; break;
+      case 4: if (!in.u8Value(len, rec.advert)) return false; break;
+      case 5: if (!in.u8Value(len, rec.sf)) return false; break;
+      case 6: if (!in.u8Value(len, rec.cr)) return false; break;
+      case 7: if (!in.floatValue(len, rec.freq_mhz)) return false; break;
+      case 8: if (!in.floatValue(len, rec.bw_khz)) return false; break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (in.failed() || !radio2ValidateRecord(rec)) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    resetToDefaults();
+    applyRecord(rec);
+  }
+  return true;
+}
+
+void Radio2::applyRecord(const Radio2CfgRecord& rec) {
+  cfg = rec;
+  secondary.freq = rec.freq_mhz;
+  secondary.bw = rec.bw_khz;
+  secondary.sf = rec.sf;
+  secondary.cr = rec.cr;
+}
+
 void Radio2::load(FILESYSTEM* fs) {
   resetToDefaults();
   save_flag.reset();
@@ -614,11 +738,7 @@ void Radio2::load(FILESYSTEM* fs) {
   memcpy(&rec, buf, sizeof(rec));
   if (!radio2ValidateRecord(rec)) return;
 
-  cfg = rec;
-  secondary.freq = rec.freq_mhz;
-  secondary.bw = rec.bw_khz;
-  secondary.sf = rec.sf;
-  secondary.cr = rec.cr;
+  applyRecord(rec);
 
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
 }
@@ -651,32 +771,19 @@ static void radio2Status(Radio2& r, char* reply) {
     return;
   }
 
-  Radio2Timing t;
-  bool usable = r.timing(&t);
-  unsigned pct = 50;
-  if (usable) {
-    uint32_t total = t.primary_visit_us + t.secondary_visit_us;
-    if (total > 0) pct = (unsigned)((uint64_t)t.primary_visit_us * 100 / total);
-  }
-
+  // Keep this line short: it is cut to CLI_REPLY_MAX, and the preset at the end
+  // must survive on long-uptime nodes whose counters have grown digits.
   char line[256];
   CliBuf buf(line, sizeof(line));
   buf.add("on");
   if (r.hasPendingApply()) buf.add("; apply=pending");
   buf.add("; at=%s", r.currentProfile() == RADIO_PROFILE_SECONDARY ? "radio2" : "primary");
-  buf.add("; mode=%s", t.active_mode ? "active" : "idle");
-  if (t.secondary_lossy) buf.add("; lossy");
-  buf.add("; split=%u/%u", pct, 100 - pct);
-  buf.add("; nf=%d", r.getNoiseFloor());
-  buf.add("; sw=%lu; swf=%lu", (unsigned long)r.getSwitchCount(),
-          (unsigned long)r.getSwitchErrors());
+  buf.add("; swf=%lu", (unsigned long)r.getSwitchErrors());
   buf.add("; rx=%lu/%lu", (unsigned long)r.getRxPrimary(),
           (unsigned long)r.getRxSecondary());
   buf.add("; tx=%lu/%lu", (unsigned long)r.getTxPrimary(),
           (unsigned long)r.getTxSecondary());
-  buf.add("; both=%lu; bdrop=%lu; drop=%lu; abrt=%lu", (unsigned long)r.getBoth(),
-          (unsigned long)r.getBothDrop(), (unsigned long)r.getPolicyDrop(),
-          (unsigned long)r.getAborts());
+  buf.add("; both=%lu", (unsigned long)r.getBoth());
   buf.add("; preset=%s", preset);
   cliCutReply(reply, CLI_REPLY_MAX, line);
 }
@@ -703,11 +810,11 @@ static void radio2TimingReply(Radio2& r, char* reply) {
   unsigned pct = total > 0
       ? (unsigned)((uint64_t)t.primary_visit_us * 100 / total) : 50;
   snprintf(reply, CLI_REPLY_MAX,
-           "primary=%lums; secondary=%lums; split=%u/%u; switch=%lums; mode=%s",
+           "primary=%lums; secondary=%lums; split=%u/%u; switch=%lums%s",
            (unsigned long)(t.primary_visit_us / 1000),
            (unsigned long)(t.secondary_visit_us / 1000), pct, 100 - pct,
-           (unsigned long)(RADIO2_SWITCH_US / 1000),
-           t.active_mode ? "active" : "idle");
+           (unsigned long)((t.switch_learned_us + 999) / 1000),
+           t.lossy ? "; lossy" : "");
 }
 
 static bool parseFloatToken(const char* tok, float* out) {

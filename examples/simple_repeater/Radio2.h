@@ -52,18 +52,23 @@ struct Radio2Profile {
 };
 
 struct Radio2Timing {
-  bool usable;
-  bool active_mode;
-  bool secondary_lossy;
+  // True when the learned retune estimate exceeds this pair's feasibility
+  // ceiling: visits are computed at the ceiling and modeled loss is no
+  // longer zero. The bounds below are evaluated at the learned estimate;
+  // the visits at the learned estimate capped at the ceiling.
+  // See Radio2::timing().
+  bool lossy;
   uint32_t primary_capture_us;
   uint32_t secondary_capture_us;
   uint32_t primary_bound_us;
   uint32_t secondary_bound_us;
   uint32_t primary_visit_us;
   uint32_t secondary_visit_us;
-  // Longest packet the secondary preset can carry. Once a secondary receive
-  // has started, the scheduler lets it finish for at most this long, so one
-  // packet (not an arbitrary stuck receive) can hold the primary.
+  uint32_t switch_learned_us;   // estimate measured on this node, RAM only
+  // Longest packet each preset can carry. Once a receive has started, the
+  // scheduler lets it finish for at most this long, so one packet (not an
+  // arbitrary stuck receive) can hold the other preset waiting.
+  uint32_t primary_max_airtime_us;
   uint32_t secondary_max_airtime_us;
 };
 
@@ -77,9 +82,11 @@ public:
   virtual bool hasCompletedReceive() const = 0;
   virtual bool isReceiveInProgress() = 0;
   virtual bool isInRecvMode() const = 0;
-  virtual int getNoiseFloor() const = 0;
   virtual float captureCostSymbols() const = 0;
 };
+
+class ForkReader;
+class ForkWriter;
 
 class Radio2 : public RadioProfileControl {
 public:
@@ -138,35 +145,32 @@ public:
   uint32_t getSleepMs();
 
   // counters
-  void notePrimaryPacket();
   void noteRx(uint8_t profile);
   void noteTx(uint8_t profile);
   void noteBoth() { both++; }
-  void noteBothDrop() { both_drop++; }
-  void notePolicyDrop() { policy_drop++; }
-  void noteAbort() { aborts++; }
 
   // status read-outs
-  int getNoiseFloor() const { return device.getNoiseFloor(); }
-  uint32_t getSwitchCount() const { return switches; }
   uint32_t getSwitchErrors() const { return switch_errors; }
   uint32_t getRxPrimary() const { return rx_primary; }
   uint32_t getRxSecondary() const { return rx_secondary; }
   uint32_t getTxPrimary() const { return tx_primary; }
   uint32_t getTxSecondary() const { return tx_secondary; }
   uint32_t getBoth() const { return both; }
-  uint32_t getBothDrop() const { return both_drop; }
-  uint32_t getPolicyDrop() const { return policy_drop; }
-  uint32_t getAborts() const { return aborts; }
 
   // persistence
   void save(FILESYSTEM* fs);
   void load(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }
+  // Unified fork-store codec (see ForkConfig.h).
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t endPos, bool apply);
+  void forkReset() { resetToDefaults(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.reset(); }
+  void setForkManaged(bool managed) { fork_managed = managed; }
+
 
 private:
-  enum Phase : uint8_t { PHASE_PRIMARY, PHASE_SECONDARY };
-
   Radio2Device& device;
   Radio2CfgRecord cfg;
   Radio2Profile primary;
@@ -178,26 +182,25 @@ private:
   uint32_t pending_apply_at_ms = 0;
   Radio2Conflict conflict_state = RADIO2_CONFLICT_NONE;
 
-  Phase phase = PHASE_PRIMARY;
   uint8_t current = RADIO_PROFILE_PRIMARY;
   uint32_t phase_end_ms = 0;
-  uint32_t secondary_rx_deadline_ms = 0;   // bound on one secondary receive
-  uint32_t last_primary_packet_ms = 0;
+  uint32_t rx_deadline_ms = 0;   // bound on the receive in progress, if any
+  uint32_t switch_est_us = RADIO2_SWITCH_US;   // learned retune estimate, RAM only
   uint8_t switch_failures = 0;
 
   uint32_t rx_primary = 0, rx_secondary = 0;
   uint32_t tx_primary = 0, tx_secondary = 0;
-  uint32_t both = 0, both_drop = 0, policy_drop = 0, aborts = 0;
-  uint32_t switches = 0, switch_errors = 0;
+  uint32_t both = 0;
+  uint32_t switch_errors = 0;
 
   LazySave save_flag;
+  bool fork_managed = false;  // ForkConfig owns the save when true
 
   void resetToDefaults();
+  void applyRecord(const Radio2CfgRecord& rec);
   bool applyPending();
   bool switchTo(uint8_t profile, bool abort_receive, bool force = false);
-  bool usesActiveMode() const;
-  uint32_t primaryVisitUs(const Radio2Timing& t) const;
-  uint32_t secondaryVisitUs(const Radio2Timing& t) const;
+  void noteRetuneSample(uint32_t sample_us);
   void scheduleFromNow();
   Radio2Conflict evaluate(bool rxps_enabled, bool extra_sf_enabled) const;
 };

@@ -1,3 +1,18 @@
+- **Mesh clock sync gains trusted-key mode.** Pin up to 3 GPS or NTP-backed
+  nodes by public key (`clock mesh trusted add`, `clock mesh mode
+  trusted|auto`) and take time from their adverts as truth, like selecting an
+  NTP server. `auto` uses trusted time while heard and falls back to the mesh
+  median after a timeout in hours (default 72, `clock mesh timeout`), with
+  `clock mesh stats` showing the last mesh batch. The status `slots=` field
+  now reads quorum over capacity (`22/33`), a deliberate breaking change for
+  anyone parsing the old order. See [MESHCLOCK.md](./MESHCLOCK.md).
+- **One unified fork config file.** Filter rules and channels, battery thresholds, fleet channel/tags, bot config, mesh clock knobs, radio2 settings, ham settings and MQTT observer settings now persist together in `/fork_cfg` as individually identified fields, instead of eight per-feature files. Existing per-feature files are migrated automatically on first boot and then removed. Adding a field later needs no file migration: unknown fields are skipped by length, so newer files still load on older unified firmware. Power settings (`cpu.freq`, `radio.rxps`) remain in `/prefs.json` for now.
+- **WiFi OTA ops for ESP32 fork builds.** `start ota` keeps serving the
+  ElegantOTA update page and also starts a small HTTP server on port 8080
+  that feeds LoRa OTA ops to the same engine. The app prefers that verified
+  pipeline over WiFi when the firmware advertises `OTA_FEAT_WIFI_OTA`, with
+  windowed resume and the usual Commit step, and falls back to the update
+  page otherwise. See [OTA.md](./OTA.md).
 - **Fleet replies follow the scope the request arrived on.** An `!ack` reply,
   including one from an `!at` job, now floods on the same region scope as the
   message that asked for it instead of always using the default region. An
@@ -9,7 +24,13 @@
   `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
   DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT
   button. Later updates are LoRa only. See [OTA.md](./OTA.md).
+- **DEFLATE on QSPI nRF52 OTA.** QSPI repeater builds now inflate DEFLATE
+  like the dual-slot builds (4 KiB window, negotiated by the `0x04` codec
+  bit), and also advertise 124-byte LZ chunks and delta streaming. Older
+  apps keep sending raw literals. No wire-format change.
+- **Radio2 shares time symmetrically and learns its retune time.** The active/idle visit modes are gone: both presets now get equal clamped visits at the shortest safe length, so modeled packet loss is even on both and the scan cycle stays short instead of the secondary starving whenever the primary was busy. Each node measures its actual retunes and adapts its switch estimate in RAM (3 ms cold start, relearned every boot); if a radio is slower than the configured pair wants, `radio2 timing` reports `lossy` and visits stay at the pair ceiling instead of the secondary stopping. The `mode=` field is removed from `radio2 status` and `radio2 timing`. Existing `/radio2_cfg` files load unchanged, and radio2 off is untouched. See [RADIO2.md](./RADIO2.md).
 - **Radio2 deferred apply is bounded.** `radio2 off` used to wait for the outbound queue to drain before retuning to the primary preset. A reply the companion never acknowledged could keep that queue busy forever, leaving the node stuck on the secondary preset and unresponsive until a power cycle. The change now applies about ten seconds after the command even if a packet is still queued. See [RADIO2.md](./RADIO2.md).
+- **Radio2 status line is shorter.** The scanning status reply no longer carries `lossy`, `split`, `nf`, `sw`, `bdrop`, `drop` or `abrt`. Counters grow digits with uptime, and on a long-uptime node the line could reach the reply cap and lose the `preset=` field at the end, which MeshCoreRepeaterManager parses from status. `split` remains in `radio2 timing` and the noise floor in the stats summary. See [RADIO2.md](./RADIO2.md).
 - **Online OTA follows redirects and tolerates long headers.** GitHub release downloads redirect to `objects.githubusercontent.com` and send a large `Content-Security-Policy` header. The fetch now follows the redirect and no longer overflows its line buffer on a long header.
 - **Release artifacts keep the `v` prefix.** The local release build and `build.sh` now produce `<env>-v<version>.<ext>` names that match the firmware's download URL. Existing dev.12 and dev.13 assets were renamed in place so published URLs work again.
 - **RXPS catch-up from EasySkyMesh.** The noise-floor estimate now skips the

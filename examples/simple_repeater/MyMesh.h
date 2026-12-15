@@ -44,7 +44,9 @@
 #include "MeshClockSync.h"
 #include "Radio2.h"
 #include "HamMode.h"
+#include "ForkConfig.h"
 #include "OtaUpdate.h"
+#include "WifiOtaOps.h"
 #ifdef WITH_MQTT_OBSERVER
 #include "../mqtt_observer/MQTTObserver.h"
 #include "OnlineOtaCore.h"
@@ -101,7 +103,6 @@ public:
   bool hasCompletedReceive() const override { return radio_driver.hasCompletedReceive(); }
   bool isReceiveInProgress() override { return radio_driver.isReceiveInProgress(); }
   bool isInRecvMode() const override { return radio_driver.isInRecvMode(); }
-  int getNoiseFloor() const override { return radio_driver.getNoiseFloor(); }
   float captureCostSymbols() const override {
     return radio_driver.rxPowerSavingCaptureCostSymbols();
   }
@@ -133,9 +134,11 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   ChatBot bot;
   MeshClockSync meshClock;
   OtaUpdate ota;
+  WifiOtaOps wifiOps;
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;
+  ForkConfig fork;
   HamAdvertName hamAdvertName() const {
     return HamAdvertName(_prefs.node_name, _prefs.advert_loc_policy != ADVERT_LOC_NONE);
   }

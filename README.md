@@ -69,10 +69,11 @@ guide.
 
 ### 📻 Second radio preset
 
-One transceiver, two LoRa presets. The repeater keeps its normal preset as the
-protected home channel and visits a second preset for short windows, so it can
-repeat adverts and group flood traffic between two nearby networks, or simply
-listen to a second preset. Direct messages, ACKs, path returns and traces never
+One transceiver, two LoRa presets. While radio2 is on, the repeater alternates
+between its normal preset and a second preset in equal, clamped visits, so it
+can repeat adverts and group flood traffic between two nearby networks, or
+simply listen to a second preset. The normal preset is the fallback again
+whenever radio2 is off. Direct messages, ACKs, path returns and traces never
 cross, replies go back on the preset the request arrived on, and the existing
 packet filter applies to both. Off by default: with radio2 off the node behaves
 like stock firmware.
@@ -104,7 +105,12 @@ adverts it hears. When enabled (`clock mesh on`), it waits for a batch of distin
 sources to agree on the median before stepping the RTC; it is off by default.
 Advert timestamps earlier than the firmware build timestamp are rejected and
 never enter the batch. Public adverts are not a root of trust, so this is for
-plausible time on clockless nodes, not authoritative timekeeping.
+plausible time on clockless nodes, not authoritative timekeeping. Operators who
+run GPS or NTP-backed nodes can instead pin up to 3 of their public keys
+(`clock mesh trusted add`, `clock mesh mode trusted|auto`) and take time from
+those adverts as truth, like selecting an NTP server: `auto` uses trusted time
+while it is heard and falls back to the mesh median after a configurable timeout
+in hours, with `clock mesh stats` showing the last mesh batch for diagnosis.
 
 → Full guide: **[MESHCLOCK.md](./MESHCLOCK.md)**
 
@@ -149,7 +155,11 @@ ESP32 repeaters are updated over the mesh with the
 way to run an update. It talks to a stock companion over Bluetooth or TCP,
 stages the image in the inactive A/B slot, verifies it before applying, and
 boots it only when you confirm. If the new image cannot start its radio, the
-repeater flips back on its own.
+repeater flips back on its own. ESP32 fork builds also serve the same op
+stream over WiFi HTTP after `start ota` (ElegantOTA stays on port 80, the
+ops server is on port 8080), so a nearby phone can run the verified pipeline
+without LoRa airtime; the app prefers that when the firmware advertises it
+and falls back to the update page otherwise.
 
 nRF52 repeaters are also supported through `*_repeater_ota` builds: external
 QSPI staging on boards with external flash, and a stripped dual slot on boards
