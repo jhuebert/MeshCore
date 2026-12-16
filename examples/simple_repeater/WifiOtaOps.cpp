@@ -23,6 +23,13 @@ using WifiOtaOpsPolicy::kMaxBatchBytes;
 using WifiOtaOpsPolicy::kMaxFramesPerBatch;
 using WifiOtaOpsPolicy::kMaxOpsHex;
 
+void serviceWatchdogIfDue(uint32_t& last_service) {
+  const uint32_t now = millis();
+  if ((uint32_t)(now - last_service) < 250u) return;
+  otaServiceWatchdog();
+  last_service = now;
+}
+
 void handleStage(AsyncWebServerRequest* req, OtaUpdate* ota) {
   if (!req->hasParam("size", true) || !req->hasParam("sha", true) ||
       !req->hasParam("ver", true)) {
@@ -64,6 +71,7 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
   }
   size_t off = 0;
   size_t count = 0;
+  uint32_t last_service = millis();
   uint8_t report[OTA_REPORT_MAX];
   while (off < batch_len) {
     size_t frame_off = 0;
@@ -85,6 +93,9 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
     (void)ota->onFrame(batch + frame_off, frame_len, report, sizeof(report));
     off = next;
     count++;
+    // Keep the AsyncTCP task's watchdog fresh between frames and let the
+    // idle task run during a large window.
+    serviceWatchdogIfDue(last_service);
   }
   delete[] batch;
   if (count == 0) {
@@ -109,6 +120,7 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
     ask[3] = (uint8_t)(crc & 0xFF);
     ask[4] = (uint8_t)((crc >> 8) & 0xFF);
   }
+  serviceWatchdogIfDue(last_service);
   size_t rlen = ota->onFrame(ask, 5, report, sizeof(report));
   if (rlen != 0) {
     next_expected = WifiOtaOpsPolicy::nextExpectedFromReport(report, rlen);
@@ -124,13 +136,16 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
 
 void handleStatus(AsyncWebServerRequest* req, OtaUpdate* ota) {
   char reply[CLI_REPLY_MAX];
+  otaServiceWatchdog();
   ota->formatStatus(reply, sizeof(reply));
   req->send(200, "text/plain", reply);
 }
 
 void handleApply(AsyncWebServerRequest* req, OtaUpdate* ota) {
   char reply[CLI_REPLY_MAX];
+  otaServiceWatchdog();
   bool ok = ota->applyCommand(reply);
+  otaServiceWatchdog();
   req->send(ok ? 200 : 400, "text/plain", reply);
 }
 
