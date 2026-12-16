@@ -363,6 +363,14 @@ These are accepted residuals, recorded so nobody re-flags them:
   `load()` were already discarded by design and need no migration; the current
   floor lives in `PacketFilter.cpp`. Every version bump must keep older configs
   loading, with roundtrip and old-version fixtures in the persistence suite.
+- **Persistence is for configuration, not ephemeral state.** Learned or
+  transient runtime state such as rate-limit history, pair tables, caches,
+  pending events and timers stays in RAM and is rebuilt after a reboot.
+  Persisting it needs a rare, explicit justification: correctness or safety
+  depends on it surviving a restart (for example the OTA boot-health marker),
+  or the feature cannot reconstruct it. Every persisted field is a
+  compatibility and flash-wear commitment; do not add one for convenience.
+  Document the reason where the format is defined.
 - **CLI surface is compatibility too.** Never break existing command syntax,
   reply formats or index semantics (0-based, shifting on delete).
 - **Behavioral invariants are compatibility.** First-match-wins ordering,
