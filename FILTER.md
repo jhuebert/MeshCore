@@ -314,8 +314,7 @@ It learns flood request pairs whose target never replies and backs them off.
 
 ```text
 filter deadpair on       # opt in (filter must also be on)
-filter deadpair status
-filter deadpair dead     # dead pairs, refusal count and last-heard age
+filter deadpair status   # table/dead counts and refusal/probe/timeout counters
 filter deadpair clear
 ```
 
@@ -349,7 +348,6 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit clear` | Empty the advert cache |
 | `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
 | `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
-| `filter deadpair dead [<start-idx>]` | List dead pairs, most refused first; a cut-off listing ends with `next=N` |
 | `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, dead-pair refusals in airtime saved, and total saved airtime with percentage (see below) |
 | anything else | Usage line listing the commands |

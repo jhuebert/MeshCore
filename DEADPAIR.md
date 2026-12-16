@@ -63,7 +63,7 @@ the filter config.
   sharing both hashes, and a reply for either revives both. This errs toward
   letting traffic through.
 - Dead-pair refusals contribute their estimated airtime to the `filter stats`
-  airtime-saved total. Per-pair refusal and probe counts are in
+  airtime-saved total. Refusal, probe and timeout counters are in
   `filter deadpair status`. `filter stats reset` zeroes those counters but
   keeps the learned table; `filter deadpair clear` empties both.
 
@@ -72,13 +72,7 @@ the filter config.
 ```text
 filter deadpair on       # opt in; filter must also be on
 filter deadpair status   # watch pairs, dead count and refusal counters
-filter deadpair dead     # see which pairs are being held back
 ```
-
-A dead pair appears with a short pair key, its refusal count and how long ago
-it was last heard. For example `b1>80 r47 5m` means a `REQ` pair from source
-`b1` to target `80`, 47 requests refused, last heard 5 minutes ago; an
-`ANON_REQ` pair prints all four sender key bytes, e.g. `3e2fc4ff>af r12 1h`.
 
 ## Command reference
 
@@ -88,7 +82,6 @@ All commands are under `filter`:
 |---|---|
 | `filter deadpair` / `filter deadpair status` | Status: `on; pairs 3/128; dead 1; refused req 4 anon 0; probes 2; timed out 1` |
 | `filter deadpair on` / `filter deadpair off` | Enable or disable the backoff. The flag is saved in the filter config; the table is RAM-only. |
-| `filter deadpair dead [<start>]` | List dead pairs, most refused first, with refusal count and last-heard age. A cut-off page ends with `; next=N`; repeat with index `N`. |
 | `filter deadpair clear` | Empty the learned table and zero its counters. |
 
 `filter`'s main status line and `filter stats` format are unchanged, and

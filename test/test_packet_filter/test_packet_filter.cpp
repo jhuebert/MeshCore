@@ -5258,8 +5258,9 @@ TEST_F(FilterTest, DeadPairCliDefaultsAndToggle) {
   EXPECT_EQ(cli(filter, "deadpair off"), "OK - deadpair off");
   EXPECT_FALSE(filter.isDeadPairEnabled());
   EXPECT_FALSE(filter.deadPairActive());
-  EXPECT_EQ(cli(filter, "deadpair bad"), "Err - usage: deadpair [on|off|status|dead [<start>]|clear]");
-  EXPECT_EQ(cli(filter, "deadpair dead x"), "Err - usage: deadpair dead [<start>]");
+  EXPECT_EQ(cli(filter, "deadpair bad"), "Err - usage: deadpair [on|off|status|clear]");
+  EXPECT_EQ(cli(filter, "deadpair dead"), "Err - usage: deadpair [on|off|status|clear]");
+  EXPECT_EQ(cli(filter, "deadpair clear junk"), "Err - usage: deadpair [on|off|status|clear]");
 }
 
 TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {
@@ -5280,7 +5281,6 @@ TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {
   g_mock_millis = 122u * 60000u;
   EXPECT_EQ(cli(filter, "deadpair status"),
             "on; pairs 1/128; dead 1; refused req 2 anon 0; probes 1; timed out 0");
-  EXPECT_EQ(cli(filter, "deadpair dead"), "b1>80 r2 0m");
 
   // Stats reset clears counters but keeps the learned pair.
   EXPECT_EQ(cli(filter, "stats reset"), "OK - filter stats reset");
@@ -5290,7 +5290,6 @@ TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {
   EXPECT_EQ(cli(filter, "deadpair clear"), "OK - deadpair cleared");
   EXPECT_EQ(cli(filter, "deadpair status"),
             "on; pairs 0/128; dead 0; refused req 0 anon 0; probes 0; timed out 0");
-  EXPECT_EQ(cli(filter, "deadpair dead"), "no dead pairs");
 }
 
 TEST_F(FilterTest, DeadPairReplyRevivesThroughFilterHook) {
@@ -5331,26 +5330,6 @@ TEST_F(FilterTest, DeadPairFilterOffAndDeadPairSwitchGateLearning) {
   filter.checkDeadPairRequest(&p, 15u * 60000u, 0x42, 0);
   EXPECT_EQ(filter.deadPairs().numUsed(), 1);
   EXPECT_EQ(filter.deadPairs().slot(0).streak, 1);
-}
-
-TEST_F(FilterTest, DeadPairDeadListPagesAndErrors) {
-  ASSERT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
-  for (int step = 0; step <= 8; step++) {
-    uint32_t now = (uint32_t)step * 15u * 60000u;
-    for (int i = 0; i < 20; i++) {
-      mesh::Packet q = deadPairReq((uint8_t)(0x20 + i), 0xB1);
-      filter.checkDeadPairRequest(&q, now, 0x42, 0);
-    }
-  }
-  ASSERT_EQ(filter.deadPairs().numDead(), 20);
-  g_mock_millis = 120u * 60000u;
-  std::string page = cli(filter, "deadpair dead");
-  EXPECT_NE(page.find("; next="), std::string::npos);
-  EXPECT_LT(page.size(), CLI_REPLY_MAX);
-  EXPECT_NE(cli(filter, "deadpair dead 5").compare(0, 5, "Err -"), 0);
-  EXPECT_NE(cli(filter, "deadpair dead 5").find("; next="), std::string::npos);
-  EXPECT_EQ(cli(filter, "deadpair dead 99"),
-            "Err - start index 99 is past the last dead pair (19)");
 }
 
 int main(int argc, char **argv) {

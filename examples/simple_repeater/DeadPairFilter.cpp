@@ -3,7 +3,6 @@
 
 #include "DeadPairFilter.h"
 
-#include <stdio.h>
 #include <string.h>
 
 using mesh::Packet;
@@ -165,7 +164,6 @@ bool DeadPairFilter::checkRequest(const Packet* pkt, uint64_t now_ms, uint8_t se
   if (s->streak >= DEAD_AFTER && span) {
     if (!(s->flags & F_DEAD)) s->flags |= F_DEAD;
     if (age(now, s->t_fwd) < HOLD_MIN) {
-      if (s->refused < 0xFFFF) s->refused++;
       if (anon) _refused_anon++; else _refused_req++;
       return true;
     }
@@ -207,10 +205,6 @@ void DeadPairFilter::loop(uint64_t now_ms) {
   advance(now_ms);
 }
 
-void DeadPairFilter::update(uint64_t now_ms) {
-  advance(now_ms);
-}
-
 int DeadPairFilter::numUsed() const {
   int n = 0;
   for (int i = 0; i < SLOTS; i++) n += (_slots[i].flags & F_USED) ? 1 : 0;
@@ -223,22 +217,4 @@ int DeadPairFilter::numDead() const {
     n += (_slots[i].flags & (F_USED | F_DEAD)) == (F_USED | F_DEAD) ? 1 : 0;
   }
   return n;
-}
-
-void DeadPairFilter::formatPair(char* out, size_t cap, const Slot& s) {
-  if (s.flags & F_ANON) {
-    snprintf(out, cap, "%02x%02x%02x%02x>%02x", s.key[0], s.key[1], s.key[2], s.key[3], s.dst);
-  } else {
-    snprintf(out, cap, "%02x>%02x", s.key[0], s.dst);
-  }
-}
-
-void DeadPairFilter::formatAge(char* out, size_t cap, uint16_t minutes) {
-  if (minutes < 60) {
-    snprintf(out, cap, "%um", (unsigned)minutes);
-  } else if (minutes < 48 * 60) {
-    snprintf(out, cap, "%uh", (unsigned)(minutes / 60));
-  } else {
-    snprintf(out, cap, "%ud", (unsigned)(minutes / (24 * 60)));
-  }
 }

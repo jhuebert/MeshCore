@@ -36,7 +36,6 @@ public:
     uint8_t flags;    // F_*
     uint8_t streak;   // forwarded requests since the last reply, at most STREAK_MAX
     uint8_t rate;     // requests, halved every hour
-    uint16_t refused;
     uint16_t t_streak, t_fwd, t_use;  // minute clock: streak start, last forward, last heard
   };
   enum : uint8_t { F_USED = 1, F_ANON = 2, F_DEAD = 4, F_SPAN = 8 };
@@ -64,10 +63,6 @@ public:
   // Periodic maintenance driven from FilterRules::loop().
   void loop(uint64_t now_ms);
 
-  // Advance the minute clock, hourly decay and timeout check for CLI queries
-  // without refusing anything.
-  void update(uint64_t now_ms);
-
   int numUsed() const;
   int numDead() const;
   const Slot& slot(int i) const { return _slots[i]; }
@@ -75,9 +70,6 @@ public:
   uint32_t refusedAnon() const { return _refused_anon; }
   uint32_t probes() const { return _probes; }
   uint32_t timedOut() const { return _timed_out; }
-
-  static void formatPair(char* out, size_t cap, const Slot& s);
-  static void formatAge(char* out, size_t cap, uint16_t minutes);
 
 private:
   Slot _slots[SLOTS] = {};
@@ -96,6 +88,6 @@ private:
   Slot* allocate(uint16_t now);
 };
 
-static_assert(sizeof(DeadPairFilter::Slot) == 16, "dead-pair slot layout");
+static_assert(sizeof(DeadPairFilter::Slot) == 14, "dead-pair slot layout");
 
 #endif // _DEAD_PAIR_FILTER_H

@@ -397,4 +397,24 @@ inline bool parseIntRange(const char* tok, long lo, long hi, long* out) {
   return true;
 }
 
+// True for an exact "on" or "off" token. `on` is only written on success.
+inline bool cliOnOff(const char* tok, bool& on) {
+  if (tok == NULL) return false;
+  if (strcmp(tok, "on") == 0) { on = true; return true; }
+  if (strcmp(tok, "off") == 0) { on = false; return true; }
+  return false;
+}
+
+// A small cursor over the mutable command tail a handler already prepared.
+// It wraps the tokenizer and the no-extra-token check so handlers do not
+// repeat pointer and error boilerplate; every method is inline so it vanishes
+// into the caller at -Os.
+class CliCursor {
+  char* p;
+public:
+  explicit CliCursor(char* params) : p(params) {}
+  char* next() { return nextToken(&p); }
+  bool noExtra(char* reply, const char* usage) { return cliNoExtra(p, reply, usage); }
+};
+
 #endif
