@@ -194,9 +194,8 @@ OK - mesh clock tolerance 300/120
 
 Like the other fork CLIs (`filter`, `battery`, `fleet`), the command is refused
 whole (nothing is enabled or disabled) when it is too long for the CLI's
-buffer (`Err - command too long`) or carries an odd number of double quotes
-(`Err - unbalanced quotes`); an unexpected extra word answers
-`Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats`.
+buffer, carries an odd number of double quotes, or has an unexpected extra
+word. All of these answer `Err - usage`.
 
 The status fields, in order, are: `mode=` (the configured mode), `src=` (the
 source that currently owns the clock: `trusted`, `mesh`, or `none` when off or

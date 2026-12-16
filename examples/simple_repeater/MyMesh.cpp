@@ -626,6 +626,10 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
       return false;
     }
   }
+  // Dead-pair backoff runs after every stock check so only requests that would
+  // otherwise be relayed are counted. Its refusals bill the filter's saved airtime.
+  if (filter.deadPairActive() &&
+      filter.checkDeadPairRequest(packet, millis(), self_id.pub_key[0], filter_air_ms)) return false;
   // Every stock check passed, so this packet will be relayed: start the origin's
   // advert window now. Doing it here rather than in checkPacket() is what keeps a
   // refused advert from consuming a node's 48 h budget.
@@ -699,6 +703,9 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 }
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
+  // rssi= needs the receive-time reading: a delayed flood packet may be
+  // processed after the radio has moved on to another packet.
+  if (filter.needsRssi()) filter.noteRxRssi(pkt, _radio->getLastRSSI());
   if (radio2.isScanning()) {
     // logRx() runs before onRecvPacket(): stamp and count the profile recvRaw()
     // just read from, so the observer and later hooks see the origin. The stamp
@@ -828,6 +835,8 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   } else {
     recv_pkt_region = NULL;
   }
+  // Replies revive dead request pairs before dedup and independent of forwarding.
+  if (filter.deadPairActive()) filter.noteDeadPairReply(pkt, millis());
   // Bracket ONE receive operation: the content verdict stashed by onGroupDataRecv()
   // belongs to the packet being processed right now, and to no other. Clearing
   // on both sides means a verdict cannot survive into a later packet, whatever
@@ -848,6 +857,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   }
 
   filter.clearContentVerdict();
+  filter.clearRxRssi(pkt);
 
   if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
       action != ACTION_RELEASE && action != ACTION_MANUAL_HOLD) {

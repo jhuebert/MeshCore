@@ -22,12 +22,6 @@ bool setString(char* destination, size_t capacity, const char* value) {
   return true;
 }
 
-bool parseToggle(const char* value, uint8_t& enabled) {
-  if (strcmp(value, "on") == 0) { enabled = 1; return true; }
-  if (strcmp(value, "off") == 0) { enabled = 0; return true; }
-  return false;
-}
-
 // The broker slot a command names, and the property after it.
 bool commandSlot(const char* command, const char* operation, size_t& slot,
                  const char*& property) {
@@ -81,77 +75,91 @@ namespace {
 
 bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* reply,
                       bool* changed) {
-  uint8_t toggle = 0;
-  const char* common_property = nullptr;
-  const char* common_value = cliCommandValue(command, "set mqtt.iata");
-  if (common_value) common_property = "iata";
-  else if ((common_value = cliCommandValue(command, "set mqtt.origin"))) common_property = "origin";
-  else if ((common_value = cliCommandValue(command, "set mqtt.ntp"))) common_property = "ntp";
-  else if ((common_value = cliCommandValue(command, "set mqtt.rx"))) common_property = "rx";
-  else if ((common_value = cliCommandValue(command, "set mqtt.status"))) common_property = "status";
-  else if ((common_value = cliCommandValue(command, "set mqtt.packets"))) common_property = "packets";
-  else if ((common_value = cliCommandValue(command, "set mqtt.raw"))) common_property = "raw";
-  else if ((common_value = cliCommandValue(command, "set mqtt.tx"))) common_property = "tx";
-  else if ((common_value = cliCommandValue(command, "set mqtt.interval"))) common_property = "interval";
-  if (common_property) {
-    if (strcmp(common_property, "iata") == 0) {
+  enum CommonSet { C_NONE, C_IATA, C_ORIGIN, C_NTP, C_RX, C_STATUS,
+                   C_PACKETS, C_RAW, C_TX, C_INTERVAL };
+  CommonSet common = C_NONE;
+  const char* common_value = "";
+  if (cliStartsWith(command, "set mqtt.")) {
+    const char* p = command + 9;
+    const char* sp = strchr(p, ' ');
+    const size_t n = sp ? static_cast<size_t>(sp - p) : strlen(p);
+#define MQTT_SET_IS(name) (n == sizeof(name) - 1 && strncmp(p, name, sizeof(name) - 1) == 0)
+    if (MQTT_SET_IS("iata")) common = C_IATA;
+    else if (MQTT_SET_IS("origin")) common = C_ORIGIN;
+    else if (MQTT_SET_IS("ntp")) common = C_NTP;
+    else if (MQTT_SET_IS("rx")) common = C_RX;
+    else if (MQTT_SET_IS("status")) common = C_STATUS;
+    else if (MQTT_SET_IS("packets")) common = C_PACKETS;
+    else if (MQTT_SET_IS("raw")) common = C_RAW;
+    else if (MQTT_SET_IS("tx")) common = C_TX;
+    else if (MQTT_SET_IS("interval")) common = C_INTERVAL;
+#undef MQTT_SET_IS
+    if (common != C_NONE) {
+      common_value = sp ? sp + 1 : "";
+      while (*common_value == ' ') common_value++;
+    }
+  }
+  if (common != C_NONE) {
+    if (common == C_IATA) {
       char iata[sizeof(config.iata)];
       if (strlen(common_value) >= sizeof(iata)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - IATA must be 3 letters/digits; XXX is reserved");
+        strcpy(reply, cliErrValue);
         return true;
       }
       for (size_t i = 0; i <= strlen(common_value); i++)
         iata[i] = common_value[i] >= 'a' && common_value[i] <= 'z' ?
                   common_value[i] - 'a' + 'A' : common_value[i];
       if (!MQTTObserverConfigCodec::validIata(iata)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - IATA must be 3 letters/digits; XXX is reserved");
+        strcpy(reply, cliErrValue);
         return true;
       }
       *changed = strcmp(config.iata, iata) != 0 &&
                  setString(config.iata, sizeof(config.iata), iata);
-    } else if (strcmp(common_property, "origin") == 0) {
+    } else if (common == C_ORIGIN) {
       if (strlen(common_value) >= sizeof(config.origin)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - origin too long");
+        strcpy(reply, cliErrName);
         return true;
       }
       *changed = strcmp(config.origin, common_value) != 0 &&
                  setString(config.origin, sizeof(config.origin), common_value);
-    } else if (strcmp(common_property, "ntp") == 0) {
+    } else if (common == C_NTP) {
       const char* ntp = strcmp(common_value, "none") == 0 ? "" : common_value;
       if (!MQTTObserverConfigCodec::validNtpServer(ntp) ||
           strlen(ntp) >= sizeof(config.ntp_server)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - invalid NTP server");
+        strcpy(reply, cliErrValue);
         return true;
       }
       *changed = strcmp(config.ntp_server, ntp) != 0 &&
                  setString(config.ntp_server, sizeof(config.ntp_server), ntp);
-    } else if (strcmp(common_property, "interval") == 0) {
+    } else if (common == C_INTERVAL) {
       long minutes;
       if (!parseIntRange(common_value, 1, 60, &minutes)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - interval must be 1-60 minutes");
+        strcpy(reply, cliErrRange);
         return true;
       }
       *changed = config.status_interval_minutes != minutes;
       config.status_interval_minutes = static_cast<uint8_t>(minutes);
-    } else if (strcmp(common_property, "tx") == 0) {
+    } else if (common == C_TX) {
       uint8_t mode;
-      if (strcmp(common_value, "off") == 0) mode = 0;
-      else if (strcmp(common_value, "on") == 0) mode = 1;
-      else if (strcmp(common_value, "advert") == 0) mode = 2;
+      bool on = false;
+      if (strcmp(common_value, "advert") == 0) mode = 2;
+      else if (cliOnOff(common_value, on)) mode = on ? 1 : 0;
       else {
-        snprintf(reply, CLI_REPLY_MAX, "Err - tx must be off, on, or advert");
+        strcpy(reply, cliErrValue);
         return true;
       }
       *changed = config.tx_enabled != mode;
       config.tx_enabled = mode;
     } else {
-      if (!parseToggle(common_value, toggle)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - expected on or off");
+      bool on = false;
+      if (!cliOnOff(common_value, on)) {
+        strcpy(reply, cliErrValue);
         return true;
       }
-      uint8_t* field = strcmp(common_property, "rx") == 0 ? &config.rx_enabled :
-                       strcmp(common_property, "status") == 0 ? &config.status_enabled :
-                       strcmp(common_property, "packets") == 0 ? &config.packets_enabled :
+      const uint8_t toggle = on ? 1 : 0;
+      uint8_t* field = common == C_RX ? &config.rx_enabled :
+                       common == C_STATUS ? &config.status_enabled :
+                       common == C_PACKETS ? &config.packets_enabled :
                        &config.raw_enabled;
       *changed = *field != toggle;
       *field = toggle;
@@ -170,15 +178,33 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
     value = space + 1;
     while (*value == ' ') value++;
   }
-#define MQTT_PROP_IS(name) (has_slot && property_len == sizeof(name) - 1 && strncmp(property, name, sizeof(name) - 1) == 0)
+  enum SlotProp { SP_NONE, SP_ENABLED, SP_PORT, SP_SERVER, SP_USERNAME,
+                  SP_PASSWORD, SP_AUDIENCE, SP_TOPIC, SP_TOKEN, SP_OWNER,
+                  SP_EMAIL };
+  SlotProp prop = SP_NONE;
+  if (has_slot) {
+#define MQTT_PROP_IS(name) (property_len == sizeof(name) - 1 && strncmp(property, name, sizeof(name) - 1) == 0)
+    if (MQTT_PROP_IS("enabled")) prop = SP_ENABLED;
+    else if (MQTT_PROP_IS("port")) prop = SP_PORT;
+    else if (MQTT_PROP_IS("server")) prop = SP_SERVER;
+    else if (MQTT_PROP_IS("username")) prop = SP_USERNAME;
+    else if (MQTT_PROP_IS("password")) prop = SP_PASSWORD;
+    else if (MQTT_PROP_IS("audience")) prop = SP_AUDIENCE;
+    else if (MQTT_PROP_IS("topic")) prop = SP_TOPIC;
+    else if (MQTT_PROP_IS("token")) prop = SP_TOKEN;
+    else if (MQTT_PROP_IS("owner")) prop = SP_OWNER;
+    else if (MQTT_PROP_IS("email")) prop = SP_EMAIL;
+#undef MQTT_PROP_IS
+  }
+  if (!value) value = "";
 
-  if (MQTT_PROP_IS("enabled")) {
-    uint8_t enabled;
-    if (!value) value = "";
-    if (!parseToggle(value, enabled)) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - expected on or off");
+  if (prop == SP_ENABLED) {
+    bool on = false;
+    if (!cliOnOff(value, on)) {
+      strcpy(reply, cliErrValue);
       return true;
     }
+    const uint8_t enabled = on ? 1 : 0;
     *changed = config.brokers[slot].enabled != enabled;
     config.brokers[slot].enabled = enabled;
     snprintf(reply, CLI_REPLY_MAX, "OK - MQTT%u %s", static_cast<unsigned>(slot + 1),
@@ -186,11 +212,10 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
     return true;
   }
 
-  if (MQTT_PROP_IS("port")) {
+  if (prop == SP_PORT) {
     long port;
-    if (!value) value = "";
     if (!parseIntRange(value, 1, 65535, &port)) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - port must be 1-65535");
+      strcpy(reply, cliErrRange);
       return true;
     }
     *changed = config.brokers[slot].port != port;
@@ -199,21 +224,27 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
     return true;
   }
 
-  if (MQTT_PROP_IS("server") || MQTT_PROP_IS("username") ||
-      MQTT_PROP_IS("password") || MQTT_PROP_IS("audience") ||
-      MQTT_PROP_IS("topic") || MQTT_PROP_IS("token") ||
-      MQTT_PROP_IS("owner") || MQTT_PROP_IS("email")) {
-    if (!value) value = "";
+  if (prop != SP_NONE) {
+    MQTTObserverBrokerConfig& broker = config.brokers[slot];
     size_t capacity = 0;
     enum Validation { NONE, SERVER, AUDIENCE, TOPIC, TOPIC_TEMPLATE, OWNER, EMAIL } validation = NONE;
-    if (MQTT_PROP_IS("server")) { capacity = sizeof(config.brokers[slot].server); validation = SERVER; }
-    else if (MQTT_PROP_IS("username")) capacity = sizeof(config.brokers[slot].username);
-    else if (MQTT_PROP_IS("password")) capacity = sizeof(config.brokers[slot].password);
-    else if (MQTT_PROP_IS("audience")) { capacity = sizeof(config.brokers[slot].audience); validation = AUDIENCE; }
-    else if (MQTT_PROP_IS("topic")) { capacity = sizeof(config.brokers[slot].topic); validation = TOPIC_TEMPLATE; }
-    else if (MQTT_PROP_IS("token")) { capacity = sizeof(config.brokers[slot].token); validation = TOPIC; }
-    else if (MQTT_PROP_IS("owner")) { capacity = sizeof(config.brokers[slot].owner); validation = OWNER; }
-    else { capacity = sizeof(config.brokers[slot].email); validation = EMAIL; }
+    char* field = nullptr;
+    switch (prop) {
+      case SP_SERVER:
+        capacity = sizeof(broker.server); validation = SERVER; field = broker.server; break;
+      case SP_USERNAME: capacity = sizeof(broker.username); field = broker.username; break;
+      case SP_PASSWORD: capacity = sizeof(broker.password); field = broker.password; break;
+      case SP_AUDIENCE:
+        capacity = sizeof(broker.audience); validation = AUDIENCE; field = broker.audience; break;
+      case SP_TOPIC:
+        capacity = sizeof(broker.topic); validation = TOPIC_TEMPLATE; field = broker.topic; break;
+      case SP_TOKEN:
+        capacity = sizeof(broker.token); validation = TOPIC; field = broker.token; break;
+      case SP_OWNER:
+        capacity = sizeof(broker.owner); validation = OWNER; field = broker.owner; break;
+      default:
+        capacity = sizeof(broker.email); validation = EMAIL; field = broker.email; break;
+    }
     const char* setting = value;   // empty value clears the setting
     if (strlen(setting) >= capacity ||
         (validation == SERVER && *setting && !MQTTObserverConfigCodec::validServer(setting)) ||
@@ -225,30 +256,17 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
         (validation == EMAIL && !MQTTObserverConfigCodec::validEmail(setting))) {
       // an unknown placeholder would publish the whole feed to a topic nobody
       // reads, so the template is checked before it is stored
-      if (validation == TOPIC_TEMPLATE && *setting)
-        snprintf(reply, CLI_REPLY_MAX,
-                 "Err - topic placeholder must be {iata}, {device}, {token} or {type}");
-      else
-        snprintf(reply, CLI_REPLY_MAX, "Err - invalid or oversized MQTT setting");
+      strcpy(reply, cliErrValue);
       return true;
     }
-    MQTTObserverBrokerConfig& broker = config.brokers[slot];
-    char* field = MQTT_PROP_IS("server") ? broker.server :
-                  MQTT_PROP_IS("username") ? broker.username :
-                  MQTT_PROP_IS("password") ? broker.password :
-                  MQTT_PROP_IS("audience") ? broker.audience :
-                  MQTT_PROP_IS("topic") ? broker.topic :
-                  MQTT_PROP_IS("token") ? broker.token :
-                  MQTT_PROP_IS("owner") ? broker.owner : broker.email;
     *changed = strcmp(field, setting) != 0;
     if (*changed) setString(field, capacity, setting);
-    if (MQTT_PROP_IS("password") || MQTT_PROP_IS("token"))
+    if (prop == SP_PASSWORD || prop == SP_TOKEN)
       snprintf(reply, CLI_REPLY_MAX, "OK - credential saved");
     else
       snprintf(reply, CLI_REPLY_MAX, "OK - MQTT%u setting saved", static_cast<unsigned>(slot + 1));
     return true;
   }
-#undef MQTT_PROP_IS
 
   if (cliStartsWith(command, "set wifi.powersave ")) {
     const char* ps = command + strlen("set wifi.powersave ");
@@ -257,7 +275,7 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
     else if (strcmp(ps, "none") == 0) power_save = 1;
     else if (strcmp(ps, "max") == 0) power_save = 2;
     else {
-      snprintf(reply, CLI_REPLY_MAX, "Err - expected none, min, or max");
+      strcpy(reply, cliErrValue);
       return true;
     }
     *changed = config.wifi_power_save != power_save;
@@ -266,21 +284,27 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
     return true;
   }
 
-  const char* wifi_value = cliCommandValue(command, "set wifi.ssid");
+  const char* wifi_value = nullptr;
   bool wifi_secret = false;
   char* wifi_field = config.wifi_ssid;
   size_t wifi_capacity = sizeof(config.wifi_ssid);
-  if (!wifi_value) {
-    wifi_value = cliCommandValue(command, "set wifi.pwd");
-    if (wifi_value) {
+  if (cliStartsWith(command, "set wifi.")) {
+    const char* p = command + 9;
+    const char* sp = strchr(p, ' ');
+    const size_t n = sp ? static_cast<size_t>(sp - p) : strlen(p);
+    if (n == 4 && strncmp(p, "ssid", 4) == 0) {
+      wifi_value = sp ? sp + 1 : "";
+    } else if (n == 3 && strncmp(p, "pwd", 3) == 0) {
+      wifi_value = sp ? sp + 1 : "";
       wifi_field = config.wifi_password;
       wifi_capacity = sizeof(config.wifi_password);
       wifi_secret = true;
     }
+    while (wifi_value && *wifi_value == ' ') wifi_value++;
   }
   if (wifi_value) {
     if (strlen(wifi_value) >= wifi_capacity) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - setting too long");
+      strcpy(reply, cliErrValue);
       return true;
     }
     *changed = strcmp(wifi_field, wifi_value) != 0;
@@ -289,7 +313,7 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
     return true;
   }
 
-  snprintf(reply, CLI_REPLY_MAX, "Err - unsupported MQTT/WiFi setting");
+  strcpy(reply, cliErrUnsupported);
   return true;
 }
 
@@ -297,67 +321,74 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
 
 bool handleGetCommand(const MQTTObserverConfig& config, const char* origin_source,
                       const MQTTObserverCliFacts& facts, const char* command, char* reply) {
-  if (strcmp(command, "get mqtt.status") == 0) {
-    mqttObserverCliStatus(config, facts, reply, CLI_REPLY_MAX);
-    return true;
-  }
-  if (strcmp(command, "get wifi.powersave") == 0 || strcmp(command, "get wifi.ssid") == 0 ||
-      strcmp(command, "get wifi.pwd") == 0) {
-    const char* value;
-    if (strcmp(command, "get wifi.powersave") == 0)
-      value = config.wifi_power_save == 1 ? "none" :
-              config.wifi_power_save == 2 ? "max" : "min";
-    else if (strcmp(command, "get wifi.ssid") == 0)
-      value = config.wifi_ssid[0] ? config.wifi_ssid : "not set";
-    else value = config.wifi_password[0] ? config.wifi_password : "not set";
-    snprintf(reply, CLI_REPLY_MAX, "%s", value);
-    return true;
-  }
-  if (strcmp(command, "get wifi.status") == 0) {
-    snprintf(reply, CLI_REPLY_MAX, "wifi %s ip:%u.%u.%u.%u rssi:%d",
-             facts.wifi_up ? "connected" : "disconnected",
-             static_cast<unsigned>(facts.wifi_ip[0]), static_cast<unsigned>(facts.wifi_ip[1]),
-             static_cast<unsigned>(facts.wifi_ip[2]), static_cast<unsigned>(facts.wifi_ip[3]),
-             facts.wifi_up ? facts.wifi_rssi : 0);
-    return true;
-  }
-
-  enum CommonGet { COMMON_NONE, COMMON_IATA, COMMON_ORIGIN, COMMON_NTP, COMMON_RX,
-                   COMMON_STATUS, COMMON_PACKETS, COMMON_RAW, COMMON_TX,
-                   COMMON_INTERVAL } common = COMMON_NONE;
-  if (strcmp(command, "get mqtt.iata") == 0) common = COMMON_IATA;
-  else if (strcmp(command, "get mqtt.origin") == 0) common = COMMON_ORIGIN;
-  else if (strcmp(command, "get mqtt.ntp") == 0) common = COMMON_NTP;
-  else if (strcmp(command, "get mqtt.rx") == 0) common = COMMON_RX;
-  else if (strcmp(command, "get mqtt.status.enabled") == 0) common = COMMON_STATUS;
-  else if (strcmp(command, "get mqtt.packets") == 0) common = COMMON_PACKETS;
-  else if (strcmp(command, "get mqtt.raw") == 0) common = COMMON_RAW;
-  else if (strcmp(command, "get mqtt.tx") == 0) common = COMMON_TX;
-  else if (strcmp(command, "get mqtt.interval") == 0) common = COMMON_INTERVAL;
-  if (common != COMMON_NONE) {
-    char common_value[160];
-    switch (common) {
-      case COMMON_IATA:
-        snprintf(common_value, sizeof(common_value), "%s", config.iata[0] ? config.iata : "not configured");
-        break;
-      case COMMON_ORIGIN:
-        snprintf(common_value, sizeof(common_value), "%s", config.origin[0] ? config.origin :
-                 (origin_source && *origin_source ? origin_source : "not configured"));
-        break;
-      case COMMON_NTP:
-        snprintf(common_value, sizeof(common_value), "%s", config.ntp_server[0] ? config.ntp_server : "pool.ntp.org");
-        break;
-      case COMMON_RX: snprintf(common_value, sizeof(common_value), "%s", config.rx_enabled ? "on" : "off"); break;
-      case COMMON_STATUS: snprintf(common_value, sizeof(common_value), "%s", config.status_enabled ? "on" : "off"); break;
-      case COMMON_PACKETS: snprintf(common_value, sizeof(common_value), "%s", config.packets_enabled ? "on" : "off"); break;
-      case COMMON_RAW: snprintf(common_value, sizeof(common_value), "%s", config.raw_enabled ? "on" : "off"); break;
-      case COMMON_TX: snprintf(common_value, sizeof(common_value), "%s",
-                               config.tx_enabled == 2 ? "advert" : config.tx_enabled == 1 ? "on" : "off"); break;
-      case COMMON_INTERVAL: snprintf(common_value, sizeof(common_value), "%u", static_cast<unsigned>(config.status_interval_minutes)); break;
-      default: common_value[0] = 0; break;
+  if (cliStartsWith(command, "get mqtt.")) {
+    const char* p = command + 9;
+    if (strcmp(p, "status") == 0) {
+      mqttObserverCliStatus(config, facts, reply, CLI_REPLY_MAX);
+      return true;
     }
-    snprintf(reply, CLI_REPLY_MAX, "%s", common_value);
-    return true;
+    enum CommonGet { COMMON_NONE, COMMON_IATA, COMMON_ORIGIN, COMMON_NTP, COMMON_RX,
+                     COMMON_STATUS, COMMON_PACKETS, COMMON_RAW, COMMON_TX,
+                     COMMON_INTERVAL } common = COMMON_NONE;
+#define MQTT_GET_COMMON(name) (strcmp(p, name) == 0)
+    if (MQTT_GET_COMMON("iata")) common = COMMON_IATA;
+    else if (MQTT_GET_COMMON("origin")) common = COMMON_ORIGIN;
+    else if (MQTT_GET_COMMON("ntp")) common = COMMON_NTP;
+    else if (MQTT_GET_COMMON("rx")) common = COMMON_RX;
+    else if (MQTT_GET_COMMON("status.enabled")) common = COMMON_STATUS;
+    else if (MQTT_GET_COMMON("packets")) common = COMMON_PACKETS;
+    else if (MQTT_GET_COMMON("raw")) common = COMMON_RAW;
+    else if (MQTT_GET_COMMON("tx")) common = COMMON_TX;
+    else if (MQTT_GET_COMMON("interval")) common = COMMON_INTERVAL;
+#undef MQTT_GET_COMMON
+    if (common != COMMON_NONE) {
+      char number[8];
+      const char* text;
+      switch (common) {
+        case COMMON_IATA: text = config.iata[0] ? config.iata : "not configured"; break;
+        case COMMON_ORIGIN:
+          text = config.origin[0] ? config.origin :
+                 (origin_source && *origin_source ? origin_source : "not configured");
+          break;
+        case COMMON_NTP: text = config.ntp_server[0] ? config.ntp_server : "pool.ntp.org"; break;
+        case COMMON_RX: text = config.rx_enabled ? "on" : "off"; break;
+        case COMMON_STATUS: text = config.status_enabled ? "on" : "off"; break;
+        case COMMON_PACKETS: text = config.packets_enabled ? "on" : "off"; break;
+        case COMMON_RAW: text = config.raw_enabled ? "on" : "off"; break;
+        case COMMON_TX:
+          text = config.tx_enabled == 2 ? "advert" : config.tx_enabled == 1 ? "on" : "off";
+          break;
+        default:
+          snprintf(number, sizeof(number), "%u",
+                   static_cast<unsigned>(config.status_interval_minutes));
+          text = number;
+          break;
+      }
+      snprintf(reply, CLI_REPLY_MAX, "%s", text);
+      return true;
+    }
+  }
+  if (cliStartsWith(command, "get wifi.")) {
+    const char* p = command + 9;
+    if (strcmp(p, "powersave") == 0 || strcmp(p, "ssid") == 0 || strcmp(p, "pwd") == 0) {
+      const char* value;
+      if (strcmp(p, "powersave") == 0)
+        value = config.wifi_power_save == 1 ? "none" :
+                config.wifi_power_save == 2 ? "max" : "min";
+      else if (strcmp(p, "ssid") == 0)
+        value = config.wifi_ssid[0] ? config.wifi_ssid : "not set";
+      else value = config.wifi_password[0] ? config.wifi_password : "not set";
+      snprintf(reply, CLI_REPLY_MAX, "%s", value);
+      return true;
+    }
+    if (strcmp(p, "status") == 0) {
+      snprintf(reply, CLI_REPLY_MAX, "wifi %s ip:%u.%u.%u.%u rssi:%d",
+               facts.wifi_up ? "connected" : "disconnected",
+               static_cast<unsigned>(facts.wifi_ip[0]), static_cast<unsigned>(facts.wifi_ip[1]),
+               static_cast<unsigned>(facts.wifi_ip[2]), static_cast<unsigned>(facts.wifi_ip[3]),
+               facts.wifi_up ? facts.wifi_rssi : 0);
+      return true;
+    }
   }
 
   size_t slot = 0;
@@ -382,11 +413,6 @@ bool handleGetCommand(const MQTTObserverConfig& config, const char* origin_sourc
   else if (MQTT_GET_IS("password")) result = broker.password[0] ? broker.password : "not set";
   else if (MQTT_GET_IS("username")) result = broker.username[0] ? broker.username : "not set";
   else if (MQTT_GET_IS("token")) result = broker.token[0] ? broker.token : "not set";
-  if (result && result != value) {
-    snprintf(value, sizeof(value), "%s", result);
-    result = value;
-  }
-
   if (result) {
     snprintf(reply, CLI_REPLY_MAX, "%s", result);
     return true;

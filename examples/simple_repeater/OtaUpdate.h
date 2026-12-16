@@ -312,14 +312,6 @@
 #define OTA_HAS_WIFI_OTA 1
 #endif
 
-// One reply string for the whole CLI, shared by the verbs that exist in this
-// build. Non-observer builds must not advertise the online verbs.
-#ifdef OTA_HAS_ONLINE_FETCH
-#define OTA_USAGE "Usage: ota [status|net|fetch <ver|sha|start>|stage <size> <sha256> <ver>|apply|abort|rollback]"
-#else
-#define OTA_USAGE "Usage: ota [status|stage <size> <sha256> <ver>|apply|abort|rollback]"
-#endif
-
 // OP_STATUS_REPORT.state values (same order as OtaUpdate::State).
 #define OTA_STATE_IDLE        0
 #define OTA_STATE_STAGING     1
@@ -677,5 +669,10 @@ private:
 
 // CLI verb handler: everything after "ota" (see MyMesh::handleCommand).
 void otaCLI(OtaUpdate& ota, const char* sub, char* reply);
+
+// Reset the current task's TWDT when it is subscribed and yield to the idle
+// task. Long OTA work calls this periodically so neither task trips the 5 s
+// TWDT on ESP32.
+void otaServiceWatchdog();
 
 #endif // _OTA_UPDATE_H

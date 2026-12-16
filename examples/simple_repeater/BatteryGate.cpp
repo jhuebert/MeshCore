@@ -11,7 +11,6 @@
 #define BATT_SAMPLE_INTERVAL_MS  30000  // sample every 30 s
 #define BATT_DEBOUNCE_READINGS   3      // consecutive readings to suspend or resume
 #define BATT_RESUME_MARGIN_MV    200    // default resume = suspend + this
-#define BATT_USAGE "Err - usage: battery | battery off | battery <suspend-mV> [resume-mV]"
 
 // One definition of a usable pair of thresholds, shared by setThresholds(),
 // the CLI and load(), so a value the CLI refuses can never be applied by
@@ -234,9 +233,9 @@ static bool parseMilliVolts(const char* tok, uint16_t* out) {
 // number at all (which is a usage mistake, not a value mistake)
 static void badMilliVolts(const char* tok, char* reply) {
   if (allDigits(tok)) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - millivolts must be %d..%d", BATT_MV_MIN, BATT_MV_MAX);
+    strcpy(reply, cliErrRange);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "%s", BATT_USAGE);
+    snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage);
   }
 }
 
@@ -259,14 +258,14 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
   // error rather than a silent misparse — both checked before anything changes.
   char scratch[MAX_PACKET_PAYLOAD + 1];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
-  char* p = scratch;
-  char* cmd = nextToken(&p);
+  CliCursor args(scratch);
+  char* cmd = args.next();
 
   if (cmd == NULL) {
-    if (!cliNoExtra(p, reply, BATT_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     cliStatus(gate, board, reply);
   } else if (strcmp(cmd, "off") == 0) {
-    if (!cliNoExtra(p, reply, BATT_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     gate.setEnabled(false);
     snprintf(reply, CLI_REPLY_MAX, "OK - battery gate off");
   } else {
@@ -275,26 +274,23 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
       badMilliVolts(cmd, reply);
       return;
     }
-    char* tok = nextToken(&p);
+    char* tok = args.next();
     if (tok != NULL) {
       if (!parseMilliVolts(tok, &res)) {
         badMilliVolts(tok, reply);
         return;
       }
       if (res <= susp) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - resume must be greater than suspend");
+        strcpy(reply, cliErrValue);
         return;
       }
-      if (nextToken(&p) != NULL) {
-        snprintf(reply, CLI_REPLY_MAX, "%s", BATT_USAGE);
-        return;
-      }
+      if (!args.noExtra(reply, cliErrUsage)) return;
     } else {
       // default hysteresis margin, computed wide enough not to wrap, and
       // rejected if it would fall outside the accepted range — never clamped
       long implicit_resume = (long)susp + BATT_RESUME_MARGIN_MV;
       if (implicit_resume > BATT_MV_MAX) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - default resume exceeds %umV; specify resume", BATT_MV_MAX);
+        strcpy(reply, cliErrRange);
         return;
       }
       res = (uint16_t)implicit_resume;

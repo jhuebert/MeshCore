@@ -24,8 +24,19 @@ originating node: each node's advert is forwarded at most once per window
 (up to 30 days), taming advert storms on busy channels while still relaying
 each node about once per window.
 
+Also independently of the rules, dead-pair backoff (`filter deadpair on`) learns
+flood request pairs (`REQ` and `ANON_REQ`) whose target never replies. After 8
+unanswered requests spanning at least 2 hours it forwards only one probe per
+hour until a reply from the target revives the pair. The learned table is
+RAM-only and starts empty after a reboot; only the on/off flag is saved. Off by
+default.
+
+Adapted from [ZephCore](https://github.com/liquidraver/ZephCore)'s dead-pair
+filter (ADR 0018, `zephcore/helpers/FwdFilter.*`, MIT); this fork integrates it
+into the filter subsystem and CLI.
+
 → Full guide, including the complete predicate reference and CLI commands:
-**[FILTER.md](./FILTER.md)**
+**[FILTER.md](./FILTER.md)** and **[DEADPAIR.md](./DEADPAIR.md)**
 
 ### 🔋 Battery gate
 
@@ -219,6 +230,8 @@ Two channels:
 
 Flash as you would stock firmware, then follow
 [FILTER.md](./FILTER.md) to set your first rules over the CLI,
+[DEADPAIR.md](./DEADPAIR.md) if you want automatic backoff for unanswered
+flood requests,
 [FLEET.md](./FLEET.md) if you are running a fleet,
 [POWER.md](./POWER.md) if the node runs on solar or battery,
 [RADIO2.md](./RADIO2.md) if it should listen on a second preset,

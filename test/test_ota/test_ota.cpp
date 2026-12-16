@@ -58,6 +58,7 @@ struct FakeSlotIo : OtaSlotIo {
   std::vector<uint8_t> source;   // running-slot contents
   std::vector<uint8_t> staged;   // image bytes written so far
   uint32_t image_size = 0;
+  size_t source_read_bytes = 0;
   bool begin_ok = true, write_ok = true, end_ok = true, read_ok = true;
   bool set_boot_ok = true;
   bool aborted = false, set_boot_called = false;
@@ -83,6 +84,7 @@ struct FakeSlotIo : OtaSlotIo {
     if (!read_ok) return false;
     if ((uint64_t)off + n > source.size()) return false;
     memcpy(out, source.data() + off, n);
+    source_read_bytes += n;
     return true;
   }
   bool readStaged(uint32_t off, uint8_t* out, size_t n) override {
@@ -515,7 +517,7 @@ TEST_F(OtaTest, ArmWithNullRngRefused) {
   char sha_hex[65];
   for (int i = 0; i < 32; i++) snprintf(sha_hex + i * 2, 3, "%02x", sha[i]);
   EXPECT_FALSE(naked.stageCommand("8", sha_hex, "1.2.3", reply));
-  EXPECT_TRUE(strstr(reply, "rng") != nullptr);
+  EXPECT_TRUE(strstr(reply, "Err - failed") != nullptr);
 }
 
 TEST_F(OtaTest, StageCliRejectsZeroSize) {
@@ -524,7 +526,7 @@ TEST_F(OtaTest, StageCliRejectsZeroSize) {
   char sha_hex[65];
   for (int i = 0; i < 32; i++) snprintf(sha_hex + i * 2, 3, "%02x", sha[i]);
   EXPECT_FALSE(ota.stageCommand("0", sha_hex, "1.2.3", reply));
-  EXPECT_NE(std::string(reply).find("Err - size"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - range"), std::string::npos);
   EXPECT_EQ(ota.state(), OtaUpdate::State::Idle);
 }
 
@@ -536,7 +538,7 @@ TEST_F(OtaTest, StageCliRefusesAnImageTheSlotCannotHold) {
   char size_str[24];
   snprintf(size_str, sizeof size_str, "%lu", (unsigned long)slot.slot_size + 1);
   EXPECT_FALSE(ota.stageCommand(size_str, sha_hex, "1.2.3", reply));
-  EXPECT_NE(std::string(reply).find("exceeds"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - range"), std::string::npos);
 }
 
 // The session is the last word on whether the slot can hold the image: an
@@ -657,6 +659,9 @@ TEST_F(OtaTest, InfoReportHashesTheRunningImageBytes) {
   uint8_t expect[32];
   mockSha256(image, expect);   // the whole .bin, digest included
   EXPECT_EQ(memcmp(report.data() + 3 + OTA_INFO_RUNNING_SHA_OFF, expect, 32), 0);
+  // One pass over the image plus the appended digest check; reading the image
+  // twice for the digest verification would double source_read_bytes.
+  EXPECT_EQ(slot.source_read_bytes, image.size() + 32u);
 }
 
 TEST_F(OtaTest, InfoReportHashesImageWithoutAppendedDigest) {
@@ -1775,7 +1780,7 @@ TEST_F(OtaTest, AbortCommandClearsSession) {
 TEST_F(OtaTest, StageCliRefusesNullSha) {
   char reply[160];
   EXPECT_FALSE(ota.stageCommand("8", nullptr, "1.2.3", reply));
-  EXPECT_NE(std::string(reply).find("Err - sha256"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - sha"), std::string::npos);
 }
 
 TEST_F(OtaTest, StageCliRefusesLongVersion) {
@@ -1785,7 +1790,7 @@ TEST_F(OtaTest, StageCliRefusesLongVersion) {
   char sha_hex[65];
   for (int i = 0; i < 32; i++) snprintf(sha_hex + i * 2, 3, "%02x", sha[i]);
   EXPECT_FALSE(ota.stageCommand("8", sha_hex, longver.c_str(), reply));
-  EXPECT_NE(std::string(reply).find("ver"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - range"), std::string::npos);
 }
 
 TEST_F(OtaTest, StageCliRefusesWhileBatterySuspended) {
@@ -1797,7 +1802,7 @@ TEST_F(OtaTest, StageCliRefusesWhileBatterySuspended) {
   char sha_hex[65];
   for (int i = 0; i < 32; i++) snprintf(sha_hex + i * 2, 3, "%02x", sha[i]);
   otaCLI(ota, (std::string("stage 8 ") + sha_hex + " 1.2.3").c_str(), reply);
-  EXPECT_NE(std::string(reply).find("battery gate"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - battery"), std::string::npos);
   EXPECT_EQ(ota.state(), OtaUpdate::State::Idle);
 }
 
@@ -1822,7 +1827,7 @@ TEST_F(OtaTest, CliVerbRouting) {
   otaCLI(ota, "", reply);
   EXPECT_NE(std::string(reply).find("running=test-fw-1.0.0"), std::string::npos);
   otaCLI(ota, "bogus", reply);
-  EXPECT_NE(std::string(reply).find("Usage: ota"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - usage"), std::string::npos);
   otaCLI(ota, "status", reply);
   EXPECT_NE(std::string(reply).find("state=idle"), std::string::npos);
   EXPECT_EQ(ota.state(), OtaUpdate::State::Idle);

@@ -9,6 +9,11 @@
 #include <Arduino.h>
 #include <stdlib.h>
 #include <SHA256.h>
+#if defined(ESP32) && defined(ARDUINO)
+#include <esp_task_wdt.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
 #include "NrfOtaLayout.h"
@@ -337,8 +342,11 @@ public:
 
   bool beginWrite(uint32_t image_size) override {
     _begun = false;
-    if (_inactive == nullptr) return false;
-    if (esp_ota_begin(_inactive, image_size, &_handle) != ESP_OK) {
+    if (_inactive == nullptr || image_size == 0 || image_size > slotSize()) return false;
+    // Erase sectors as the stream writes them. Erasing the whole image in
+    // esp_ota_begin blocks the caller for seconds on the 80 MHz Heltec V4 and
+    // trips the AsyncTCP task watchdog on the WiFi ops endpoint.
+    if (esp_ota_begin(_inactive, OTA_WITH_SEQUENTIAL_WRITES, &_handle) != ESP_OK) {
       _handle = 0;
       return false;
     }
@@ -748,19 +756,41 @@ public:
 #endif  // NRF52_OTA_QSPI
 #endif  // NRF52 shared helpers
 
-// SHA-256 over `size` bytes of one slot, read in 1 KB slices. Shared by the
-// OP_END verification (staged) and hashRunningImage() (running).
-static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, uint8_t out[32]) {
-  SHA256 sha;
+// Long OTA work can run from the AsyncTCP task serving WiFi ops. Reset the
+// calling task's watchdog when it is subscribed and let the idle task run so a
+// large image cannot trip the 5 s TWDT.
+void otaServiceWatchdog() {
+#if defined(ESP32) && defined(ARDUINO)
+  if (esp_task_wdt_status(nullptr) != ESP_OK) return;
+  (void)esp_task_wdt_reset();
+  vTaskDelay(1);
+#endif
+}
+
+static bool updateHashSlot(OtaSlotIo* io, bool staged, uint32_t start,
+                           uint32_t size, SHA256& sha) {
   uint8_t buf[1024];
   uint32_t off = start;
   const uint32_t end = start + size;
+  uint32_t next_service = start + 64u * 1024u;
   while (off < end) {
     size_t n = end - off < sizeof(buf) ? end - off : sizeof(buf);
     if (staged ? !io->readStaged(off, buf, n) : !io->readSource(off, buf, n)) return false;
     sha.update(buf, n);
-    off += n;
+    off += (uint32_t)n;
+    if (off >= next_service) {
+      otaServiceWatchdog();
+      next_service = off + 64u * 1024u;
+    }
   }
+  return true;
+}
+
+// SHA-256 over `size` bytes of one slot, read in 1 KB slices. Shared by the
+// OP_END verification (staged) and hashRunningImage() (running).
+static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, uint8_t out[32]) {
+  SHA256 sha;
+  if (!updateHashSlot(io, staged, start, size, sha)) return false;
   sha.finalize(out, 32);
   return true;
 }
@@ -830,14 +860,22 @@ static bool hashRunningImage(OtaSlotIo* io, uint8_t out[32], uint32_t* hashed_le
 #else
   const uint32_t len = runningImageLength(io);
   if (len == 0) return false;
-  if (!hashSlot(io, /*staged=*/false, 0, len, out)) return false;
+  // One read pass: the appended esptool digest is checked against a copy of
+  // the hash state, then only the 32 digest bytes are added for the final
+  // image hash. Reading the image twice doubled the time spent in the
+  // AsyncTCP watchdog window on the first /ota/status after boot.
+  SHA256 sha;
+  if (!updateHashSlot(io, /*staged=*/false, 0, len, sha)) return false;
+  SHA256 with_digest = sha;
+  sha.finalize(out, 32);
   uint8_t digest[32];
   if (slotRead(io, false, len, digest, sizeof(digest)) && memcmp(digest, out, 32) == 0) {
-    if (!hashSlot(io, /*staged=*/false, 0, len + sizeof(digest), out)) return false;
+    with_digest.update(digest, sizeof(digest));
+    with_digest.finalize(out, 32);
     if (hashed_len != nullptr) *hashed_len = len + sizeof(digest);
-    return true;
+  } else if (hashed_len != nullptr) {
+    *hashed_len = len;
   }
-  if (hashed_len != nullptr) *hashed_len = len;
   return true;
 #endif
 }
@@ -1257,8 +1295,13 @@ size_t OtaUpdate::buildFindReport(const uint8_t* body, uint16_t body_len, uint8_
   uint32_t head = 0;
   uint32_t aheadPos = 0, aheadLen = 0;
   uint32_t nextRead = start + len;
+  uint32_t next_service = start + 64u * 1024u;
   for (uint32_t off = start; off + len <= end && remaining > 0;
        off += OTA_HASH_ALIGN) {
+    if (off >= next_service) {
+      otaServiceWatchdog();
+      next_service = off + 64u * 1024u;
+    }
     for (uint8_t i = 0; i < count; i++) {
       uint8_t* rec = slot + i * record;
       if (h != want[i] || rec[0] >= OTA_FIND_HITS_PER) continue;
@@ -1529,6 +1572,7 @@ void OtaUpdate::applyOp(const uint8_t* body, uint16_t body_len, uint8_t op) {
           abortStaging(OTA_ERR_SHA);
           return;
         }
+        otaServiceWatchdog();
         if (!_io->endWrite()) { abortStaging(OTA_ERR_END); return; }
       }
       _state = State::Ready;
@@ -1741,6 +1785,7 @@ void OtaUpdate::applyStreamChunk(const uint8_t* body, uint16_t body_len) {
 
 void OtaUpdate::applyStreamBlock(const uint8_t* plain, uint32_t len) {
   uint32_t at = 0;
+  uint32_t next_service = _written + 64u * 1024u;
   while (at < len) {
     if (_state != State::Staging) return;  // a token aborted the apply
     const uint8_t tok = plain[at];
@@ -1769,6 +1814,10 @@ void OtaUpdate::applyStreamBlock(const uint8_t* plain, uint32_t len) {
     } else {
       abortStaging(OTA_ERR_BOUNDS);  // unknown token in the stream
       return;
+    }
+    if (_written >= next_service) {
+      otaServiceWatchdog();
+      next_service = _written + 64u * 1024u;
     }
   }
 }
@@ -1996,35 +2045,34 @@ bool OtaUpdate::checkStageRequest(uint32_t size, const uint8_t sha[32],
                                   const char* ver, char* reply, uint8_t* err_out) {
   if (_io == nullptr) {
     stageErr(err_out, OTA_ERR_SLOT);
-    cliSay(reply, "Err - OTA unsupported on this platform");
+    cliSay(reply, cliErrUnsupported);
     return false;
   }
   if (_gate != nullptr && _gate->isSuspended()) {
     stageErr(err_out, OTA_ERR_BATTERY);
-    cliSay(reply, "Err - battery gate active; staging refused");
+    cliSay(reply, cliErrBattery);
     return false;
   }
   if (size == 0 || size > 0x7FFFFFFFu) {
     stageErr(err_out, OTA_ERR_SLOT);
-    cliSay(reply, "Err - size must be 1..2147483647");
+    cliSay(reply, cliErrRange);
     return false;
   }
   if (size > _io->slotSize()) {
     stageErr(err_out, OTA_ERR_SLOT);
     if (reply != nullptr) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - size exceeds the %lu-byte slot",
-               (unsigned long)_io->slotSize());
+      strcpy(reply, cliErrRange);
     }
     return false;
   }
   if (sha == nullptr) {
     stageErr(err_out, OTA_ERR_SHA);
-    cliSay(reply, "Err - sha256 must be 64 hex chars");
+    cliSay(reply, cliErrSha);
     return false;
   }
   if (ver == nullptr || ver[0] == 0 || strlen(ver) > 63) {
     stageErr(err_out, OTA_ERR_BOUNDS);
-    cliSay(reply, "Err - ver must be 1..63 bytes");
+    cliSay(reply, cliErrRange);
     return false;
   }
   return true;
@@ -2033,21 +2081,21 @@ bool OtaUpdate::checkStageRequest(uint32_t size, const uint8_t sha[32],
 bool OtaUpdate::stageCommand(const char* size_tok, const char* sha_tok, const char* ver_tok, char* reply) {
   long size;
   if (!parseIntRange(size_tok, 1, 0x7FFFFFFFL, &size)) {
-    cliSay(reply, "Err - size must be 1..2147483647");
+    cliSay(reply, cliErrRange);
     return false;
   }
   uint8_t sha[32];
   if (sha_tok == nullptr || strlen(sha_tok) != 64 || !mesh::Utils::fromHex(sha, 32, sha_tok)) {
-    cliSay(reply, "Err - sha256 must be 64 hex chars");
+    cliSay(reply, cliErrSha);
     return false;
   }
   if (!checkStageRequest((uint32_t)size, sha, ver_tok, reply, nullptr)) return false;
   if (_rng == nullptr) {
-    cliSay(reply, "Err - rng unavailable");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   if (_local_source) {
-    cliSay(reply, "Err - online fetch active; abort first");
+    cliSay(reply, cliErrBusy);
     return false;
   }
 
@@ -2071,12 +2119,12 @@ bool OtaUpdate::beginLocalStage(uint32_t size, const uint8_t sha[32],
   clearPending();
   if (_local_source) {
     _err = OTA_ERR_BOUNDS;
-    cliSay(reply, "Err - online fetch already active");
+    cliSay(reply, cliErrBusy);
     return false;
   }
   if (_state == State::Staging || _state == State::Ready) {
     _err = OTA_ERR_BOUNDS;
-    cliSay(reply, "Err - staging busy; abort first");
+    cliSay(reply, cliErrBusy);
     return false;
   }
   uint8_t err = OTA_ERR_NONE;
@@ -2112,6 +2160,7 @@ bool OtaUpdate::finishLocalStage(char* reply) {
     abortStaging(OTA_ERR_SHA);
     return false;
   }
+  otaServiceWatchdog();
   if (!_io->endWrite()) { abortStaging(OTA_ERR_END); return false; }
   _state = State::Ready;
   if (reply != nullptr) {
@@ -2132,23 +2181,23 @@ void OtaUpdate::noteOnlineError(uint8_t err, char* reply) {
   _state = State::Error;
   _err = err;
   if (reply != nullptr) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - online OTA error %u", (unsigned)err);
+    strcpy(reply, cliErrFailed);
   }
 }
 
 bool OtaUpdate::applyCommand(char* reply) {
   if (_state != State::Ready) {
-    cliSay(reply, "Err - no verified staging (see ota status)");
+    cliSay(reply, cliErrState);
     return false;
   }
   if (!writePend()) {
-    cliSay(reply, "Err - could not arm boot health marker");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   ensureRunningSha();
   if (!flipToStagedAndReboot(_io, _board, _size, _expected_sha, _running_len, _running_sha)) {
     deletePend();   // nothing booted: the marker would only owe a phantom verdict
-    cliSay(reply, "Err - could not set boot partition");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   cliSay(reply, "OK - applied; rebooting");
@@ -2168,12 +2217,12 @@ bool OtaUpdate::rollbackCommand(char* reply) {
   // a partial image. From Ready the staged slot holds the new image, so
   // rollback there would promote it instead of reverting. Abort first.
   if (_state == State::Staging || _state == State::Ready) {
-    cliSay(reply, "Err - staging busy; abort first");
+    cliSay(reply, cliErrBusy);
     return false;
   }
   deletePend();                       // no health check pending on the other image
   if (!flipToPreviousAndReboot(_io, _board)) {
-    cliSay(reply, "Err - could not set boot partition");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   cliSay(reply, "OK - rolling back; rebooting");
@@ -2183,40 +2232,40 @@ bool OtaUpdate::rollbackCommand(char* reply) {
 void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
   char scratch[MAX_PACKET_PAYLOAD + 1];
   if (!cliPrepare(sub, scratch, sizeof(scratch), reply)) return;
-  char* p = scratch;
-  char* cmd = nextToken(&p);
+  CliCursor args(scratch);
+  char* cmd = args.next();
 
   if (cmd == nullptr) {
     ota.formatStatus(reply, CLI_REPLY_MAX);
     return;
   }
   if (strcmp(cmd, "status") == 0) {
-    if (!cliNoExtra(p, reply, OTA_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     ota.formatStatus(reply, CLI_REPLY_MAX);
     return;
   }
   if (strcmp(cmd, "stage") == 0) {
-    char* size_tok = nextToken(&p);
-    char* sha_tok = nextToken(&p);
-    char* ver_tok = nextToken(&p);
-    if (size_tok == nullptr || sha_tok == nullptr || ver_tok == nullptr || nextToken(&p) != nullptr) {
-      cliSay(reply, OTA_USAGE);
+    char* size_tok = args.next();
+    char* sha_tok = args.next();
+    char* ver_tok = args.next();
+    if (size_tok == nullptr || sha_tok == nullptr || ver_tok == nullptr || args.next() != nullptr) {
+      cliSay(reply, cliErrUsage);
       return;
     }
     ota.stageCommand(size_tok, sha_tok, ver_tok, reply);
     return;
   }
   if (strcmp(cmd, "apply") == 0) {
-    if (cliNoExtra(p, reply, OTA_USAGE)) ota.applyCommand(reply);
+    if (args.noExtra(reply, cliErrUsage)) ota.applyCommand(reply);
     return;
   }
   if (strcmp(cmd, "abort") == 0) {
-    if (cliNoExtra(p, reply, OTA_USAGE)) ota.abortCommand(reply);
+    if (args.noExtra(reply, cliErrUsage)) ota.abortCommand(reply);
     return;
   }
   if (strcmp(cmd, "rollback") == 0) {
-    if (cliNoExtra(p, reply, OTA_USAGE)) ota.rollbackCommand(reply);
+    if (args.noExtra(reply, cliErrUsage)) ota.rollbackCommand(reply);
     return;
   }
-  cliSay(reply, OTA_USAGE);
+  cliSay(reply, cliErrUsage);
 }

@@ -37,8 +37,8 @@ protects the battery; it does not guarantee end-to-end reachability.
   between the two prevents the gate from flapping around a single threshold.
   If no resume value is given, it defaults to suspend + 200 mV. Above 9800 mV
   that default would fall outside the accepted range, so the command is refused
-  and you must pass the resume value explicitly (`Err - default resume exceeds
-  10000mV; specify resume`). Nothing is clamped silently.
+  with `Err - range` and you must pass the resume value explicitly. Nothing is
+  clamped silently.
 - **Drop counter:** a RAM-only counter of packets gated while suspended
   (resets on reboot, like the filter stats).
 

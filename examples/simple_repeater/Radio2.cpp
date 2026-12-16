@@ -745,8 +745,6 @@ void Radio2::load(FILESYSTEM* fs) {
 
 // ---------------------------------------------------------------- CLI
 
-#define RADIO2_USAGE \
-  "Err - usage: status|timing|<freq>,<bw>,<sf>,<cr>|off|policy [a] [b]|advert primary|both"
 
 static void radio2Status(Radio2& r, char* reply) {
   const Radio2Profile& p = r.getSecondaryProfile();
@@ -831,13 +829,13 @@ static void radio2SetPreset(Radio2& r, const char* tuple, bool rxps_enabled,
                             bool extra_sf_enabled, char* reply) {
   char scratch[48];
   if (!cliCopyCommand(scratch, sizeof(scratch), tuple)) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - radio2 preset must be <freq>,<bw>,<sf>,<cr>");
+    strcpy(reply, cliErrValue);
     return;
   }
   const char* parts[5];
   int n = mesh::Utils::parseTextParts(scratch, parts, 5);
   if (n != 4) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - radio2 preset must be <freq>,<bw>,<sf>,<cr>");
+    strcpy(reply, cliErrValue);
     return;
   }
 
@@ -845,15 +843,15 @@ static void radio2SetPreset(Radio2& r, const char* tuple, bool rxps_enabled,
   long sf, cr;
   if (!parseFloatToken(parts[0], &freq) || !parseFloatToken(parts[1], &bw) ||
       !parseIntRange(parts[2], 5, 12, &sf) || !parseIntRange(parts[3], 5, 8, &cr)) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - radio2 preset must be <freq>,<bw>,<sf>,<cr>");
+    strcpy(reply, cliErrValue);
     return;
   }
   if (rxps_enabled) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - radio.rxps is on; set radio.rxps off first");
+    strcpy(reply, cliErrState);
     return;
   }
   if (extra_sf_enabled) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - radio2 conflicts with extra.sf; clear extra SF first");
+    strcpy(reply, cliErrState);
     return;
   }
 
@@ -865,15 +863,13 @@ static void radio2SetPreset(Radio2& r, const char* tuple, bool rxps_enabled,
       break;
     }
     case RADIO2_SET_OVERLAP:
-      snprintf(reply, CLI_REPLY_MAX, "Err - radio2 overlaps radio");
+      strcpy(reply, cliErrState);
       break;
     case RADIO2_SET_UNSCANNABLE:
-      snprintf(reply, CLI_REPLY_MAX,
-               "Err - radio2 preset cannot be scanned without degrading radio");
+      strcpy(reply, cliErrValue);
       break;
     default:
-      snprintf(reply, CLI_REPLY_MAX,
-               "Err - radio2 preset must be <freq>,<bw>,<sf>,<cr>");
+      strcpy(reply, cliErrValue);
       break;
   }
 }
@@ -883,56 +879,56 @@ void radio2CLI(Radio2& r, bool rxps_enabled, bool extra_sf_enabled,
   char scratch[128];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
 
-  char* p = scratch;
-  char* sub = nextToken(&p);
+  CliCursor args(scratch);
+  char* sub = args.next();
   if (sub == NULL || strcmp(sub, "status") == 0) {
-    if (!cliNoExtra(p, reply, RADIO2_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     radio2Status(r, reply);
     return;
   }
   if (strcmp(sub, "timing") == 0) {
-    if (!cliNoExtra(p, reply, RADIO2_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     radio2TimingReply(r, reply);
     return;
   }
   if (strcmp(sub, "off") == 0) {
-    if (!cliNoExtra(p, reply, RADIO2_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     r.setEnabled(false);
     snprintf(reply, CLI_REPLY_MAX, "OK - radio2 off");
     return;
   }
   if (strcmp(sub, "policy") == 0) {
-    char* a = nextToken(&p);
+    char* a = args.next();
     if (a == NULL) {
       snprintf(reply, CLI_REPLY_MAX, "> primary=%s,secondary=%s",
                actionName(r.getPolicyPrimary()), actionName(r.getPolicySecondary()));
       return;
     }
-    char* b = nextToken(&p);
+    char* b = args.next();
     uint8_t pa, sa;
     if (!actionFromName(a, &pa) || (b != NULL && !actionFromName(b, &sa))) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - radio2 policy must be same|other|both|drop");
+      strcpy(reply, cliErrValue);
       return;
     }
     if (b == NULL) sa = pa;
-    if (!cliNoExtra(p, reply, RADIO2_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     r.setPolicy(pa, sa);
     snprintf(reply, CLI_REPLY_MAX, "OK - radio2 policy primary=%s,secondary=%s",
              actionName(pa), actionName(sa));
     return;
   }
   if (strcmp(sub, "advert") == 0) {
-    char* a = nextToken(&p);
+    char* a = args.next();
     if (a == NULL) {
       snprintf(reply, CLI_REPLY_MAX, "> %s",
                r.getAdvert() == RADIO2_ADVERT_BOTH ? "both" : "primary");
       return;
     }
     if (strcmp(a, "primary") != 0 && strcmp(a, "both") != 0) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - radio2 advert must be primary|both");
+      strcpy(reply, cliErrValue);
       return;
     }
-    if (!cliNoExtra(p, reply, RADIO2_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     r.setAdvert(strcmp(a, "both") == 0 ? RADIO2_ADVERT_BOTH : RADIO2_ADVERT_PRIMARY);
     snprintf(reply, CLI_REPLY_MAX, "OK - radio2 advert %s", a);
     return;
@@ -941,7 +937,7 @@ void radio2CLI(Radio2& r, bool rxps_enabled, bool extra_sf_enabled,
   // Anything else is a preset tuple. nextToken() only split on spaces, so the
   // token still holds the whole comma list. Reject anything after it: a preset
   // command is a complete command line, not a prefix.
-  if (!cliNoExtra(p, reply, RADIO2_USAGE)) return;
+  if (!args.noExtra(reply, cliErrUsage)) return;
   radio2SetPreset(r, sub, rxps_enabled, extra_sf_enabled, reply);
 }
 
