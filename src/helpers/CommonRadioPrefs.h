@@ -61,6 +61,11 @@ public:
   virtual uint8_t getFEMTxGain() const = 0;
   virtual void setFEMTxGain(uint8_t g) = 0;
 
+  // FEM LNA gating while the RXPS radio sleeps (board gate reads/writes this)
+  virtual uint8_t getFEMRxps() const { return 0; }
+  virtual void setFEMRxps(uint8_t on) { }
+  virtual bool isPowerSavingEnabled() const { return false; }
+
   // RX power saving (SX126x/LLCC68/LR11x0 RxDutyCycle). A prefs store that does
   // not offer the setting returns nullptr and the CLI reports it unsupported.
   virtual RxPowerSavingConfig* getRxPowerSavingConfig() { return nullptr; }

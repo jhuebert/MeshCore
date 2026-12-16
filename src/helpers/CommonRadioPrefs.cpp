@@ -70,6 +70,14 @@ bool CommonRadioPrefs::getByKey(const char* key, char* value, size_t max_len) {
     snprintf(value, max_len, "%d", (uint32_t)getFEMTxGain());
     return true;
   }
+  if (strcmp(key, "fem_rxps") == 0) {
+    snprintf(value, max_len, "%u", (unsigned)getFEMRxps());
+    return true;
+  }
+  if (strcmp(key, "pwr_sav_en") == 0) {
+    snprintf(value, max_len, "%u", isPowerSavingEnabled() ? 1u : 0u);
+    return true;
+  }
   return false;
 }
 bool CommonRadioPrefs::setByKey(const char* key, const char* value) {
@@ -80,6 +88,11 @@ bool CommonRadioPrefs::setByKey(const char* key, const char* value) {
   }
   if (strcmp(key, "fem_txgain") == 0) {
     setFEMTxGain(atoi(value));
+    markDirty();
+    return true;
+  }
+  if (strcmp(key, "fem_rxps") == 0) {
+    setFEMRxps(atoi(value) ? 1 : 0);
     markDirty();
     return true;
   }

@@ -109,7 +109,9 @@ public:
     gpio_wakeup_enable((gpio_num_t)wakeupPin, GPIO_INTR_HIGH_LEVEL); // Wake up when receiving a LoRa packet
 
     // MCU enters light sleep
-    esp_light_sleep_start();
+    onBeforeLightSleep();
+    const bool slept = esp_light_sleep_start() == ESP_OK;
+    onAfterLightSleep(slept);
 
     // Avoid ISR flood during wakeup due to HIGH LEVEL interrupt
     gpio_wakeup_disable(wakeupPin);
@@ -118,6 +120,10 @@ public:
     // Enable CPU interrupt servicing
     portEXIT_CRITICAL(&sleepMux);
   }
+
+  // Sleep hooks run with interrupts disabled.
+  virtual void onBeforeLightSleep() { }
+  virtual void onAfterLightSleep(bool slept) { }
 
   void sleep(uint32_t secs) override { sleepUs((uint64_t)secs * 1000000ULL); }
   void sleepMs(uint32_t ms) override { sleepUs((uint64_t)ms * 1000ULL); }

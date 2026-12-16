@@ -1,3 +1,11 @@
+- **FEM LNA bypass while RXPS sleeps.** On Heltec V4/V4.3, V4 R8 and Tracker
+  V2 boards, the repeater gates the FEM LNA through the ESP32-S3 ULP
+  co-processor during light sleep so the amplifier stops drawing current while
+  the radio's RXPS window sleeps (default on; `set radio.fem.rxps off`
+  disables it). It activates only when `powersaving on` and `radio.rxps` is
+  armed with a controllable, enabled LNA; `get radio.fem.rxps` reports the
+  state and gated-sleep count. Adapted from EasySkyMesh (D.Roberts, PR #38);
+  the Heltec T096 is not wired. See [POWER.md](./POWER.md).
 - **Mesh clock sync gains trusted-key mode.** Pin up to 3 GPS or NTP-backed
   nodes by public key (`clock mesh trusted add`, `clock mesh mode
   trusted|auto`) and take time from their adverts as truth, like selecting an
