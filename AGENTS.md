@@ -4,8 +4,9 @@
 
 This is my personal fork of `meshcore-dev/MeshCore`. The fork-specific features
 are the repeater packet filter (the `filter` CLI, drop/forward rules, advert rate
-limiter), the battery gate, mesh clock sync, fleet management, and an optional
-MQTT observer firmware. They are carried on the `repeater-filter*` branches.
+limiter, dead-pair backoff), the battery gate, mesh clock sync, fleet management,
+chat bot, ham mode, second radio preset, LoRa/WiFi OTA, and an optional MQTT
+observer firmware. They are carried on the `repeater-filter*` branches.
 Firmware release channels are cut by `.github/workflows/filter-release.yml` (tag
 and release object; firmware assets are built locally).
 
@@ -38,7 +39,7 @@ These rules apply to every change, including documentation-only changes.
   upstream file is unavoidable, keep it to a handful of lines so syncs stay
   cheap and the fork remains easy to rebase. See *Fork-owned vs upstream code*.
 - **DRY.** Shared logic gets one authoritative home, and nothing re-implements
-  it. Precedents: the CLI tokenizer and reply writer in `CliUtil.h`, and the
+  it. Precedents: the CLI tokenizer and reply writer in `CliUtil.h/.cpp`, and the
   match gates plus hit/airtime commit in `FilterRules::decideMatch()`. If you
   find yourself copying a block from a sibling function, factor it instead.
 - **Deslop as you go.** Code you touch ends up cleaner than you found it where
@@ -77,6 +78,11 @@ should not need to explore beyond them before making a change.
   reference, TinyRegex syntax and limits, real-world setups, quoting and
   sending notes, troubleshooting; ends with a brief pointer to fleet
   management. First stop for any CLI-semantics or least-surprise question.
+- `DEADPAIR.md`: dead-pair backoff user manual: learned pair table, dead
+  marking and probe cadence, RAM-only state, the `filter deadpair` CLI,
+  counters, ZephCore attribution and limits.
+- `BOT.md`: chat bot user manual: trigger/reply behavior, setup, `bot` CLI,
+  rate limiting, persistence, interactions and limits.
 - `FLEET.md`: fleet management user manual: the `fleet chan set` and
   `fleet tag add` setup, script format (the `!tags`/`!ack`/`!at` directive
   block, inline `!delay`), tag targeting (exact equality), acknowledgements and
@@ -130,6 +136,11 @@ documentation, not optional docs.
   rules, `checkContent` for decrypted-content in one pass, verdict stash),
   binary persistence (load/save, stepwise version migration),
   `filterCLI`.
+- `DeadPairFilter.h/.cpp`: RAM-only learned pair table and timers for
+  unanswered flood requests; `FilterRules` calls it after forwarding checks and
+  bills saved airtime; only the enable bit persists in the filter config.
+- `ChatBot.h/.cpp`, `ChatBotConfig.h`: opt-in channel chat bot, `botCLI`,
+  persistence and rate limiting.
 - `FleetManager.h/.cpp`: one PSK-backed channel, the repeater's tag set,
   `fleetCLI`, the receive-side hook (`onGroupData`), the relay-side battery
   exemption (`checkForward`), jittered acknowledgements with one byte-identical
@@ -152,9 +163,10 @@ documentation, not optional docs.
 - `PatternMatch.h/.cpp`: the user-facing pattern language: top-level `|`
   alternation, structural validation (empty alternative, alternative cap), a
   thin wrapper over the vendored engine.
-- `CliUtil.h`: shared CLI helpers (`nextToken`, `CliBuf`, `cliPrepare`,
-  `cliCutReply`, `cliIsErrorReply`, `CLI_REPLY_MAX`) used by the filter,
-  battery, fleet and clock CLIs: bounded reply writer, command entry point,
+- `CliUtil.h/.cpp`: shared CLI helpers (`CliCursor`, `nextToken`, `CliBuf`,
+  `cliPrepare`, `cliOnOff`, `cliCutReply`, `cliIsErrorReply`, `CLI_REPLY_MAX`
+  and the shared compact `Err - ...` constants) used by every fork-owned CLI
+  handler and the MQTT observer CLI: bounded reply writer, command entry point,
   marked cut, and the one place that knows what a failing reply looks like.
 - `BatteryGate.h/.cpp`: low-battery forward suspension, `battery` CLI, RAM-only
   one-shot suspend/resume readout (`takeStateChange`).
@@ -260,7 +272,8 @@ resolved config. What marks an environment as an observer is the
 **Tests:** behavior-level native googletest suites, one per feature, each
 reached through the same entry points a user or the firmware would:
 `test/test_packet_filter/` (matching, content rules, limiter, persistence
-upgrades, CLI surface, TinyRegex, PatternMatch), `test/test_fleet/` (runner
+upgrades, CLI surface, TinyRegex, PatternMatch), `test/test_dead_pair/`
+(pair table, timers, counters, CLI), `test/test_fleet/` (runner
 grammar, tag targeting, acknowledgements, scheduling, persistence, CLI, battery
 exemption contract), `test/test_battery_gate/` (suspension, persistence, CLI),
 `test/test_ham_mode/` (classification, callsign gate, station-ID timing, CLI,
@@ -363,8 +376,20 @@ These are accepted residuals, recorded so nobody re-flags them:
   `load()` were already discarded by design and need no migration; the current
   floor lives in `PacketFilter.cpp`. Every version bump must keep older configs
   loading, with roundtrip and old-version fixtures in the persistence suite.
-- **CLI surface is compatibility too.** Never break existing command syntax,
-  reply formats or index semantics (0-based, shifting on delete).
+- **Persistence is for configuration, not ephemeral state.** Learned or
+  transient runtime state such as rate-limit history, pair tables, caches,
+  pending events and timers stays in RAM and is rebuilt after a reboot.
+  Persisting it needs a rare, explicit justification: correctness or safety
+  depends on it surviving a restart (for example the OTA boot-health marker),
+  or the feature cannot reconstruct it. Every persisted field is a
+  compatibility and flash-wear commitment; do not add one for convenience.
+  Document the reason where the format is defined.
+- **Fork CLI commands and replies are not compatibility contracts.** Command
+  syntax and reply text owned by the fork may change to save flash or commonize
+  handling. Keep index semantics (0-based, shifting on delete), the filter rule
+  model, persisted config formats, and the frozen protocol/status surfaces
+  (OTA wire contract and `ota status` line, observer MQTT schemas and topic
+  templates). Update the matching guide and tests with any CLI change.
 - **Behavioral invariants are compatibility.** First-match-wins ordering,
   prob-before-throttle and stats semantics (hits travel with the rule on
   move/delete; a stats reset never grants a throttle free pass) are observable
@@ -425,7 +450,7 @@ These are accepted residuals, recorded so nobody re-flags them:
    keeps its replies short enough not to overrun them (`static_assert` in
    `CliUtil.h`). A fork-owned buffer the prefix is written into is
    `CLI_REPLY_BUFFER_MAX` (the fleet's script runner). Shared CLI helpers live
-   in `CliUtil.h`; do not duplicate them.
+   in `CliUtil.h/.cpp`; do not duplicate them.
 4. **First match wins.** Rule evaluation order (listed order, packet-level in
    `checkPacket()`, whole-list single pass in `checkContent()`, stash
    consumption) is load-bearing; the prob roll runs before the throttle gate.
@@ -475,13 +500,15 @@ CLI and filter semantics must work the way a user would guess without reading
   `air=`, `pass=` metadata it prints).
 - `filter chan list [<start-idx>]` exists because a full store does not fit one
   reply and `chan del` takes a name; a truncated listing ends with `next=N`.
-- Errors say what is wrong and what is accepted, for example `Err - chanhash
-  must be 2 hex chars`; usage lines enumerate the command surface.
+- Errors use the shared compact categories (`Err - usage`, `Err - value`,
+  `Err - range`, `Err - name`, and so on) defined in `CliUtil`; the feature's
+  guide explains the accepted values and forms.
 - Syntax reads like the concept: `[a,b]`-style intervals, comma lists, `*` as
   wildcard, first match wins like firewall rules, `prob=` and `throttle=` gates
   behave exactly as `FILTER.md` describes them.
-- Replies stay short and stable. Treat existing reply strings as user-facing
-  API: humans parse them, and companion tools may too.
+- Replies stay short and within the reply bound. Fork-owned reply strings may
+  be compacted or renamed for flash or commonization; preserve frozen contracts
+  such as the OTA status line and observer MQTT schemas.
 
 ## Domain rules
 
@@ -513,8 +540,9 @@ CLI and filter semantics must work the way a user would guess without reading
 
 Fork-owned files (free to edit):
 
-- `examples/simple_repeater/PacketFilter.h/.cpp`, `PacketFilterConfig.h`
-- `examples/simple_repeater/TinyRegex.h/.cpp`, `CliUtil.h`, `BatteryGate.h/.cpp`
+- `examples/simple_repeater/PacketFilter.h/.cpp`, `PacketFilterConfig.h`,
+  `DeadPairFilter.h/.cpp`, `ChatBot.h/.cpp`, `ChatBotConfig.h`
+- `examples/simple_repeater/TinyRegex.h/.cpp`, `CliUtil.h/.cpp`, `BatteryGate.h/.cpp`
 - `examples/simple_repeater/PatternMatch.h/.cpp`, `CliScript.h/.cpp`
 - `examples/simple_repeater/AdvertRateLimiter.h/.cpp`, `PersistUtil.h`
 - `examples/simple_repeater/MeshClockSync.h/.cpp`, `MeshClockSyncConfig.h`,
@@ -532,8 +560,8 @@ Fork-owned files (free to edit):
   `test/test_mesh_clock/`, `test/test_rx_power_saving/`, `test/test_radio2/`,
   `test/test_mqtt_observer/`, `test/test_ota/`, `test/test_online_ota/`
 - `examples/mqtt_observer/`, `observer_targets.ini`
-- `FILTER.md`, `FLEET.md`, `BATTERY.md`, `MESHCLOCK.md`, `POWER.md`,
-  `RADIO2.md`, `MQTT_OBSERVER.md`, `ONLINE_OTA.md`
+- `FILTER.md`, `DEADPAIR.md`, `FLEET.md`, `BATTERY.md`, `BOT.md`,
+  `MESHCLOCK.md`, `POWER.md`, `RADIO2.md`, `MQTT_OBSERVER.md`, `ONLINE_OTA.md`
 - `scripts/local-release-build.sh`, `scripts/rename-ota-assets.py`,
   `scripts/nrf52_seed_install.py`, `scripts/qspi-pins.py`, `scripts/tests/`
 - `.github/workflows/filter-release.yml`, `sync-upstream.yml`,

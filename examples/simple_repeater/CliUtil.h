@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -194,17 +195,24 @@ private:
 // the CLIs cannot drift apart.
 //
 // `scratch` is the caller's buffer; on success it holds the copy to tokenise.
-inline bool cliPrepare(const char* command, char* scratch, size_t scratch_sz, char* reply) {
-  if (!cliQuotesBalanced(command)) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - unbalanced quotes");
-    return false;
-  }
-  if (!cliCopyCommand(scratch, scratch_sz, command)) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - command too long");
-    return false;
-  }
-  return true;
-}
+bool cliPrepare(const char* command, char* scratch, size_t scratch_sz, char* reply);
+
+// Shared compact error replies. Keeping one definition of each reply avoids
+// a fresh copy of near-identical text in every command handler's object.
+extern const char cliErrUsage[];
+extern const char cliErrValue[];
+extern const char cliErrRange[];
+extern const char cliErrName[];
+extern const char cliErrPsk[];
+extern const char cliErrSha[];
+extern const char cliErrFull[];
+extern const char cliErrNotFound[];
+extern const char cliErrExists[];
+extern const char cliErrBusy[];
+extern const char cliErrBattery[];
+extern const char cliErrState[];
+extern const char cliErrUnsupported[];
+extern const char cliErrFailed[];
 
 // True when `text` starts with `prefix`. Both are NUL-terminated.
 inline bool cliStartsWith(const char* text, const char* prefix) {
@@ -396,5 +404,25 @@ inline bool parseIntRange(const char* tok, long lo, long hi, long* out) {
   *out = v;
   return true;
 }
+
+// True for an exact "on" or "off" token. `on` is only written on success.
+inline bool cliOnOff(const char* tok, bool& on) {
+  if (tok == NULL) return false;
+  if (strcmp(tok, "on") == 0) { on = true; return true; }
+  if (strcmp(tok, "off") == 0) { on = false; return true; }
+  return false;
+}
+
+// A small cursor over the mutable command tail a handler already prepared.
+// It wraps the tokenizer and the no-extra-token check so handlers do not
+// repeat pointer and error boilerplate; every method is inline so it vanishes
+// into the caller at -Os.
+class CliCursor {
+  char* p;
+public:
+  explicit CliCursor(char* params) : p(params) {}
+  char* next() { return nextToken(&p); }
+  bool noExtra(char* reply, const char* usage) { return cliNoExtra(p, reply, usage); }
+};
 
 #endif

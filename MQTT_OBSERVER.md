@@ -294,12 +294,12 @@ There is no `mqtt3`.
 | `set mqtt.iata <code>` | 3 letters/digits, auto-uppercased; `XXX` reserved: `OK - MQTT setting saved` |
 | `set mqtt.origin <name>` | Human name for status messages; empty follows the node name |
 | `set mqtt.ntp <hostname>` | NTP server; `none` restores `pool.ntp.org` |
-| `set mqtt.interval <1-60>` | Status interval in minutes: `Err - interval must be 1-60 minutes` otherwise |
+| `set mqtt.interval <1-60>` | Status interval in minutes: `Err - range` otherwise |
 | `set mqtt.rx on\|off` | Master receive gate |
 | `set mqtt.status on\|off` | Status publish switch |
 | `set mqtt.packets on\|off` | Parsed-packet publish switch |
 | `set mqtt.raw on\|off` | Raw-frame publish switch |
-| `set mqtt.tx off\|on\|advert` | Own-transmission uplink: `Err - tx must be off, on, or advert` otherwise |
+| `set mqtt.tx off\|on\|advert` | Own-transmission uplink: `Err - value` otherwise |
 | `get mqtt.status` | Combined dashboard (see [Status](#reading-get-mqttstatus)) |
 | `mqtt recover` | Drop and rejoin the Wi-Fi station, then reconnect both slots: `OK - Wi-Fi reset requested` |
 | `get mqtt.iata` / `mqtt.origin` / `mqtt.ntp` | Current shared values |
@@ -311,12 +311,12 @@ There is no `mqtt3`.
 | Command | Effect |
 |---|---|
 | `set mqttN.enabled on\|off` | Enable/disable the slot: `OK - MQTT1 enabled` |
-| `set mqttN.server <host-or-URL>` | Broker address; empty clears: `Err - invalid or oversized MQTT setting` |
-| `set mqttN.port <1-65535>` | Port: `Err - port must be 1-65535` otherwise |
+| `set mqttN.server <host-or-URL>` | Broker address; empty clears: `Err - value` |
+| `set mqttN.port <1-65535>` | Port: `Err - range` otherwise |
 | `set mqttN.username <user>` / `password <pass>` | Password auth (audience must be empty) |
 | `set mqttN.audience <aud>` | JWT audience; empty clears JWT mode and reverts to password auth |
 | `set mqttN.owner <hex>` / `email <addr>` | Optional JWT claims |
-| `set mqttN.topic <template>` | Topic layout; empty restores the MeshCore default. The template may only use the known placeholders: `{iata}`, `{device}`, `{token}`, `{type}`. Anything else is refused (`Err - topic placeholder must be {iata}, {device}, {token} or {type}`), because an unknown one would be published verbatim and the whole feed would go to a topic nobody reads |
+| `set mqttN.topic <template>` | Topic layout; empty restores the MeshCore default. The template may only use the known placeholders: `{iata}`, `{device}`, `{token}`, `{type}`. Anything else is refused (`Err - value`), because an unknown one would be published verbatim and the whole feed would go to a topic nobody reads |
 | `set mqttN.token <token>` | Value for `{token}` in the template |
 | `get mqttN.status` | One slot's state: `mqtt1 <state> wifi:up q:0` |
 | `get mqttN.diag` | Last broker error and attempt history (see [Diagnostics](#reading-get-mqttndiag)) |

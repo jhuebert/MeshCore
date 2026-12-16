@@ -1,3 +1,13 @@
+- **Dead-pair backoff for flood requests (`filter deadpair`).** A pair of
+  requester and target whose flood `REQ` or `ANON_REQ` requests never get a
+  reply is marked dead after 8 unanswered requests spanning at least 2 hours;
+  the repeater then forwards only one probe per 60 minutes until a reply
+  revives the pair. Off by default; `filter deadpair on|off`, `status` and
+  `clear`. The learned table and counters are RAM-only and rebuilt after a
+  reboot, and only the on/off flag is saved in the filter config. Refusals
+  contribute to the filter's airtime-saved counters. Adapted
+  from ZephCore's dead-pair filter (liquidraver/ZephCore, ADR 0018,
+  `zephcore/helpers/FwdFilter.*`, MIT). See [DEADPAIR.md](./DEADPAIR.md).
 - **Mesh clock sync gains trusted-key mode.** Pin up to 3 GPS or NTP-backed
   nodes by public key (`clock mesh trusted add`, `clock mesh mode
   trusted|auto`) and take time from their adverts as truth, like selecting an
