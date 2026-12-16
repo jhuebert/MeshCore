@@ -363,6 +363,20 @@ These are accepted residuals, recorded so nobody re-flags them:
   `load()` were already discarded by design and need no migration; the current
   floor lives in `PacketFilter.cpp`. Every version bump must keep older configs
   loading, with roundtrip and old-version fixtures in the persistence suite.
+- Fork-store config (`ForkConfig.h`, `/fork_cfg`) is per-field and append-only.
+  Adding an option there means a new unused field id in the feature's message,
+  one write line and one read case in its codec, and a reset default for when
+  the field is absent. Old firmware skips the unknown field; new firmware
+  reading an old file takes the default. No version bump and no migration
+  code. `ForkConfig.h` owns the id allocation rules and the decoder tolerance
+  contract; follow it, do not restate it here. A new top-level feature
+  registers one codec (`addFeature`; `BatteryGate` is the smallest template)
+  and needs no store changes.
+- Features that still have a legacy binary record (the filter's v3 to v7 load
+  path) keep the frozen-layout rules above for that record: new persisted
+  members go after the pinned prefix (the RAM-only tail) so the old record
+  stays a byte-identical prefix, and the `static_assert`s in `PacketFilter.h`
+  remain the tripwire.
 - **CLI surface is compatibility too.** Never break existing command syntax,
   reply formats or index semantics (0-based, shifting on delete).
 - **Behavioral invariants are compatibility.** First-match-wins ordering,
