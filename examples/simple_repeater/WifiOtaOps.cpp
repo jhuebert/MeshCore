@@ -10,6 +10,9 @@
 #include <ESPAsyncWebServer.h>
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_task_wdt.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <memory.h>
 #include <string.h>
 
@@ -22,6 +25,11 @@ namespace {
 using WifiOtaOpsPolicy::kMaxBatchBytes;
 using WifiOtaOpsPolicy::kMaxFramesPerBatch;
 using WifiOtaOpsPolicy::kMaxOpsHex;
+
+void serviceTaskWatchdog() {
+  (void)esp_task_wdt_reset();
+  vTaskDelay(1);
+}
 
 void handleStage(AsyncWebServerRequest* req, OtaUpdate* ota) {
   if (!req->hasParam("size", true) || !req->hasParam("sha", true) ||
@@ -85,6 +93,9 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
     (void)ota->onFrame(batch + frame_off, frame_len, report, sizeof(report));
     off = next;
     count++;
+    // Keep the AsyncTCP task's watchdog fresh between frames and let the
+    // idle task run during a large window.
+    serviceTaskWatchdog();
   }
   delete[] batch;
   if (count == 0) {
@@ -109,6 +120,7 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
     ask[3] = (uint8_t)(crc & 0xFF);
     ask[4] = (uint8_t)((crc >> 8) & 0xFF);
   }
+  serviceTaskWatchdog();
   size_t rlen = ota->onFrame(ask, 5, report, sizeof(report));
   if (rlen != 0) {
     next_expected = WifiOtaOpsPolicy::nextExpectedFromReport(report, rlen);
@@ -124,13 +136,16 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
 
 void handleStatus(AsyncWebServerRequest* req, OtaUpdate* ota) {
   char reply[CLI_REPLY_MAX];
+  serviceTaskWatchdog();
   ota->formatStatus(reply, sizeof(reply));
   req->send(200, "text/plain", reply);
 }
 
 void handleApply(AsyncWebServerRequest* req, OtaUpdate* ota) {
   char reply[CLI_REPLY_MAX];
+  serviceTaskWatchdog();
   bool ok = ota->applyCommand(reply);
+  serviceTaskWatchdog();
   req->send(ok ? 200 : 400, "text/plain", reply);
 }
 

@@ -9,6 +9,11 @@
 #include <Arduino.h>
 #include <stdlib.h>
 #include <SHA256.h>
+#if defined(ESP32) && defined(ARDUINO)
+#include <esp_task_wdt.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
 #include "NrfOtaLayout.h"
@@ -337,8 +342,11 @@ public:
 
   bool beginWrite(uint32_t image_size) override {
     _begun = false;
-    if (_inactive == nullptr) return false;
-    if (esp_ota_begin(_inactive, image_size, &_handle) != ESP_OK) {
+    if (_inactive == nullptr || image_size == 0 || image_size > slotSize()) return false;
+    // Erase sectors as the stream writes them. Erasing the whole image in
+    // esp_ota_begin blocks the caller for seconds on the 80 MHz Heltec V4 and
+    // trips the AsyncTCP task watchdog on the WiFi ops endpoint.
+    if (esp_ota_begin(_inactive, OTA_WITH_SEQUENTIAL_WRITES, &_handle) != ESP_OK) {
       _handle = 0;
       return false;
     }
@@ -748,19 +756,41 @@ public:
 #endif  // NRF52_OTA_QSPI
 #endif  // NRF52 shared helpers
 
-// SHA-256 over `size` bytes of one slot, read in 1 KB slices. Shared by the
-// OP_END verification (staged) and hashRunningImage() (running).
-static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, uint8_t out[32]) {
-  SHA256 sha;
+// Long read-only scans can run from the AsyncTCP task serving WiFi ops.
+// Reset its task watchdog and let the idle task run so a large image cannot
+// trip the 5 s TWDT.
+static void otaServiceWatchdog() {
+#if defined(ESP32) && defined(ARDUINO)
+  if (esp_task_wdt_status(nullptr) != ESP_OK) return;
+  (void)esp_task_wdt_reset();
+  vTaskDelay(1);
+#endif
+}
+
+static bool updateHashSlot(OtaSlotIo* io, bool staged, uint32_t start,
+                           uint32_t size, SHA256& sha) {
   uint8_t buf[1024];
   uint32_t off = start;
   const uint32_t end = start + size;
+  uint32_t next_service = start + 64u * 1024u;
   while (off < end) {
     size_t n = end - off < sizeof(buf) ? end - off : sizeof(buf);
     if (staged ? !io->readStaged(off, buf, n) : !io->readSource(off, buf, n)) return false;
     sha.update(buf, n);
-    off += n;
+    off += (uint32_t)n;
+    if (off >= next_service) {
+      otaServiceWatchdog();
+      next_service = off + 64u * 1024u;
+    }
   }
+  return true;
+}
+
+// SHA-256 over `size` bytes of one slot, read in 1 KB slices. Shared by the
+// OP_END verification (staged) and hashRunningImage() (running).
+static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, uint8_t out[32]) {
+  SHA256 sha;
+  if (!updateHashSlot(io, staged, start, size, sha)) return false;
   sha.finalize(out, 32);
   return true;
 }
@@ -830,14 +860,22 @@ static bool hashRunningImage(OtaSlotIo* io, uint8_t out[32], uint32_t* hashed_le
 #else
   const uint32_t len = runningImageLength(io);
   if (len == 0) return false;
-  if (!hashSlot(io, /*staged=*/false, 0, len, out)) return false;
+  // One read pass: the appended esptool digest is checked against a copy of
+  // the hash state, then only the 32 digest bytes are added for the final
+  // image hash. Reading the image twice doubled the time spent in the
+  // AsyncTCP watchdog window on the first /ota/status after boot.
+  SHA256 sha;
+  if (!updateHashSlot(io, /*staged=*/false, 0, len, sha)) return false;
+  SHA256 with_digest = sha;
+  sha.finalize(out, 32);
   uint8_t digest[32];
   if (slotRead(io, false, len, digest, sizeof(digest)) && memcmp(digest, out, 32) == 0) {
-    if (!hashSlot(io, /*staged=*/false, 0, len + sizeof(digest), out)) return false;
+    with_digest.update(digest, sizeof(digest));
+    with_digest.finalize(out, 32);
     if (hashed_len != nullptr) *hashed_len = len + sizeof(digest);
-    return true;
+  } else if (hashed_len != nullptr) {
+    *hashed_len = len;
   }
-  if (hashed_len != nullptr) *hashed_len = len;
   return true;
 #endif
 }
@@ -1257,8 +1295,13 @@ size_t OtaUpdate::buildFindReport(const uint8_t* body, uint16_t body_len, uint8_
   uint32_t head = 0;
   uint32_t aheadPos = 0, aheadLen = 0;
   uint32_t nextRead = start + len;
+  uint32_t next_service = start + 64u * 1024u;
   for (uint32_t off = start; off + len <= end && remaining > 0;
        off += OTA_HASH_ALIGN) {
+    if (off >= next_service) {
+      otaServiceWatchdog();
+      next_service = off + 64u * 1024u;
+    }
     for (uint8_t i = 0; i < count; i++) {
       uint8_t* rec = slot + i * record;
       if (h != want[i] || rec[0] >= OTA_FIND_HITS_PER) continue;
@@ -1529,6 +1572,7 @@ void OtaUpdate::applyOp(const uint8_t* body, uint16_t body_len, uint8_t op) {
           abortStaging(OTA_ERR_SHA);
           return;
         }
+        otaServiceWatchdog();
         if (!_io->endWrite()) { abortStaging(OTA_ERR_END); return; }
       }
       _state = State::Ready;
@@ -1742,6 +1786,7 @@ void OtaUpdate::applyStreamChunk(const uint8_t* body, uint16_t body_len) {
 void OtaUpdate::applyStreamBlock(const uint8_t* plain, uint32_t len) {
   uint32_t at = 0;
   while (at < len) {
+    otaServiceWatchdog();
     if (_state != State::Staging) return;  // a token aborted the apply
     const uint8_t tok = plain[at];
     if (tok == OTA_TOK_COPY) {
@@ -2111,6 +2156,7 @@ bool OtaUpdate::finishLocalStage(char* reply) {
     abortStaging(OTA_ERR_SHA);
     return false;
   }
+  otaServiceWatchdog();
   if (!_io->endWrite()) { abortStaging(OTA_ERR_END); return false; }
   _state = State::Ready;
   if (reply != nullptr) {
