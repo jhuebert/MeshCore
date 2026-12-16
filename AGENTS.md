@@ -384,6 +384,22 @@ These are accepted residuals, recorded so nobody re-flags them:
   or the feature cannot reconstruct it. Every persisted field is a
   compatibility and flash-wear commitment; do not add one for convenience.
   Document the reason where the format is defined.
+- Fork-store config (`ForkConfig.h`, `/fork_cfg`) is per-field and append-only.
+  Adding an option there means a new unused field id in the feature's message,
+  one write line and one read case in its codec, and a reset default for when
+  the field is absent. Old firmware skips the unknown field; new firmware
+  reading an old file takes the default. No version bump and no migration
+  code. `ForkConfig.h` owns the id allocation rules and the decoder tolerance
+  contract; follow it, do not restate it here. A new top-level feature
+  registers one codec (`addFeature`; `BatteryGate` is the smallest template)
+  and needs no changes to the container or save code; a core feature still
+  adds its id and wiring where it is constructed.
+- The filter's legacy `/filter_cfg` record (the v3 to v7 load path) stays
+  frozen: its persisted payload ends where the RAM-only tail begins, which is
+  never written, and `PacketFilter.h` owns the layout, sizes and `static_assert`
+  tripwire. New persisted filter options go in the ForkConfig rule codec as a
+  new field id; changing the legacy record itself still needs a version bump
+  and a migration step in `load()`.
 - **Fork CLI commands and replies are not compatibility contracts.** Command
   syntax and reply text owned by the fork may change to save flash or commonize
   handling. Keep index semantics (0-based, shifting on delete), the filter rule
