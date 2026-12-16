@@ -1420,6 +1420,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
   wifiOps.begin(&ota);
+  bleOps.begin(&ota);
 #ifdef WITH_MQTT_OBSERVER
   onlineOtaNet.begin(&mqttObserver);
   onlineOta.begin(&onlineOtaNet, &ota,
@@ -1873,6 +1874,9 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     if (strcmp(sub, "abort") == 0) onlineOta.abort();
 #endif
     otaCLI(ota, sub, reply);
+    if (strcmp(sub, "abort") == 0 && strcmp(reply, "OK - aborted") == 0) {
+      bleOps.stop();
+    }
   } else if (memcmp(command, "clock mesh", 10) == 0 && (command[10] == 0 || command[10] == ' ')) {
     // before the common CLI's bare "clock" prefix match, which would swallow it
     char now[32];
@@ -1923,6 +1927,7 @@ void MyMesh::loop() {
   batteryAlerts(battGate, fleet);
   // OTA boot health check (only active right after a freshly-applied boot)
   ota.loop();
+  bleOps.loop();
 #ifdef WITH_MQTT_OBSERVER
   onlineOta.loop();   // one bounded step of a release download, or inert
 #endif
@@ -2064,5 +2069,6 @@ bool MyMesh::hasPendingWork() const {
   if (mqttObserver.needsAwake()) return true;
   if (onlineOta.needsAwake()) return true;
 #endif
+  if (bleOps.needsAwake()) return true;
   return _mgr->getOutboundTotal() > 0;
 }

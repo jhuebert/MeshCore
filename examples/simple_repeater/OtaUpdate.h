@@ -299,6 +299,7 @@
 #define OTA_FEAT_WIFI_OTA 0x00000080     // LoRa OTA ops served over WiFi HTTP
 #define OTA_FEAT_SACK     0x00000100     // OP_ASK_SACK / out-of-order buffering
 #define OTA_FEAT_STREAM   0x00000200     // OP_STREAM_CHUNK delta-stream blocks
+#define OTA_FEAT_BLE_OTA  0x00000400     // LoRa OTA ops served over BLE GATT
 
 // Online OTA is observer-only firmware. The local staging API itself is
 // Arduino-free and host-tested; the advertised bit follows the real build.
@@ -310,6 +311,13 @@
 // ElegantOTA update page. The policy stays Arduino-free and host-tested.
 #if defined(ESP32) && !defined(DISABLE_WIFI_OTA)
 #define OTA_HAS_WIFI_OTA 1
+#endif
+
+// BLE OTA ops are nRF52 OTA builds only. The transport replaces BLEDfu on
+// those builds; the policy stays Arduino-free and host-tested.
+#if (defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)) && \
+    !defined(DISABLE_BLE_OTA_OPS)
+#define OTA_HAS_BLE_OTA 1
 #endif
 
 // OP_STATUS_REPORT.state values (same order as OtaUpdate::State).
