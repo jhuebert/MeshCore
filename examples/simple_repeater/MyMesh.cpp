@@ -2051,6 +2051,7 @@ uint32_t MyMesh::getSleepMs() {
 
 // To check if there is pending work
 bool MyMesh::hasPendingWork() const {
+  if (powerUsbPendingWork()) return true;  // USB console host attached (HW CDC)
 #if defined(WITH_BRIDGE)
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif

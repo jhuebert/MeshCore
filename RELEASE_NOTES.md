@@ -1,3 +1,9 @@
+- **USB console keeps the repeater awake in `powersaving`.** On ESP32 boards
+  using the hardware USB Serial/JTAG controller (`ARDUINO_USB_MODE == 1`),
+  light sleep stops the USB peripheral and drops the host connection.
+  `powersaving on` now stays awake while a USB host is attached and for 5
+  seconds after it unplugs, then resumes sleeping. UART and TinyUSB boards
+  are unchanged. See [POWER.md](./POWER.md).
 - **Mesh clock sync gains trusted-key mode.** Pin up to 3 GPS or NTP-backed
   nodes by public key (`clock mesh trusted add`, `clock mesh mode
   trusted|auto`) and take time from their adverts as truth, like selecting an

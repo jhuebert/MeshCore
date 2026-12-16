@@ -44,6 +44,18 @@ void powerApplyRadioProfile(NodePrefs& prefs, uint8_t sf, float bw) {
   prefs.getRadioPrefs()->applyRxPowerSaving(sf, bw);
 }
 
+bool powerUsbPendingWork() {
+#if defined(ESP32) && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT && \
+    defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE == 1
+  static uint32_t lastPluggedMs = 0;
+  if (Serial.isPlugged()) lastPluggedMs = millis();   // PC attached: stamp it
+  if (lastPluggedMs == 0) return false;               // no host seen yet
+  return (uint32_t)(millis() - lastPluggedMs) < 5000u;   // debounce the unplug
+#else
+  return false;
+#endif
+}
+
 bool powerCliGet(const char* config, const NodePrefs& prefs, char* reply) {
   if (memcmp(config, "cpu.freq", 8) != 0 || (config[8] != 0 && config[8] != ' ')) return false;
   if (prefs.cpu_freq_mhz)

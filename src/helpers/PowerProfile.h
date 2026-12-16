@@ -30,3 +30,10 @@ void powerApplyRadioProfile(NodePrefs& prefs, uint8_t sf, float bw);
 // `get cpu.freq` / `set cpu.freq <mhz>`; true when the command was one of ours.
 bool powerCliGet(const char* config, const NodePrefs& prefs, char* reply);
 bool powerCliSet(const char* config, NodePrefs& prefs, char* reply, bool* changed);
+
+// True while an ESP32 HW-CDC USB console should hold off light sleep: light
+// sleep stops the USB Serial/JTAG peripheral and drops the host connection.
+// Stays true while a host is attached and for 5 s after it unplugs. False on
+// every other platform or console (UART, TinyUSB), so their sleep path is
+// unchanged.
+bool powerUsbPendingWork();

@@ -84,6 +84,17 @@ NRF52 boards the same setting uses the platform's low-power path instead.
 clock. A reboot re-reads the setting; the sleep itself starts again 2 minutes
 after boot.
 
+### USB console and light sleep
+
+On ESP32 boards whose `Serial` is the hardware USB Serial/JTAG controller
+(`ARDUINO_USB_MODE == 1`, for example Heltec V4 and the XIAO ESP32-S3/C3/C6),
+light sleep stops the USB peripheral and drops the host connection. With
+`powersaving on`, the repeater therefore stays awake while a USB host is
+attached and for **5 seconds** after it unplugs (the same off debounce
+EasySkyMesh's power saving uses), then resumes sleeping. Boards with a UART
+console or TinyUSB (for example Heltec V3) are unchanged: the gate is compiled
+out and they sleep on the upstream schedule.
+
 ### RX duty cycle: `radio.rxps`
 
 The SX126x, LLCC68 and LR11x0 radios can listen in **duty-cycled windows**:
