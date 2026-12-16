@@ -107,7 +107,7 @@ bool OnlineOtaCore::start(char* reply) {
     return false;
   }
   if (_ota->batterySuspended()) {
-    strcpy(reply, cliErrBusy);
+    strcpy(reply, cliErrBattery);
     return false;
   }
   if (!OnlineOtaPolicy::buildAssetUrl(_version, _env, _url, sizeof(_url))) {

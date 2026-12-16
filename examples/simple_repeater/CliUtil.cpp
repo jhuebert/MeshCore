@@ -14,6 +14,7 @@ const char cliErrFull[] = "Err - full";
 const char cliErrNotFound[] = "Err - not found";
 const char cliErrExists[] = "Err - exists";
 const char cliErrBusy[] = "Err - busy";
+const char cliErrBattery[] = "Err - battery";
 const char cliErrState[] = "Err - state";
 const char cliErrUnsupported[] = "Err - unsupported";
 const char cliErrFailed[] = "Err - failed";

@@ -209,6 +209,7 @@ extern const char cliErrFull[];
 extern const char cliErrNotFound[];
 extern const char cliErrExists[];
 extern const char cliErrBusy[];
+extern const char cliErrBattery[];
 extern const char cliErrState[];
 extern const char cliErrUnsupported[];
 extern const char cliErrFailed[];

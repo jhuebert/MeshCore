@@ -1797,7 +1797,7 @@ TEST_F(OtaTest, StageCliRefusesWhileBatterySuspended) {
   char sha_hex[65];
   for (int i = 0; i < 32; i++) snprintf(sha_hex + i * 2, 3, "%02x", sha[i]);
   otaCLI(ota, (std::string("stage 8 ") + sha_hex + " 1.2.3").c_str(), reply);
-  EXPECT_NE(std::string(reply).find("Err - busy"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - battery"), std::string::npos);
   EXPECT_EQ(ota.state(), OtaUpdate::State::Idle);
 }
 

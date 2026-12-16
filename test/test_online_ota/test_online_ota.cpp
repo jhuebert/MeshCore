@@ -281,6 +281,16 @@ TEST_F(OnlineTest, FullDownloadReachesReadyAndReleasesTheStation) {
   EXPECT_STREQ(reply, "OK - applied; rebooting");
 }
 
+TEST_F(OnlineTest, StartRefusesWhileBatterySuspended) {
+  char reply[160];
+  ASSERT_TRUE(core.setVersion(kVersion, reply));
+  ASSERT_TRUE(core.setSha(kSha, reply));
+  suspendBattery();
+  EXPECT_FALSE(core.start(reply));
+  EXPECT_NE(std::string(reply).find("Err - battery"), std::string::npos);
+  EXPECT_EQ(core.phase(), OnlineOtaCore::Phase::Idle);
+}
+
 TEST_F(OnlineTest, SecondStartIsRefusedWhileAJobIsActive) {
   auto image = imageBytes();
   ASSERT_TRUE(arm(image));

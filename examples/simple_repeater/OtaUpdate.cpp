@@ -2001,7 +2001,7 @@ bool OtaUpdate::checkStageRequest(uint32_t size, const uint8_t sha[32],
   }
   if (_gate != nullptr && _gate->isSuspended()) {
     stageErr(err_out, OTA_ERR_BATTERY);
-    cliSay(reply, cliErrBusy);
+    cliSay(reply, cliErrBattery);
     return false;
   }
   if (size == 0 || size > 0x7FFFFFFFu) {
