@@ -103,17 +103,20 @@ Inside a single `sender=`/`text=` pattern, `|` is the OR. See
 
 - Some values accept comma-separated alternatives, which acts as an OR inside
   that one condition: `chan=#local,#weather`, `type=txt,data`. Only `type`,
-  `chan`, `hsize`, and `region` support this. `sender=Alice,Bob` searches for
+  `chan`, `src`, `hsize`, and `region` support this. `sender=Alice,Bob` searches for
   the literal text `Alice,Bob`. It is not a list.
 - Rules are evaluated **top to bottom**: the first enabled rule whose conditions all match decides the packet's fate, and later rules are not consulted. A rule with `action=forward` is terminal too: it counts the hit and forwards the packet, skipping the rest of the list.
 - Decryption-dependent conditions (keyed `chan=`, `sender=`, `text=`) can only match traffic the repeater actually decrypts. A rule carrying any of them is skipped for packets that never decrypt (adverts, wrong or missing keys), so a later packet-level rule still decides those.
 - Name each condition once per rule. Repeating a key (e.g. a second `text=`)
   replaces the earlier value rather than adding another condition. That includes
-  the list conditions: `type=advert type=txt` is just `type=txt`, and
-  `chan=#a chan=#b` is just `chan=#b`. Repeating `path=` replaces the whole
-  chain. `chanhash=` is a separate condition, so it survives a repeated `chan=`.
-- A rule without `type=` applies to **all** packet types, including adverts and
-  telemetry. Add `type=` when you want to narrow it.
+  the list conditions: `type=advert type=txt` is just `type=txt`,
+  `chan=#a chan=#b` is just `chan=#b`, and `src=A7 src=11` is just `src=11`.
+  Repeating `path=` replaces the whole chain. `chanhash=` is a separate
+  condition, so it survives a repeated `chan=`.
+- A rule without `type=` does not narrow the packet type: its other conditions
+  still decide which packets can match. Add `type=` when you want to narrow it;
+  predicates tied to one kind of packet (`src`, `hops`, `path`, `region`,
+  `chan`, `chanhash`, `sender`, `text`) never match other types.
 - Invalid input is rejected with `Err - ...`; no half-added rule is left behind.
 
 ## What you can match on
@@ -128,6 +131,8 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `hops` | interval | Flood hop count (direct packets never match) |
 | `len` | interval | Payload size in bytes |
 | `snr` | interval, dB | Received signal strength at your repeater |
+| `rssi` | interval, dBm | Received signal level at your repeater, whole dBm |
+| `src` | 2 hex digits (comma-combine, up to 4) | Source hash byte carried by `req`, `response`, `msg` and `path` packets |
 | `path` | `[^]HEX>HEX>…[$]` | Repeater IDs on the flood path (see [path examples](#path)) |
 | `hsize` | `1..4` (comma-combine) | Path ID size used by the packet. `4` is accepted for completeness but is reserved by the protocol and never appears on air |
 | `chan` | channel name(s) | Keyed channel, proven by decryption (see [Channels](#channels-senders-and-message-text)) |
@@ -140,12 +145,13 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `action` | `drop` (default) or `forward` | What to do on a match: `drop` discards the packet, `forward` stops the rule list and lets it through (see [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode)). Upgrading from firmware that called this `logonly`: such rules now read as `forward`: the stored value is unchanged, only the keyword and display moved. The *rule ordering* around them is not identical on old firmware (see [Upgrading from earlier firmware](#upgrading-from-earlier-firmware)) |
 
 `chan`, `sender`, and `text` are content conditions: they are checked after the
-message is decrypted. Everything else is checked before forwarding and works on
-every packet, including adverts.
+message is decrypted. Everything else is checked before forwarding: `src` only
+has a value on `req`, `response`, `msg` and `path`, and the rest apply to every
+packet, including adverts.
 
 ### Interval syntax
 
-Used by `hops`, `len`, and `snr`:
+Used by `hops`, `len`, `snr`, and `rssi`:
 
 | You type | Meaning |
 |---|---|
@@ -161,7 +167,10 @@ is rounded to the nearest one (`snr=-8.5` means −8.50 dB; `snr=-8.6` becomes
 −8.50). SNR is stored as signed quarter-dB values, so the usable range is
 −32768…32767 quarter-dB, far beyond any real radio reading. Plain numeric
 predicates (`hops=`, `len=`) are unsigned and top out at 32767; the endpoints you
-can usefully write are much lower than that.
+can usefully write are much lower than that. `rssi=` takes plain signed whole
+dBm values (−32768…32767) with no fractional steps: the radio reading is
+rounded to the nearest dBm, `rssi=-80` means exactly −80 dBm, and
+`rssi=[*,-100]` means −100 dBm or weaker.
 
 ## Channels, senders, and message text
 
@@ -570,8 +579,9 @@ only see the envelope: `req`, `response`, `anonreq` and `msg` packets carry no
 readable sender or text. `sender=`, `text=` and `chan=` cannot match them:
 the repeater rejects such a rule outright (`Err - value`) instead of accepting
 one that could never fire.
-Envelope predicates (`type`, `route`, `hops`, `len`, `snr`, `path`, `hsize`,
-`region`) all work normally on these types.
+Envelope predicates (`type`, `route`, `hops`, `len`, `snr`, `rssi`, `path`,
+`hsize`, `region`) all work normally on these types; `src` matches only `req`,
+`response`, `msg` and `path`, never `anonreq`.
 
 A note on visibility: the filter only sees traffic this repeater would relay.
 Direct-routed ACKs, answered requests and delivered messages are consumed by
@@ -624,6 +634,38 @@ not always unwanted, probe before you drop.
 | `filter add snr=[*,-8.5]` | −8.5 dB or weaker |
 | `filter add snr=(-8.5,0]` | Stronger than −8.5, up to 0 dB |
 | `filter add type=advert snr=[5,*]` | Adverts AND strong signal |
+
+### `rssi`
+
+Received signal level measured at **your** repeater, in whole dBm. Values are
+plain signed integers with no fractional steps; the radio's reading is rounded
+to the nearest dBm and captured when the packet arrives, so a delayed flood
+packet still compares against its own signal level. A packet with no recorded
+radio reading (for example, one injected through a bridge) does not match an
+`rssi=` condition.
+
+| Command | What matches |
+|---|---|
+| `filter add rssi=[*,-100]` | −100 dBm or weaker |
+| `filter add rssi=-50` | Exactly −50 dBm |
+| `filter add type=advert rssi=[-80,-50]` | Adverts AND signal between −80 and −50 dBm |
+
+### `src`
+
+The one-byte source hash carried by `req`, `response`, `msg` and `path`
+packets. `src=` takes up to 4 comma-separated 2-hex-digit bytes and matches
+`payload[1]` on those four packet types only. Every other packet type
+(adverts, group traffic, `anonreq`, whose second payload byte is an ephemeral
+key rather than a source hash) has no source hash to test, so a rule with
+`src=` does not match it. A packet of one of the four types too short to carry
+the byte does not match either. Because `chan=`, `chanhash=`, `sender=` and
+`text=` only match group traffic, a rule carrying both `src=` and any of them
+is rejected, as is a `type=` that names only other packet types.
+
+| Command | What matches |
+|---|---|
+| `filter add src=A7` | Traffic whose source hash byte is `A7` |
+| `filter add type=req,response src=A7,11` | Requests or responses from either of two source hashes |
 
 ### `path`
 

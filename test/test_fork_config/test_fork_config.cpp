@@ -162,6 +162,58 @@ TEST(ForkConfig, RoundTripAllFeatures) {
   expectSomeValues(b);
 }
 
+TEST(ForkConfig, SrcAndRssiRuleFieldsRoundTrip) {
+  Fixture a;
+  a.filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX);
+  FilterRule* r = a.filter.addRule();
+  r->action = FILTER_ACT_DROP;
+  r->src_count = 2;
+  r->src[0] = 0xA7;
+  r->src[1] = 0x11;
+  r->rssi.lo = (uint16_t)(int16_t)-70;
+  r->rssi.hi = (uint16_t)(int16_t)-50;
+  r->rssi.flags = FILTER_IV_LO_INC | FILTER_IV_HI_INC;
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.save(&a.fs);
+
+  Fixture b;
+  b.copyFilesFrom(a);
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  EXPECT_TRUE(forkB.loaded());
+  ASSERT_EQ(b.filter.getNumRules(), 1);
+  const FilterRule* got = b.filter.getRule(0);
+  ASSERT_EQ(got->src_count, 2u);
+  EXPECT_EQ(got->src[0], 0xA7);
+  EXPECT_EQ(got->src[1], 0x11);
+  EXPECT_EQ(got->rssi.lo, (uint16_t)(int16_t)-70);
+  EXPECT_EQ(got->rssi.hi, (uint16_t)(int16_t)-50);
+  EXPECT_EQ(got->rssi.flags, FILTER_IV_LO_INC | FILTER_IV_HI_INC);
+}
+
+TEST(ForkConfig, RuleSignedRssiSpanAcrossZeroRoundTrip) {
+  Fixture a;
+  a.filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX);
+  FilterRule* r = a.filter.addRule();
+  r->action = FILTER_ACT_DROP;
+  r->rssi.lo = (uint16_t)(int16_t)-80;
+  r->rssi.hi = 0;
+  r->rssi.flags = FILTER_IV_SET;   // (-80,0): both endpoints exclusive
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.save(&a.fs);
+
+  Fixture b;
+  b.copyFilesFrom(a);
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  EXPECT_TRUE(forkB.loaded());
+  ASSERT_EQ(b.filter.getNumRules(), 1);
+  const FilterRule* got = b.filter.getRule(0);
+  EXPECT_EQ(got->rssi.lo, (uint16_t)(int16_t)-80);
+  EXPECT_EQ(got->rssi.hi, 0);
+  EXPECT_EQ(got->rssi.flags, FILTER_IV_SET);
+}
+
 TEST(ForkConfig, FreshNodeProvisionsPublicAndWritesOnce) {
   Fixture f;
   ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
@@ -613,6 +665,73 @@ TEST(ForkConfig, MalformedRuleElementEndsPrefixKeepsChannels) {
   EXPECT_TRUE(fork.loaded());
   EXPECT_EQ(f.filter.getNumChannels(), 1);
   EXPECT_EQ(f.filter.getNumRules(), 0);   // malformed element ends the prefix
+}
+
+TEST(ForkConfig, RuleWithoutSrcRssiFieldsDefaultsUnset) {
+  std::vector<uint8_t> msg;
+  appendField(msg, 1, { 1 });
+  std::vector<uint8_t> rule;
+  appendField(rule, 1, { 1 });
+  appendField(rule, 2, { FILTER_ACT_DROP });
+  appendField(msg, 4, rule);
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  ASSERT_EQ(f.filter.getNumRules(), 1);
+  EXPECT_EQ(f.filter.getRule(0)->src_count, 0u);
+  EXPECT_EQ(f.filter.getRule(0)->rssi.flags, 0);
+}
+
+TEST(ForkConfig, OverLimitSrcCountEndsRulePrefix) {
+  std::vector<uint8_t> msg;
+  std::vector<uint8_t> good;
+  appendField(good, 1, { 1 });
+  appendField(good, 2, { FILTER_ACT_DROP });
+  appendField(msg, 4, good);
+  std::vector<uint8_t> bad;
+  appendField(bad, 1, { 1 });
+  appendField(bad, 2, { FILTER_ACT_DROP });
+  appendField(bad, 28, { (uint8_t)(FILTER_SRC_MAX + 1) });
+  appendField(bad, 29, std::vector<uint8_t>(FILTER_SRC_MAX, 0xAA));
+  appendField(msg, 4, bad);
+  appendField(msg, 4, good);
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  EXPECT_EQ(f.filter.getNumRules(), 1);   // invalid src_count ends the prefix
+}
+
+TEST(ForkConfig, OverLimitSrcBytesEndsRulePrefix) {
+  std::vector<uint8_t> msg;
+  std::vector<uint8_t> good;
+  appendField(good, 1, { 1 });
+  appendField(good, 2, { FILTER_ACT_DROP });
+  appendField(msg, 4, good);
+  std::vector<uint8_t> bad;
+  appendField(bad, 1, { 1 });
+  appendField(bad, 2, { FILTER_ACT_DROP });
+  appendField(bad, 29, std::vector<uint8_t>(FILTER_SRC_MAX + 1, 0xAA));
+  appendField(msg, 4, bad);
+  appendField(msg, 4, good);
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  EXPECT_EQ(f.filter.getNumRules(), 1);   // overlong src bytes end the prefix
 }
 
 int main(int argc, char **argv) {
