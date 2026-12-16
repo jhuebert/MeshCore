@@ -49,6 +49,10 @@ static const struct { const char* name; uint8_t type; } FILTER_TYPE_NAMES[] = {
 // here is reset by both.
 void FilterRules::resetToDefaults() {
   clearContentVerdict();   // a reload must never honour a verdict for the old rules
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    rx_rssi_pkt[i] = NULL;
+    rx_rssi_dbm[i] = 0;
+  }
   memset(rules, 0, sizeof(rules));   // unpersisted tail bytes (padding, stats) stay deterministic
   memset(channels, 0, sizeof(channels));
   num_rules = 0;
@@ -94,6 +98,58 @@ void FilterRules::setEnabled(bool on) {
     enabled = on;
     markDirty();
   }
+}
+
+bool FilterRules::needsRssi() const {
+  if (!enabled) return false;
+  for (int i = 0; i < num_rules; i++) {
+    if (rules[i].enabled && rules[i].rssi.flags != 0) return true;
+  }
+  return false;
+}
+
+void FilterRules::noteRxRssi(const mesh::Packet* pkt, float rssi_dbm) {
+  if (pkt == NULL) return;
+  long value = lroundf(rssi_dbm);
+  if (value < -32768) value = -32768;
+  else if (value > 32767) value = 32767;
+  int slot = -1;
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    if (rx_rssi_pkt[i] == pkt) { slot = i; break; }
+    if (slot < 0 && rx_rssi_pkt[i] == NULL) slot = i;
+  }
+  if (slot < 0) slot = 0;   // pool-sized cache: only stale entries can overflow it
+  rx_rssi_pkt[slot] = pkt;
+  rx_rssi_dbm[slot] = (int16_t)value;
+}
+
+void FilterRules::clearRxRssi(const mesh::Packet* pkt) {
+  if (pkt == NULL) return;
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    if (rx_rssi_pkt[i] == pkt) {
+      rx_rssi_pkt[i] = NULL;
+      return;
+    }
+  }
+}
+
+bool FilterRules::lookupRxRssi(const mesh::Packet* pkt, int16_t& out) const {
+  if (pkt == NULL) return false;
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    if (rx_rssi_pkt[i] == pkt) {
+      out = rx_rssi_dbm[i];
+      return true;
+    }
+  }
+  return false;
+}
+
+bool FilterRules::resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const {
+  if (rssi != FILTER_RSSI_UNSET) return true;
+  int16_t recorded;
+  if (!lookupRxRssi(pkt, recorded)) return false;
+  rssi = recorded;
+  return true;
 }
 
 // Called from the successful end of allowPacketForward(), once every stock
@@ -430,7 +486,7 @@ static uint16_t ruleTypeMask(const FilterRule* r) {
 
 // Evaluate the packet-level predicates of one rule (shared by both phases).
 static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type,
-                              const RegionEntry* region, int16_t rssi_dbm) {
+                              const RegionEntry* region, int32_t rssi_dbm, bool rssi_known) {
   uint16_t type_all = ruleTypeMask(r);
   if (type_all != 0 && !(type_all & (1 << payload_type))) return false;
 
@@ -454,20 +510,17 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
   if (r->snr.flags != 0 && !intervalMatches(r->snr, (int16_t)lroundf(pkt->getSNR() * 4.0f))) return false;
 
-  if (r->rssi.flags != 0 && !intervalMatches(r->rssi, rssi_dbm)) return false;
+  if (r->rssi.flags != 0 && (!rssi_known || !intervalMatches(r->rssi, rssi_dbm))) return false;
 
   if (r->src_count > 0) {               // src= predicate: match the src-hash byte
     // payload[1] is the src hash only on these types; everywhere else (and on
-    // ANON_REQ, whose payload[1] is the ephemeral pub_key) the condition passes
-    bool applicable = (payload_type == PAYLOAD_TYPE_REQ || payload_type == PAYLOAD_TYPE_RESPONSE ||
-                       payload_type == PAYLOAD_TYPE_TXT_MSG || payload_type == PAYLOAD_TYPE_PATH);
-    if (applicable) {
-      if (pkt->payload_len < 2) return false;
-      bool hit = false;
-      for (int i = 0; i < r->src_count; i++)
-        if (r->src[i] == pkt->payload[1]) { hit = true; break; }
-      if (!hit) return false;
-    }
+    // ANON_REQ, whose payload[1] is the ephemeral pub_key) there is no source
+    // hash to test, so the condition does not match
+    if ((FILTER_TYPE_SRC_MASK & (1u << payload_type)) == 0 || pkt->payload_len < 2) return false;
+    bool hit = false;
+    for (int i = 0; i < r->src_count; i++)
+      if (r->src[i] == pkt->payload[1]) { hit = true; break; }
+    if (!hit) return false;
   }
 
   if (r->hash_size_mask != 0 &&
@@ -484,7 +537,7 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 }
 
 uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                                 uint32_t est_air_ms, int16_t rssi_dbm) {
+                                 uint32_t est_air_ms, int32_t rssi_dbm) {
   if (!enabled) return FILTER_ACT_ALLOW;
 
   // one hash for this packet, shared by the stash guard and any prob roll below
@@ -512,11 +565,13 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
 
   billEvaluated(est_air_ms);
   uint8_t payload_type = pkt->getPayloadType();
+  int32_t rssi = rssi_dbm;
+  const bool rssi_known = resolveRssi(pkt, rssi);
   uint8_t action = FILTER_ACT_ALLOW;
   for (int i = 0; i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
-    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi_dbm)) continue;
+    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
   }
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
@@ -551,7 +606,7 @@ bool FilterRules::regexMatches(const char* pattern, const char* subject) {
 
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
-                                  uint32_t est_air_ms, int16_t rssi_dbm) {
+                                  uint32_t est_air_ms, int32_t rssi_dbm) {
   // A disabled filter or non-group traffic reaches no content scan. That must
   // not carry a verdict over from an earlier sequence in this same receive, so
   // drop any stash before returning rather than leaving it to answer later.
@@ -578,10 +633,12 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // 32-bit wrap and hand out a fresh throttle pass milliseconds after the last
   // one, and both phases stamp the same rule's rate state
   const uint64_t now = uptimeMillis(millis());
+  int32_t rssi = rssi_dbm;
+  const bool rssi_known = resolveRssi(pkt, rssi);
   for (int i = 0; i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled) continue;
-    if (!ruleMatchesPacket(r, pkt, type, region, rssi_dbm)) continue;
+    if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) continue;
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
     if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
@@ -704,7 +761,7 @@ static bool validRule(const FilterRule* r) {
     if (ivs[i]->flags & ~iv_bits) return false;
     if (!(ivs[i]->flags & (FILTER_IV_LO_ANY | FILTER_IV_LO_INC)) &&
         !(ivs[i]->flags & (FILTER_IV_HI_ANY | FILTER_IV_HI_INC)) &&
-        (int32_t)ivs[i]->lo > (int32_t)ivs[i]->hi) return false;
+        (int32_t)(int16_t)ivs[i]->lo > (int32_t)(int16_t)ivs[i]->hi) return false;
   }
 
   if (r->src_count > FILTER_SRC_MAX) return false;
@@ -1380,19 +1437,20 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
       const char* comma = strchr(np, ',');
       size_t n = comma ? (size_t)(comma - np) : strlen(np);
       if (n != 2 || !cliDecodeHex(np, n, &list[count], 1)) {
-        strcpy(reply, "Err - src entries must be 2 hex chars");
+        strcpy(reply, cliErrValue);
         return false;
       }
       count++;
       if (comma == NULL) break;
       np = comma + 1;
       if (count >= FILTER_SRC_MAX) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - src list max %u entries", FILTER_SRC_MAX);
+        strcpy(reply, cliErrRange);
         return false;
       }
     }
     // a repeated src= replaces the earlier list rather than accumulating it
     r->src_count = count;
+    memset(r->src, 0, sizeof(r->src));
     memcpy(r->src, list, count);
     return true;
   }
@@ -1675,12 +1733,22 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, cha
     }
   }
   const uint16_t type_all = ruleTypeMask(r);
+  const bool has_content = contentPredicates(r) != FILTER_CONTENT_NONE;
   // sender=/text=/chan= can only ever be decided on decrypted group traffic;
   // a rule narrowed to other payload types would sit deferred forever and
   // never match (the packet-level phase skips content rules). Fire only when
   // the user explicitly named types: an unset type= stays a wildcard.
-  if (contentPredicates(r) != FILTER_CONTENT_NONE && type_all != 0 &&
+  if (has_content && type_all != 0 &&
       !(type_all & (FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) {
+    strcpy(reply, cliErrValue);
+    rollbackAdd(filter, idx, chans_before);
+    return;
+  }
+  // src= only matches req/response/msg/path, so it cannot combine with
+  // group-only predicates or a type list naming only other types.
+  if (r->src_count != 0 &&
+      (has_content || (r->chan_flags & FILTER_CHANFLG_HASH_SET) ||
+       (type_all != 0 && !(type_all & FILTER_TYPE_SRC_MASK)))) {
     strcpy(reply, cliErrValue);
     rollbackAdd(filter, idx, chans_before);
     return;

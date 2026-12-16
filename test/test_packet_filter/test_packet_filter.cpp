@@ -686,20 +686,20 @@ TEST_F(FilterTest, SrcPredicateMatchesApplicableTypes) {
   EXPECT_EQ(filter.checkPacket(&miss, 0, nullptr), FILTER_ACT_ALLOW);
 }
 
-TEST_F(FilterTest, SrcPredicateNonApplicableTypesAutoPass) {
+TEST_F(FilterTest, SrcPredicateRequiresApplicableType) {
   expectOk(filter, "add src=A7");
-  // ANON_REQ payload[1] is the ephemeral pub_key, not a src hash: the src
-  // condition passes without reading payload[1] (here a value not in the list)
+  // ANON_REQ payload[1] is the ephemeral pub_key, not a src hash: a matching
+  // byte there must not satisfy src=
   auto anon = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ANON_REQ);
-  anon.payload[1] = 0x22;
-  EXPECT_EQ(filter.checkPacket(&anon, 0, nullptr), FILTER_ACT_DROP);
-  // types without a src hash also pass the condition
+  anon.payload[1] = 0xA7;
+  // types without a src hash never match the condition
   auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
-  adv.payload[1] = 0x22;
+  adv.payload[1] = 0xA7;
   auto grp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
-  grp.payload[1] = 0x22;
-  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
-  EXPECT_EQ(filter.checkPacket(&grp, 0, nullptr), FILTER_ACT_DROP);
+  grp.payload[1] = 0xA7;
+  EXPECT_EQ(filter.checkPacket(&anon, 0, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkPacket(&grp, 0, nullptr), FILTER_ACT_ALLOW);
 }
 
 TEST_F(FilterTest, SrcPredicateShortPayloadDoesNotMatch) {
@@ -741,25 +741,66 @@ TEST_F(FilterTest, RssiGatesContentRules) {
             FILTER_ACT_ALLOW);
 }
 
+TEST_F(FilterTest, RssiSpanningZero) {
+  expectOk(filter, "add rssi=(-80,0)");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -80), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -40), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, 0), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getRule(0)->rssi.flags, FILTER_IV_SET);
+}
+
+TEST_F(FilterTest, RssiUsesPerPacketReceiveReading) {
+  EXPECT_FALSE(filter.needsRssi());
+  expectOk(filter, "add rssi=[-75,-55]");
+  EXPECT_TRUE(filter.needsRssi());
+  auto a = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  auto b = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  // no captured reading for either packet yet: rssi= does not match
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_ALLOW);
+  filter.noteRxRssi(&a, -65.0f);
+  filter.noteRxRssi(&b, -40.0f);
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&b, 0, nullptr), FILTER_ACT_ALLOW);
+  // clearing the receive-bracket record makes the packet unknown again
+  filter.clearRxRssi(&a);
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, RssiRoundsRadioReading) {
+  expectOk(filter, "add rssi=-71");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  filter.noteRxRssi(&pkt, -70.6f);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_DROP);
+  filter.noteRxRssi(&pkt, -70.4f);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
 TEST_F(FilterTest, SrcRssiCliEchoAndFieldOrder) {
-  expectOk(filter, "add region=TestNorth rssi=-40 src=a7 chanhash=AA");
+  expectOk(filter, "add region=TestNorth rssi=-40 src=a7");
   std::string got = cli(filter, "get 0");
   // hex is echoed uppercase; a bare value is an exact [v,v] interval
-  size_t p_chan = got.find(" chanhash=AA");
   size_t p_src = got.find(" src=A7");
   size_t p_rssi = got.find(" rssi=[-40,-40]");
   size_t p_reg = got.find(" region=TestNorth");
-  ASSERT_NE(p_chan, std::string::npos) << got;
   ASSERT_NE(p_src, std::string::npos) << got;
   ASSERT_NE(p_rssi, std::string::npos) << got;
   ASSERT_NE(p_reg, std::string::npos) << got;
-  EXPECT_LT(p_chan, p_src);
   EXPECT_LT(p_src, p_rssi);
   EXPECT_LT(p_rssi, p_reg);
 
+  // chanhash= cannot combine with src=, so it has its own placeholder rule
+  expectOk(filter, "add chanhash=AA region=TestNorth");
+  std::string chan = cli(filter, "get 1");
+  size_t p_chan = chan.find(" chanhash=AA");
+  size_t p_reg2 = chan.find(" region=TestNorth");
+  ASSERT_NE(p_chan, std::string::npos) << chan;
+  ASSERT_NE(p_reg2, std::string::npos) << chan;
+  EXPECT_LT(p_chan, p_reg2);
+
   // unset: neither token appears on the rule
   expectOk(filter, "add type=txt");
-  std::string plain = cli(filter, "get 1");
+  std::string plain = cli(filter, "get 2");
   EXPECT_EQ(plain.find(" src="), std::string::npos);
   EXPECT_EQ(plain.find(" rssi="), std::string::npos);
 }
@@ -769,6 +810,7 @@ TEST_F(FilterTest, SrcRepeatedReplacesEarlierList) {
   const FilterRule* r = filter.getRule(0);
   ASSERT_EQ(r->src_count, 1u);
   EXPECT_EQ(r->src[0], 0x22);
+  EXPECT_EQ(r->src[1], 0);   // no stale byte from the replaced list
 }
 
 // ---------------------------------------------------------------- hsize=
@@ -4110,6 +4152,21 @@ TEST_F(FilterTest, ContentGuardRejectsTypesThatNeverDecrypt) {
   expectOk(filter, "add type=any sender=^Bot$");
 }
 
+TEST_F(FilterTest, SrcGuardRejectsImpossibleCombinations) {
+  // src= only matches req/response/msg/path, so combined guards cannot fire
+  EXPECT_EQ(cli(filter, "add src=A7 sender=^Bot$"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 chan=#test"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 chanhash=AA"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 type=txt"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 type=anonreq,advert"), "Err - value");
+  EXPECT_EQ(filter.getNumRules(), 0);
+  EXPECT_EQ(filter.findChannel("#test"), nullptr);
+  // a src-capable type beside others still matches only the src-capable ones
+  expectOk(filter, "add src=A7 type=msg,advert");
+  expectOk(filter, "add type=any src=A7");
+  expectOk(filter, "add src=A7 type=req,response");
+}
+
 TEST_F(FilterTest, RepeatedChanPredicateReplaces) {
   ASSERT_EQ(cli(filter, "chan add #a 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
   ASSERT_EQ(cli(filter, "chan add #b 00112233445566778899aabbccddee00").substr(0, 3), "OK ");
@@ -4304,11 +4361,11 @@ TEST_F(FilterTest, AddRejectsBadValues) {
     { "add snr=abc", "Err - value" },
     { "add rssi=abc", "Err - value" },
     { "add rssi=50000", "Err - value" },   // int16 endpoint guard
-    { "add src=zz", "Err - src entries must be 2 hex chars" },
-    { "add src=A", "Err - src entries must be 2 hex chars" },
-    { "add src=A7,", "Err - src entries must be 2 hex chars" },
-    { "add src=", "Err - src entries must be 2 hex chars" },
-    { "add src=01,02,03,04,05", "Err - src list max 4 entries" },
+    { "add src=zz", "Err - value" },
+    { "add src=A", "Err - value" },
+    { "add src=A7,", "Err - value" },
+    { "add src=", "Err - value" },
+    { "add src=01,02,03,04,05", "Err - range" },
     { "add path=zz", "Err - value" },          // not hex
     { "add path=A", "Err - value" },           // odd nibble
     { "add hsize=5", "Err - range" },
