@@ -448,22 +448,22 @@ TEST_F(FilterTest, NoRulesAllowsEverything) {
 }
 
 TEST_F(FilterTest, DisabledFilterAllowsEverything) {
-  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
-  ASSERT_EQ(cli(filter, "add chanhash=AA"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "off"), "OK");
+  ASSERT_EQ(cli(filter, "add chanhash=AA"), "OK");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 10, 1, 0, 0);
   pkt.payload[0] = 0xAA;
   EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW);
 }
 
 TEST_F(FilterTest, EmptyRuleMatchesEverything) {
-  ASSERT_EQ(cli(filter, "add"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add"), "OK");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
   EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_DROP);
 }
 
 TEST_F(FilterTest, DisabledRuleIgnored) {
   expectOk(filter, "add type=advert");
-  ASSERT_EQ(cli(filter, "disable 0"), "OK - rule 0 disabled");
+  ASSERT_EQ(cli(filter, "off 0"), "OK");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
   EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW);
 }
@@ -889,14 +889,14 @@ TEST_F(FilterTest, ContentRulesAreDeferredNotDroppedAtPacketLevel) {
 static FilterChannel* addChanRule(FilterRules& filter, const char* names) {
   std::string cmd = std::string("add chan=") + names;
   std::string reply = cli(filter, cmd.c_str());
-  EXPECT_EQ(reply.substr(0, 3), "OK ") << reply;
+  EXPECT_EQ(reply, "OK") << reply;
   return filter.findChannel("#defer");
 }
 
 // ---------------------------------------------------------------- parseGroupText (behavioural)
 
 TEST_F(FilterTest, SenderAndTextExtractedFromPayload) {
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   auto payload = makeGroupText("Alice", "hello world");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
   auto chan = channelFromStore(filter, 0);   // Public (provisioned by begin())
@@ -1147,13 +1147,13 @@ TEST_F(FilterTest, ChanListNamesEveryStoredChannel) {
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
     char name[16];
     snprintf(name, sizeof(name), "#c%02d", i);
-    ASSERT_EQ(cli(filter, (std::string("chan add ") + name).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, (std::string("chan add ") + name).c_str()), "OK");
     if (!names.empty()) names += ",";
     names += name;
     added.push_back(name);
   }
   ASSERT_GT(names.size(), (size_t)80);
-  EXPECT_EQ(cli(filter, ("add chan=" + names).c_str()), "OK - rule 0 added");
+  EXPECT_EQ(cli(filter, ("add chan=" + names).c_str()), "OK");
   // the rule references all of them
   uint32_t expected = 0;
   for (int i = 0; i < filter.getNumChannels(); i++) {
@@ -1354,7 +1354,7 @@ TEST_F(FilterTest, SearchChannelsByHash) {
 
 TEST_F(FilterTest, SearchChannelsByHashDisabledWhenFilterOff) {
   expectOk(filter, "chan add #zpx");
-  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
+  ASSERT_EQ(cli(filter, "off"), "OK");
   auto ch = filter.findChannel("#zpx");
   ASSERT_NE(ch, nullptr);
   mesh::GroupChannel dest[4];
@@ -1663,7 +1663,7 @@ TEST_F(FilterTest, RatelimitClearCliClearsCacheNotCounters) {
   forwardPacket(filter, pkt, 2000, nullptr);
   ASSERT_EQ(filter.getLimiterDrops(), 1u);
 
-  ASSERT_EQ(cli(filter, "ratelimit clear"), "OK - advert cache cleared");
+  ASSERT_EQ(cli(filter, "ratelimit clear"), "OK");
   EXPECT_EQ(filter.getAdvertCacheCount(), 0);
   EXPECT_EQ(filter.getLimiterDrops(), 1u);   // sticky
 }
@@ -1744,7 +1744,7 @@ TEST_F(FilterTest, RefusedAdvertDoesNotSpendTheOriginBudget) {
 
 TEST_F(FilterTest, RuleDropNeverCommitsAnAdvertWindow) {
   filter.setAdvertRatelimit(48);
-  ASSERT_EQ(cli(filter, "add type=advert action=drop"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert action=drop"), "OK");
   uint8_t key[4] = { 0x6A, 0x6B, 0x6C, 0x6D };
   auto pkt = makeAdvert(key);
 
@@ -1757,7 +1757,7 @@ TEST_F(FilterTest, ForwardVerdictStillCommitsTheWindow) {
   // action=forward is terminal for the rule list but the packet IS relayed, so
   // the origin's window must start
   filter.setAdvertRatelimit(48);
-  ASSERT_EQ(cli(filter, "add type=advert action=forward"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert action=forward"), "OK");
   uint8_t key[4] = { 0x7A, 0x7B, 0x7C, 0x7D };
   auto pkt = makeAdvert(key);
 
@@ -1795,16 +1795,16 @@ TEST_F(FilterTest, CheckAloneRepeatedlyNeverSpendsTheBudget) {
 // A command the CLI does not understand, or a typo'd tail, must never look like
 // it worked. Silently ignoring the tail turns a mistake into a success reply.
 TEST_F(FilterTest, ExtraTokensAreRejectedBeforeAnythingChanges) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");   // so index checks pass
-  ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");   // so index checks pass
+  ASSERT_EQ(cli(filter, "add type=txt"), "OK");
   struct Case { const char* cmd; const char* usage; };
   const Case cases[] = {
-    { "on junk",          "Err - usage" },
-    { "off junk",         "Err - usage" },
+    { "on junk",          "Err - value" },
+    { "off junk",         "Err - value" },
     { "list junk",        "Err - usage" },
     { "clear junk",       "Err - usage" },
     { "get 0 junk",       "Err - usage" },
-    { "enable 0 junk",    "Err - usage" },
+    { "on 0 junk",        "Err - usage" },
     { "del 0 junk",       "Err - usage" },
     { "move 0 1 junk",    "Err - usage" },
     { "ratelimit advert 48 junk", "Err - usage" },
@@ -1820,7 +1820,7 @@ TEST_F(FilterTest, ExtraTokensAreRejectedBeforeAnythingChanges) {
 }
 
 TEST_F(FilterTest, RejectedTailsLeaveTheConfigUntouched) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.setEnabled(true);
   filter.setAdvertRatelimit(48);
   filter.clearAdvertCache();
@@ -1850,8 +1850,8 @@ TEST_F(FilterTest, RejectedChanTailsLeaveTheStoreUntouched) {
   EXPECT_EQ(filter.getNumChannels(), 1);
 
   // the same commands without the tail still work
-  ASSERT_EQ(cli(filter, "chan add #new 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
-  EXPECT_EQ(cli(filter, "chan del Public"), "OK - chan Public deleted");
+  ASSERT_EQ(cli(filter, "chan add #new 00112233445566778899aabbccddeeff"), "OK");
+  EXPECT_EQ(cli(filter, "chan del Public"), "OK");
   EXPECT_EQ(filter.getNumChannels(), 1);
 }
 
@@ -1879,7 +1879,7 @@ TEST_F(FilterTest, StatsResetClearsCountersButKeepsRateState) {
   ASSERT_EQ(filter.getAdvertCacheCount(), 1);
 
   // then bank a rule hit and some throttle state
-  ASSERT_EQ(cli(filter, "add type=advert throttle=60"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert throttle=60"), "OK");
   filter.getRule(0)->throttle_seen = true;    // spend the free pass
   uint8_t other_key[4] = { 0x55, 0x66, 0x77, 0x88 };
   auto dropped = makeAdvert(other_key);
@@ -1887,7 +1887,7 @@ TEST_F(FilterTest, StatsResetClearsCountersButKeepsRateState) {
   filter.getRule(0)->throttle_pass = 5;   // a counter
   ASSERT_GT(filter.getRule(0)->hits, 0u);
 
-  EXPECT_EQ(cli(filter, "stats reset"), "OK - filter stats reset");
+  EXPECT_EQ(cli(filter, "stats reset"), "OK");
   EXPECT_EQ(filter.getRule(0)->hits, 0u);
   EXPECT_EQ(filter.getRule(0)->air_ms, 0u);
   EXPECT_EQ(filter.getLimiterDrops(), 0u);
@@ -1919,7 +1919,7 @@ TEST_F(FilterTest, ChanListContinuesWhereItWasCut) {
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
     std::string name = "longchannel" + std::to_string(i);   // distinct, and long enough to overflow
     std::string add = cli(filter, ("chan add " + name + " 00112233445566778899aabbccddeeff").c_str());
-    ASSERT_EQ(add.substr(0, 3), "OK ") << name << " -> " << add;
+    ASSERT_EQ(add, "OK") << name << " -> " << add;
   }
   ASSERT_EQ(filter.getNumChannels(), FILTER_MAX_CHANNELS);
 
@@ -1973,7 +1973,7 @@ TEST_F(FilterTest, ChanListContinuesWhereItWasCut) {
 
 TEST_F(FilterTest, ShortStoreListsWithoutAContinuation) {
   // the bare listing keeps its old shape when everything fits
-  ASSERT_EQ(cli(filter, "chan add #one 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "chan add #one 00112233445566778899aabbccddeeff"), "OK");
   std::string all = cli(filter, "chan list");
   EXPECT_EQ(all.find("; next="), std::string::npos);
   EXPECT_NE(all.find("0:Public"), std::string::npos);
@@ -1989,7 +1989,7 @@ TEST_F(FilterTest, ShortStoreListsWithoutAContinuation) {
 // later reuses the same buffer.
 
 TEST_F(FilterTest, PointerMismatchInvalidatesAStashedVerdict) {
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   auto body = makeGroupText("Alice", "hello");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
   auto other = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
@@ -2009,7 +2009,7 @@ TEST_F(FilterTest, PointerMismatchInvalidatesAStashedVerdict) {
 }
 
 TEST_F(FilterTest, UnconsumedVerdictIsClearedByTheNextPacketScan) {
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   auto body = makeGroupText("Alice", "hello");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
   auto chan = channelFromStore(filter, 0);
@@ -2033,7 +2033,7 @@ TEST_F(FilterTest, BracketingClearsAVerdictThatNeverReachesTheHook) {
     filter.clearContentVerdict();
   };
 
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   auto body = makeGroupText("Alice", "hi");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
   auto chan = channelFromStore(filter, 0);
@@ -2050,7 +2050,7 @@ TEST_F(FilterTest, BracketingClearsAVerdictThatNeverReachesTheHook) {
 }
 
 TEST_F(FilterTest, EnableToggleInvalidatesAStashedVerdict) {
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   auto body = makeGroupText("Alice", "hi");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
   auto chan = channelFromStore(filter, 0);
@@ -2069,17 +2069,17 @@ TEST_F(FilterTest, RuleMutationInvalidatesAStashedVerdict) {
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
   auto chan = channelFromStore(filter, 0);
 
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   ASSERT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, body.data,
                                 body.len, nullptr), FILTER_ACT_DROP);
 
   // remove the matching rule before the packet-level scan runs
-  ASSERT_EQ(cli(filter, "del 0"), "OK - rule 0 deleted");
+  ASSERT_EQ(cli(filter, "del 0"), "OK");
   EXPECT_EQ(forwardPacket(filter, pkt, 0, nullptr), FILTER_ACT_ALLOW);
 }
 
 TEST_F(FilterTest, ReloadInvalidatesAStashedVerdict) {
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   auto body = makeGroupText("Alice", "hi");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
   auto chan = channelFromStore(filter, 0);
@@ -2093,7 +2093,7 @@ TEST_F(FilterTest, ReloadInvalidatesAStashedVerdict) {
 TEST_F(FilterTest, PairedContentAndPacketStillCountsExactlyOnce) {
   // the whole point of the stash: within ONE receive, a content drop must be
   // counted once, not twice, and must not be re-ordered
-  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice$"), "OK");
   auto body = makeGroupText("Alice", "hi");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, body.len);
   auto chan = channelFromStore(filter, 0);
@@ -2112,7 +2112,7 @@ TEST_F(FilterTest, PairedContentAndPacketStillCountsExactlyOnce) {
 TEST_F(FilterTest, SamePointerNewPathAfterACompletedReceiveIsRescanned) {
   // the packet hash excludes route/path, so only the receive bracketing and the
   // pointer+hash guard stop a completed receive's verdict being reused
-  ASSERT_EQ(cli(filter, "add path=^10$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add path=^10$"), "OK");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 10, 1, 1);   // one hop
   auto chan = channelFromStore(filter, 0);
   uint8_t body[] = { 0, 0, 0, 0, TXT_TYPE_PLAIN, 'h', 'i' };
@@ -2156,10 +2156,10 @@ TEST_F(FilterTest, SaveLeavesNoScratchOrBackupOnAFreshDevice) {
 }
 
 TEST_F(FilterTest, SecondSaveKeepsThePreviousConfigAsBackup) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
 
-  ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add type=txt"), "OK");
   filter.save(&fs);
 
   ASSERT_TRUE(fs.exists(CFG_FILE));
@@ -2179,9 +2179,9 @@ TEST_F(FilterTest, SecondSaveKeepsThePreviousConfigAsBackup) {
 }
 
 TEST_F(FilterTest, LoadFallsBackToBackupWhenCanonicalIsCorrupt) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
-  ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add type=txt"), "OK");
   filter.save(&fs);   // now: canonical = 2 rules, backup = 1 rule
 
   // corrupt the canonical beyond use: a bad header
@@ -2193,9 +2193,9 @@ TEST_F(FilterTest, LoadFallsBackToBackupWhenCanonicalIsCorrupt) {
 }
 
 TEST_F(FilterTest, RecoveryFromBackupSchedulesARepairSave) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
-  ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add type=txt"), "OK");
   filter.save(&fs);
 
   fs.remove(CFG_FILE);   // power loss during promotion: canonical gone, backup fine
@@ -2217,7 +2217,7 @@ TEST_F(FilterTest, RecoveryFromBackupSchedulesARepairSave) {
 }
 
 TEST_F(FilterTest, OrphanScratchIsIgnoredOnBoot) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
 
   // an uncommitted scratch file is not a config: it must be ignored entirely
@@ -2230,14 +2230,14 @@ TEST_F(FilterTest, OrphanScratchIsIgnoredOnBoot) {
 }
 
 TEST_F(FilterTest, InvalidCanonicalIsNotPromotedOverAValidBackup) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
-  ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add type=txt"), "OK");
   filter.save(&fs);   // backup = 1 rule, canonical = 2 rules
   std::vector<uint8_t> good_backup = fs.files["/filter_cfg.bak"];
 
   fs.files[CFG_FILE][1] = 9;   // corrupt the canonical's header
-  ASSERT_EQ(cli(filter, "add hops=[1,2]"), "OK - rule 2 added");
+  ASSERT_EQ(cli(filter, "add hops=[1,2]"), "OK");
   filter.save(&fs);
 
   // the valid backup must NOT have been replaced by the corrupt canonical...
@@ -2250,11 +2250,11 @@ TEST_F(FilterTest, InvalidCanonicalIsNotPromotedOverAValidBackup) {
 }
 
 TEST_F(FilterTest, FailedScratchWriteKeepsTheOldConfigIntact) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
   std::vector<uint8_t> original = fs.files[CFG_FILE];
 
-  ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add type=txt"), "OK");
   NativeFS broken;
   broken.files[CFG_FILE] = original;
   broken.fail_write = true;      // the scratch write accepts nothing
@@ -2274,7 +2274,7 @@ TEST_F(FilterTest, FailedScratchWriteKeepsTheOldConfigIntact) {
 }
 
 TEST_F(FilterTest, FailedScratchOpenLeavesTheOldConfigIntact) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
   std::vector<uint8_t> original = fs.files[CFG_FILE];
 
@@ -2288,11 +2288,11 @@ TEST_F(FilterTest, FailedScratchOpenLeavesTheOldConfigIntact) {
 }
 
 TEST_F(FilterTest, CorruptScratchReadbackIsNotPromoted) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   filter.save(&fs);
   std::vector<uint8_t> original = fs.files[CFG_FILE];
 
-  ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add type=txt"), "OK");
 
   // a store that accepts the bytes but truncates them models a power loss
   // partway through: the readback must reject it and leave the old config alone
@@ -2307,7 +2307,7 @@ TEST_F(FilterTest, CorruptScratchReadbackIsNotPromoted) {
 }
 
 TEST_F(FilterTest, StatsAndRateStateStayRamOnlyAcrossAStagedSave) {
-  ASSERT_EQ(cli(filter, "add type=advert throttle=60"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert throttle=60"), "OK");
   filter.save(&fs);
   FilterRule* r = filter.getRule(0);
   r->hits = 7;
@@ -2418,7 +2418,7 @@ TEST_F(FilterTest, DelRuleShiftsLaterRules) {
 }
 
 TEST_F(FilterTest, ClearRulesKeepsChannels) {
-  ASSERT_EQ(cli(filter, "chan add #keepme").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "chan add #keepme"), "OK");
   filter.addRule();
   filter.clearRules();
   EXPECT_EQ(filter.getNumRules(), 0);
@@ -2429,9 +2429,9 @@ TEST_F(FilterTest, ClearRulesKeepsChannels) {
 
 TEST_F(FilterTest, SaveLoadRoundtripPreservesConfig) {
   filter.setAdvertRatelimit(5);
-  ASSERT_EQ(cli(filter, "chan add #chan32 aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "chan add #chan32 aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"), "OK");
   ASSERT_EQ(cli(filter, "add chan=#chan32 hops=[2,*] type=txt,data region=TestNorth,unscoped action=forward sender=^X text=^y"),
-            "OK - rule 0 added");
+            "OK");
   filter.save(&fs);
 
   FilterRules restored;
@@ -2443,7 +2443,7 @@ TEST_F(FilterTest, SaveLoadRoundtripPreservesConfig) {
 
 TEST_F(FilterTest, SaveLoadRoundtripPreservesPathAndIntervals) {
   ASSERT_EQ(cli(filter, "add path=^A1B2>CC$ hsize=1,2 len=[10,20] chanhash=AA snr=[-3,0.5]"),
-            "OK - rule 0 added");
+            "OK");
   filter.save(&fs);
 
   FilterRules restored;
@@ -2686,7 +2686,7 @@ TEST_F(FilterTest, V6RuleRelocatesIntoV7) {
 }
 
 TEST_F(FilterTest, HighPayloadTypesRoundTripAndMatch) {
-  ASSERT_EQ(cli(filter, "add type=path,trace,multipart,control,raw"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=path,trace,multipart,control,raw"), "OK");
   EXPECT_EQ(filter.getRule(0)->type_mask, 0);
   // the hi byte holds bits 8..15, i.e. the high half of the 16-bit mask
   EXPECT_EQ(filter.getRule(0)->type_mask_hi,
@@ -2721,15 +2721,15 @@ TEST_F(FilterTest, HighPayloadTypesRoundTripAndMatch) {
 TEST_F(FilterTest, V7CapacityRoundTrip) {
   // fill the channel store: Public + 31 more
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
-    ASSERT_EQ(cli(filter, ("chan add #c" + std::to_string(i)).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, ("chan add #c" + std::to_string(i)).c_str()), "OK");
   }
   EXPECT_EQ(filter.getNumChannels(), FILTER_MAX_CHANNELS);
 
   // a rule pointing at channel #c20 exercises chan_mask bits above 16
-  ASSERT_EQ(cli(filter, "add chan=#c20"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add chan=#c20"), "OK");
   EXPECT_EQ(filter.getRule(0)->chan_mask, 1u << filter.indexOfChannel("#c20"));
   for (int i = 1; i < FILTER_MAX_RULES; i++) {
-    ASSERT_EQ(cli(filter, "add type=advert").substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   }
   EXPECT_EQ(cli(filter, "add type=advert"), "Err - full");
   filter.save(&fs);
@@ -2759,9 +2759,9 @@ TEST_F(FilterTest, V7PatternLengthsRoundTrip) {
   while (t63.size() + 3 <= 57) t63 += "[b]";
   t63 += "\\d\\dab";               // 63 chars total
   std::string s32 = s31 + "a", t64 = t63 + "b";
-  ASSERT_EQ(cli(filter, ("add sender=" + s31).c_str()).substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, ("add sender=" + s31).c_str()), "OK");
   EXPECT_EQ(cli(filter, ("add sender=" + s32).c_str()).substr(0, 4), "Err ");
-  ASSERT_EQ(cli(filter, ("add text=" + t63).c_str()).substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, ("add text=" + t63).c_str()), "OK");
   EXPECT_EQ(cli(filter, ("add text=" + t64).c_str()).substr(0, 4), "Err ");
   filter.save(&fs);
 
@@ -3145,8 +3145,8 @@ TEST_F(FilterTest, TruncatedConfigNeverYieldsAHalfRecordAtAnyLength) {
   // loader must adopt only records that fully arrived, in order, and never a
   // partial one.
   filter.setAdvertRatelimit(5);
-  ASSERT_EQ(cli(filter, "add type=advert hops=[1,2] path=10>20 prob=50"), "OK - rule 0 added");
-  ASSERT_EQ(cli(filter, "chan add #x aabbccddeeff00112233445566778899").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "add type=advert hops=[1,2] path=10>20 prob=50"), "OK");
+  ASSERT_EQ(cli(filter, "chan add #x aabbccddeeff00112233445566778899"), "OK");
   filter.save(&fs);
   auto full = fs.files[CFG_FILE];
   ASSERT_GT(full.size(), (size_t)8);
@@ -3236,7 +3236,7 @@ static mesh::Packet probAdvert(int i) {
 // computed by Packet::calculatePacketHash(), so the mock SHA's finalize counter
 // is the observable cost.
 TEST_F(FilterTest, ProbUnsetRuleDoesNotHashThePacket) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
   auto pkt = probAdvert(7);
 
   mockShaFinalizeCount() = 0;
@@ -3245,7 +3245,7 @@ TEST_F(FilterTest, ProbUnsetRuleDoesNotHashThePacket) {
 
   // a rule that always passes the gate is still free
   filter.clearRules();
-  ASSERT_EQ(cli(filter, "add type=advert prob=100"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert prob=100"), "OK");
   mockShaFinalizeCount() = 0;
   EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_DROP);
   EXPECT_EQ(mockShaFinalizeCount(), 0u);
@@ -3254,7 +3254,7 @@ TEST_F(FilterTest, ProbUnsetRuleDoesNotHashThePacket) {
 TEST_F(FilterTest, ProbSetRuleHashesOncePerScan) {
   // several nontrivial prob rules over one scan still share a single hash
   for (int i = 0; i < 3; i++) {
-    ASSERT_EQ(cli(filter, "add type=advert prob=1"), "OK - rule " + std::to_string(i) + " added");
+    ASSERT_EQ(cli(filter, "add type=advert prob=1"), "OK");
   }
   auto pkt = probAdvert(3);
 
@@ -3404,7 +3404,7 @@ static uint8_t throttleMsg(FilterRules& filter, mesh::Packet& pkt, const char* n
 
 TEST_F(FilterTest, ThrottlePassesWithinBudgetAndFiresOverRate) {
   // the headline case: Bob on #test at most one per minute
-  ASSERT_EQ(cli(filter, "add chan=#test sender=\"^bob\" throttle=60"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add chan=#test sender=\"^bob\" throttle=60"), "OK");
   FilterRule* r = filter.getRule(0);
   mesh::Packet pkt;
 
@@ -3507,7 +3507,7 @@ TEST_F(FilterTest, ThrottleBudgetIsPerRule) {
 TEST_F(FilterTest, ThrottleWithProbProbGatesFirst) {
   // prob filters what the rule sees; throttle meters what it sees: a failed
   // roll never touches the budget (fixed order: probDecides() runs first)
-  ASSERT_EQ(cli(filter, "add chan=#test sender=^bob throttle=60 prob=50"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add chan=#test sender=^bob throttle=60 prob=50"), "OK");
   FilterRule* r = filter.getRule(0);
 
   // roll oracle: force the gate to decide (over rate) so the verdict is the
@@ -3918,10 +3918,10 @@ TEST_F(FilterTest, StatusLineFormat) {
 }
 
 TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
-  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
-  EXPECT_EQ(cli(filter, "off"), "OK - filter off");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK");
+  EXPECT_EQ(cli(filter, "off"), "OK");
   EXPECT_FALSE(filter.isEnabled());
-  EXPECT_EQ(cli(filter, "on"), "OK - filter on");
+  EXPECT_EQ(cli(filter, "on"), "OK");
   EXPECT_TRUE(filter.isEnabled());
   EXPECT_EQ(filter.getNumRules(), 1);   // config kept
 }
@@ -3934,13 +3934,13 @@ TEST_F(FilterTest, UnknownSubcommandPrintsUsage) {
 // ---------------------------------------------------------------- filter add: valid parsing
 
 TEST_F(FilterTest, AddTypePredicate) {
-  ASSERT_EQ(cli(filter, "add type=advert,txt,data"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert,txt,data"), "OK");
   EXPECT_EQ(filter.getRule(0)->type_mask,
             FILTER_TYPE_ADVERT | FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA);
 }
 
 TEST_F(FilterTest, AddTypePredicateNewPayloadTypes) {
-  ASSERT_EQ(cli(filter, "add type=req,anonreq"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=req,anonreq"), "OK");
   EXPECT_EQ(filter.getRule(0)->type_mask, FILTER_TYPE_REQ | FILTER_TYPE_ANON_REQ);
   expectOk(filter, "add type=msg");
   EXPECT_EQ(filter.getRule(1)->type_mask, FILTER_TYPE_TXT_MSG);
@@ -3961,20 +3961,20 @@ TEST_F(FilterTest, TypeRenderOrderKeepsOldNamesFirst) {
 // A repeated list key REPLACES the earlier value (as every scalar key already
 // did); alternatives inside one value still OR.
 TEST_F(FilterTest, RepeatedListPredicateReplaces) {
-  ASSERT_EQ(cli(filter, "add type=advert,txt type=txt"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add type=advert,txt type=txt"), "OK");
   EXPECT_EQ(filter.getRule(0)->type_mask, FILTER_TYPE_GRP_TXT);
 
-  ASSERT_EQ(cli(filter, "add hsize=1,2,3 hsize=4"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add hsize=1,2,3 hsize=4"), "OK");
   EXPECT_EQ(filter.getRule(1)->hash_size_mask, 1 << 3);
 
   // 'any' is the wildcard and wins even beside named types, in one value or
   // as a later replacement
-  ASSERT_EQ(cli(filter, "add type=advert,any"), "OK - rule 2 added");
+  ASSERT_EQ(cli(filter, "add type=advert,any"), "OK");
   EXPECT_EQ(filter.getRule(2)->type_mask, 0);
-  ASSERT_EQ(cli(filter, "add type=advert type=any"), "OK - rule 3 added");
+  ASSERT_EQ(cli(filter, "add type=advert type=any"), "OK");
   EXPECT_EQ(filter.getRule(3)->type_mask, 0);
   // ... and a following named type replaces the wildcard again
-  ASSERT_EQ(cli(filter, "add type=any type=data"), "OK - rule 4 added");
+  ASSERT_EQ(cli(filter, "add type=any type=data"), "OK");
   EXPECT_EQ(filter.getRule(4)->type_mask, FILTER_TYPE_GRP_DATA);
 
   // unknown and empty elements are still refused, and leave nothing behind
@@ -4005,18 +4005,18 @@ TEST_F(FilterTest, ContentGuardRejectsTypesThatNeverDecrypt) {
 }
 
 TEST_F(FilterTest, RepeatedChanPredicateReplaces) {
-  ASSERT_EQ(cli(filter, "chan add #a 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
-  ASSERT_EQ(cli(filter, "chan add #b 00112233445566778899aabbccddee00").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "chan add #a 00112233445566778899aabbccddeeff"), "OK");
+  ASSERT_EQ(cli(filter, "chan add #b 00112233445566778899aabbccddee00"), "OK");
 
   // the second chan= wins: only #b is in the mask
-  ASSERT_EQ(cli(filter, "add chan=#a chan=#b"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add chan=#a chan=#b"), "OK");
   EXPECT_EQ(filter.getRule(0)->chan_mask, 1 << filter.indexOfChannel("#b"));
 
   // either order, and chanhash= is a separate predicate that survives
-  ASSERT_EQ(cli(filter, "add chanhash=E6 chan=#a"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add chanhash=E6 chan=#a"), "OK");
   EXPECT_EQ(filter.getRule(1)->chan_mask, 1 << filter.indexOfChannel("#a"));
   EXPECT_NE(filter.getRule(1)->chan_flags & FILTER_CHANFLG_HASH_SET, 0);
-  ASSERT_EQ(cli(filter, "add chan=#a chanhash=E6"), "OK - rule 2 added");
+  ASSERT_EQ(cli(filter, "add chan=#a chanhash=E6"), "OK");
   EXPECT_EQ(filter.getRule(2)->chan_mask, 1 << filter.indexOfChannel("#a"));
   EXPECT_NE(filter.getRule(2)->chan_flags & FILTER_CHANFLG_HASH_SET, 0);
 }
@@ -4025,8 +4025,8 @@ TEST_F(FilterTest, RepeatedPathPredicateReplacesWholesale) {
   // replacing a long chain with a short one must leave no stale path bytes
   // behind, so it must be indistinguishable from adding the short chain
   // directly — down to the saved rule record, which carries the path bytes
-  ASSERT_EQ(cli(filter, "add path=^11223344>55667788$ path=^11$"), "OK - rule 0 added");
-  ASSERT_EQ(cli(filter, "add path=^11$"), "OK - rule 1 added");
+  ASSERT_EQ(cli(filter, "add path=^11223344>55667788$ path=^11$"), "OK");
+  ASSERT_EQ(cli(filter, "add path=^11$"), "OK");
 
   filter.save(&fs);
   const std::vector<uint8_t>& cfg = fs.files[CFG_FILE];
@@ -4043,7 +4043,7 @@ TEST_F(FilterTest, FailedLaterValueRollsBackAutoProvisionedChan) {
   EXPECT_EQ(filter.getNumChannels(), 1);   // only Public
 
   // ... but a successful add may leave an earlier auto-provisioned name in place
-  ASSERT_EQ(cli(filter, "add chan=#keep chan=#drop").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "add chan=#keep chan=#drop"), "OK");
   EXPECT_EQ(filter.getNumChannels(), 3);
 }
 
@@ -4259,7 +4259,7 @@ TEST_F(FilterTest, ThrottleGetFullyLoadedRuleTruncatesAtReplyBuffer) {
   ASSERT_EQ(cli(filter, "add type=txt route=flood hops=1 len=1 snr=0 path=^10$ "
                         "hsize=1 chan=#t chanhash=AA region=TestNorth sender=\"^X\" "
                         "text=\"^y\" prob=50 throttle=65535"),
-            "OK - rule 0 added");
+            "OK");
   std::string reply = cli(filter, "get 0");
   EXPECT_EQ(reply.size(), (size_t)CLI_REPLY_MAX - 1);   // pinned truncation
   EXPECT_NE(reply.find("prob=50"), std::string::npos);  // the last field that fits whole
@@ -4275,7 +4275,7 @@ TEST_F(FilterTest, AddRejectsOverlongRegexWithoutTruncating) {
 
 TEST_F(FilterTest, AddAcceptsAlternationAndGetRoundTrips) {
   ASSERT_EQ(cli(filter, "add sender=^Alice$|^Bob$ text=^PING$|^PONG$"),
-            "OK - rule 0 added");
+            "OK");
   // get output must stay valid add input: the pattern round-trips verbatim
   std::string got = cli(filter, "get 0");
   EXPECT_NE(got.find("sender=^Alice$|^Bob$"), std::string::npos);
@@ -4287,7 +4287,7 @@ TEST_F(FilterTest, AddAcceptsAlternationAndGetRoundTrips) {
 TEST_F(FilterTest, AddAcceptsGroupedSpellingButItDoesNotMatchAlice) {
   // no groups: the '|' splits, so sender=^(Alice|Bob)$ is the alternatives
   // "^(Alice" and "Bob)$" — the rule matches neither Alice nor Bob
-  ASSERT_EQ(cli(filter, "add sender=^(Alice|Bob)$"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^(Alice|Bob)$"), "OK");
   auto chan = channelFromStore(filter, 0);
   auto from_alice = makeGroupText("Alice", "hi");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, from_alice.len);
@@ -4306,7 +4306,7 @@ TEST_F(FilterTest, AddRejectsAlternationStructure) {
   EXPECT_EQ(filter.getNumRules(), 0);   // every reject rolls the half-added rule back
   // a broken branch keeps the pre-existing engine wording
   EXPECT_EQ(cli(filter, "add sender=A|[a"), "Err - value");
-  EXPECT_EQ(cli(filter, "add sender=Alice\\|Bob"), "OK - rule 0 added");   // escaped pipe
+  EXPECT_EQ(cli(filter, "add sender=Alice\\|Bob"), "OK");   // escaped pipe
   EXPECT_NE(cli(filter, "get 0").find("sender=Alice\\|Bob"), std::string::npos);
 }
 
@@ -4351,8 +4351,8 @@ TEST_F(FilterTest, LongTokenErrorsStayWithinReplyBuffer) {
 TEST_F(FilterTest, RuleIdxRejectsNonNumeric) {
   expectOk(filter, "add type=advert");
   EXPECT_EQ(cli(filter, "get abc").substr(0, 5), "Err -");   // atoi() would silently pick rule 0
-  EXPECT_EQ(cli(filter, "disable abc").substr(0, 5), "Err -");
-  EXPECT_EQ(cli(filter, "enable 1x").substr(0, 5), "Err -");
+  EXPECT_EQ(cli(filter, "off abc").substr(0, 5), "Err -");
+  EXPECT_EQ(cli(filter, "on 1x").substr(0, 5), "Err -");
   EXPECT_EQ(filter.getRule(0)->enabled, true);   // untouched by the rejects
 }
 
@@ -4362,7 +4362,7 @@ TEST_F(FilterTest, RuleIdxRejectsNegativeHexAndHuge) {
   EXPECT_EQ(cli(filter, "del -1").substr(0, 5), "Err -");
   EXPECT_EQ(cli(filter, "get 0x10").substr(0, 5), "Err -");   // must not atoi() down to rule 0
   EXPECT_EQ(cli(filter, "get 99999").substr(0, 5), "Err -");
-  EXPECT_EQ(cli(filter, "disable 99999999999999").substr(0, 5), "Err -");   // overflows int
+  EXPECT_EQ(cli(filter, "off 99999999999999").substr(0, 5), "Err -");   // overflows int
   EXPECT_EQ(cli(filter, "get 0").find("drop type=advert"), 0);   // genuine rule 0 still reachable
 }
 
@@ -4377,10 +4377,10 @@ TEST_F(FilterTest, GetEnableDisableDelClear) {
   expectOk(filter, "add type=advert");
   EXPECT_EQ(cli(filter, "get 0").find("drop type=advert"), 0);   // enabled is implicit
 
-  EXPECT_EQ(cli(filter, "disable 0"), "OK - rule 0 disabled");
+  EXPECT_EQ(cli(filter, "off 0"), "OK");
   EXPECT_FALSE(filter.getRule(0)->enabled);
   EXPECT_EQ(cli(filter, "get 0").find("disabled drop type=advert"), 0);
-  EXPECT_EQ(cli(filter, "enable 0"), "OK - rule 0 enabled");
+  EXPECT_EQ(cli(filter, "on 0"), "OK");
   EXPECT_TRUE(filter.getRule(0)->enabled);
   EXPECT_EQ(cli(filter, "get 0").find("drop type=advert"), 0);
 
@@ -4389,10 +4389,10 @@ TEST_F(FilterTest, GetEnableDisableDelClear) {
   EXPECT_EQ(cli(filter, "del"), "Err - value");
 
   expectOk(filter, "add type=txt");
-  EXPECT_EQ(cli(filter, "del 0"), "OK - rule 0 deleted");
+  EXPECT_EQ(cli(filter, "del 0"), "OK");
   EXPECT_EQ(filter.getNumRules(), 1);
 
-  EXPECT_EQ(cli(filter, "clear"), "OK - rules cleared (chans kept)");
+  EXPECT_EQ(cli(filter, "clear"), "OK");
   EXPECT_EQ(filter.getNumRules(), 0);
 }
 
@@ -4420,7 +4420,7 @@ TEST_F(FilterTest, ListRejectsBadStart) {
 TEST_F(FilterTest, ListOmitsEnabledAndShowsDisabled) {
   expectOk(filter, "add type=advert");
   EXPECT_EQ(cli(filter, "list"), "0: drop type=advert");           // enabled is silent
-  expectOk(filter, "disable 0");
+  expectOk(filter, "off 0");
   EXPECT_EQ(cli(filter, "list"), "0: disabled drop type=advert");  // only the rarer state spends a word
 }
 
@@ -4436,23 +4436,20 @@ TEST_F(FilterTest, ListEntryBodyMatchesGetBody) {
   EXPECT_EQ(list.find("hits="), std::string::npos);   // list never shows counters
 }
 
-TEST_F(FilterTest, ListAbbreviatesOversizedRuleAtFieldBoundary) {
+TEST_F(FilterTest, ListAndGetClipOversizedRuleAtTheReplyBound) {
   // every predicate set, throttle= at max width: the body cannot fit a page
   ASSERT_EQ(cli(filter, "add type=txt route=flood hops=1 len=1 snr=0 path=^10$ "
                         "hsize=1 chan=#t chanhash=AA region=TestNorth sender=\"^X\" "
                         "text=\"^y\" prob=50 throttle=65535"),
-            "OK - rule 0 added");
+            "OK");
   std::string page = cli(filter, "list");
-  EXPECT_NE(page.find("prob=50"), std::string::npos);          // the last field that fits, whole
-  EXPECT_EQ(page.find("throttle=65535"), std::string::npos);   // cut at its boundary, not partially
-  ASSERT_GE(page.size(), 2u);
-  EXPECT_EQ(page.compare(page.size() - 2, 2, ".."), 0);        // the in-rule abbreviation marker
+  EXPECT_NE(page.find("prob=50"), std::string::npos);
+  EXPECT_LE(page.size(), (size_t)CLI_REPLY_MAX - 1);
 
-  // get renders the same abbreviated body, then the stats tail — which is what
-  // the reply bound cuts
+  // get renders the same body and the reply bound cuts the stats tail
   std::string full = cli(filter, "get 0");
   EXPECT_EQ(full.size(), (size_t)CLI_REPLY_MAX - 1);
-  EXPECT_NE(full.find("prob=50.."), std::string::npos);   // the same field boundary
+  EXPECT_NE(full.find("prob=50"), std::string::npos);
   EXPECT_EQ(full.find("air="), std::string::npos);
 }
 
@@ -4508,7 +4505,7 @@ TEST_F(FilterTest, ChanAddNamedRequiresPsk) {
   EXPECT_EQ(cli(filter, "chan add nodata"), "Err - psk");
   // 16-byte psk, named channel
   std::string reply = cli(filter, "chan add backup 00112233445566778899aabbccddeeff");
-  EXPECT_EQ(reply.find("OK - chan backup h="), 0);
+  EXPECT_EQ(reply, "OK");
   FilterChannel* ch = filter.findChannel("backup");
   ASSERT_NE(ch, nullptr);
   EXPECT_EQ(ch->secret_len, 16);
@@ -4537,7 +4534,7 @@ TEST_F(FilterTest, ChanAddRejectsBadPskLength) {
 TEST_F(FilterTest, ChanAddKeepsStoreIntactAfterRejectedKey) {
   // a rejected key must not have written anywhere: the live store is unchanged
   // and the next unused slot is still pristine
-  ASSERT_EQ(cli(filter, "chan add keep 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "chan add keep 00112233445566778899aabbccddeeff"), "OK");
   FilterChannel before = *filter.getChannel(0);
   FilterChannel snapshot_keep = *filter.getChannel(1);
 
@@ -4561,7 +4558,7 @@ TEST_F(FilterTest, ChanNameRejectsUnrepresentableChars) {
             "Err - name");
   EXPECT_EQ(filter.getNumChannels(), 1);   // only Public
 
-  EXPECT_EQ(cli(filter, "chan add \"two words\" 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(filter, "chan add \"two words\" 00112233445566778899aabbccddeeff"), "OK");
   ASSERT_NE(filter.findChannel("two words"), nullptr);
 }
 
@@ -4583,17 +4580,17 @@ TEST_F(FilterTest, ChanNameValidationIsSharedByEveryCreationPath) {
 
   // a space is allowed through every path
   ASSERT_NE(filter.addChannel("a b", KEY), nullptr);
-  EXPECT_EQ(cli(filter, "add chan=\"a b\""), "OK - rule 0 added");
+  EXPECT_EQ(cli(filter, "add chan=\"a b\""), "OK");
 }
 
 TEST_F(FilterTest, QuotedChanNameSurvivesRuleRoundTrip) {
-  ASSERT_EQ(cli(filter, "chan add \"two words\" 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
-  ASSERT_EQ(cli(filter, "add chan=\"two words\""), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "chan add \"two words\" 00112233445566778899aabbccddeeff"), "OK");
+  ASSERT_EQ(cli(filter, "add chan=\"two words\""), "OK");
   // the printed value is quoted, so nextToken keeps it one token
   std::string got = cli(filter, "get 0");
   EXPECT_NE(got.find("chan=\"two words\""), std::string::npos);
   // and feeding it back is accepted (predicate snippet only)
-  EXPECT_EQ(cli(filter, "add chan=\"two words\""), "OK - rule 1 added");
+  EXPECT_EQ(cli(filter, "add chan=\"two words\""), "OK");
 }
 
 // Hex-encode a key buffer (test-only helper for the collision fixtures).
@@ -4620,36 +4617,24 @@ static std::string findKeyWithTag(uint8_t tag) {
   return "";
 }
 
-TEST_F(FilterTest, ChanAddNotesSharedHashKeys) {
-  // core tries at most four distinct keys per on-air tag (Mesh.cpp); an alias of
-  // an existing key is free, a second DISTINCT key is worth saying out loud
+TEST_F(FilterTest, ChanAddAcceptsSharedHashKeys) {
   const char* KEY = "00112233445566778899aabbccddeeff";
-  std::string first = cli(filter, (std::string("chan add one ") + KEY).c_str());
-  EXPECT_NE(first.find("OK - chan one h="), std::string::npos);
-  EXPECT_EQ(first.find("multiple keys"), std::string::npos);
-
-  // same key under another name = alias: still one key on the tag
-  std::string alias = cli(filter, (std::string("chan add two ") + KEY).c_str());
-  EXPECT_NE(alias.find("OK - chan two h="), std::string::npos);
-  EXPECT_EQ(alias.find("multiple keys"), std::string::npos);
-
-  // a different key that collides on the same one-byte tag
+  EXPECT_EQ(cli(filter, (std::string("chan add one ") + KEY).c_str()), "OK");
+  EXPECT_EQ(cli(filter, (std::string("chan add two ") + KEY).c_str()), "OK");
   std::string other = findKeyWithTag(filter.findChannel("one")->hash);
   ASSERT_FALSE(other.empty());
-  std::string collide = cli(filter, ("chan add three " + other).c_str());
-  EXPECT_NE(collide.find("OK - chan three h="), std::string::npos);
-  EXPECT_NE(collide.find("multiple keys on this hash; core tries 4"), std::string::npos);
+  EXPECT_EQ(cli(filter, ("chan add three " + other).c_str()), "OK");
 }
 
 TEST_F(FilterTest, SearchChannelsSkipsAliasKeys) {
   const char* KEY = "00112233445566778899aabbccddeeff";
-  ASSERT_EQ(cli(filter, (std::string("chan add base ") + KEY).c_str()).substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, (std::string("chan add base ") + KEY).c_str()), "OK");
   uint8_t tag = filter.findChannel("base")->hash;
   uint8_t h[1] = { tag };
 
   // four aliases of one key: core sees a single candidate, not four
   for (int i = 0; i < 4; i++) {
-    ASSERT_EQ(cli(filter, ("chan add alias" + std::to_string(i) + " " + KEY).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, ("chan add alias" + std::to_string(i) + " " + KEY).c_str()), "OK");
   }
   mesh::GroupChannel dest[4];
   EXPECT_EQ(filter.searchChannelsByHash(h, dest, 4), 1);
@@ -4658,7 +4643,7 @@ TEST_F(FilterTest, SearchChannelsSkipsAliasKeys) {
   // would consume a fifth slot that core never has, so it would never decrypt
   std::string other = findKeyWithTag(tag);
   ASSERT_FALSE(other.empty());
-  ASSERT_EQ(cli(filter, ("chan add other " + other).c_str()).substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, ("chan add other " + other).c_str()), "OK");
 
   int n = filter.searchChannelsByHash(h, dest, 4);
   ASSERT_EQ(n, 2);   // the alias group plus the distinct key both still fit
@@ -4674,7 +4659,7 @@ TEST_F(FilterTest, SearchChannelsSkipsAliasKeys) {
 TEST_F(FilterTest, SearchChannelsRespectsCapacityAndFilterOff) {
   const char* KEY = "00112233445566778899aabbccddeeff";
   for (int i = 0; i < 3; i++) {
-    ASSERT_EQ(cli(filter, ("chan add c" + std::to_string(i) + " " + KEY).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, ("chan add c" + std::to_string(i) + " " + KEY).c_str()), "OK");
   }
   uint8_t h[1] = { filter.findChannel("c0")->hash };
   mesh::GroupChannel dest[4];
@@ -4687,7 +4672,7 @@ TEST_F(FilterTest, SearchChannelsRespectsCapacityAndFilterOff) {
 TEST_F(FilterTest, ChanStoreFull) {
   // Public + 15 more fills the 16-slot store
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
-    ASSERT_EQ(cli(filter, ("chan add #full" + std::to_string(i)).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, ("chan add #full" + std::to_string(i)).c_str()), "OK");
   }
   EXPECT_EQ(cli(filter, "chan add #onemore"), "Err - value");
 }
@@ -4696,7 +4681,7 @@ TEST_F(FilterTest, AddChanAutoProvisionStoreFull) {
   // Public + 15 more fills the 16-slot store; auto-provision must report the
   // real reason, not "unknown chan"
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
-    ASSERT_EQ(cli(filter, ("chan add #full" + std::to_string(i)).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, ("chan add #full" + std::to_string(i)).c_str()), "OK");
   }
   EXPECT_EQ(cli(filter, "add chan=#overflow"), "Err - full");
 }
@@ -4706,11 +4691,11 @@ TEST_F(FilterTest, ChanDelRemapsRuleMasks) {
   expectOk(filter, "chan add #b");
   expectOk(filter, "chan add #c");
   // store: 0=Public, 1=#a, 2=#b, 3=#c
-  ASSERT_EQ(cli(filter, "add chan=#a,#b,#c"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add chan=#a,#b,#c"), "OK");
   EXPECT_EQ(filter.getRule(0)->chan_mask, 0x0E);
 
   // deleting #a (idx 1) shifts #b/#c down one slot and drops the bit
-  ASSERT_EQ(cli(filter, "chan del #a"), "OK - chan #a deleted");
+  ASSERT_EQ(cli(filter, "chan del #a"), "OK");
   EXPECT_EQ(filter.getNumChannels(), 3);
   FilterRule* r = filter.getRule(0);
   EXPECT_EQ(r->chan_mask, 0x06);   // now #b (idx1), #c (idx2)
@@ -4732,17 +4717,17 @@ TEST_F(FilterTest, ChanDelRemapsMasksAtTheWidenedStoreEdge) {
   // LAST channel of a full store shifts by idx+1 == 32, which must yield no
   // "bits above" contribution at all (a naive chan_mask >> 32 is undefined)
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
-    ASSERT_EQ(cli(filter, ("chan add #c" + std::to_string(i)).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, ("chan add #c" + std::to_string(i)).c_str()), "OK");
   }
   ASSERT_EQ(filter.getNumChannels(), FILTER_MAX_CHANNELS);
   int last = filter.indexOfChannel("#c30");
   int first = filter.indexOfChannel("Public");
   ASSERT_EQ(last, FILTER_MAX_CHANNELS - 1);
   ASSERT_EQ(first, 0);
-  ASSERT_EQ(cli(filter, "add chan=Public,#c30"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add chan=Public,#c30"), "OK");
   EXPECT_EQ(filter.getRule(0)->chan_mask, (1u << first) | (1u << last));
 
-  ASSERT_EQ(cli(filter, "chan del #c30"), "OK - chan #c30 deleted");
+  ASSERT_EQ(cli(filter, "chan del #c30"), "OK");
   EXPECT_EQ(filter.getRule(0)->chan_mask, 1u << first);   // exactly Public, nothing above
 
   // behaviourally: the rule still matches the surviving named channel
@@ -4757,7 +4742,7 @@ TEST_F(FilterTest, ChanListStaysWithinReplyBuffer) {
   // &temp[5] of temp[166] — CliUtil.h caps the reply writer at CLI_REPLY_MAX for this);
   // a full chan list must never exceed that
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
-    ASSERT_EQ(cli(filter, ("chan add #c" + std::to_string(i)).c_str()).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(filter, ("chan add #c" + std::to_string(i)).c_str()), "OK");
   }
   std::string reply = cli(filter, "chan list");
   EXPECT_LE(reply.size(), (size_t)CLI_REPLY_MAX - 1);   // radd leaves room for the NUL
@@ -4774,7 +4759,7 @@ TEST_F(FilterTest, ChanListCompactFormat) {
   EXPECT_EQ(reply.find("k"), std::string::npos);   // no keylen field in the compact format
 
   // a '#' channel with a companion-derived psk still lists like any other
-  ASSERT_EQ(cli(filter, "chan add #derived").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "chan add #derived"), "OK");
   reply = cli(filter, "chan list");
   EXPECT_NE(reply.find("#derived:"), std::string::npos);
 }
@@ -4783,11 +4768,11 @@ TEST_F(FilterTest, ChanListCompactFormat) {
 
 TEST_F(FilterTest, RatelimitCommands) {
   EXPECT_EQ(cli(filter, "ratelimit"), "ratelimit advert 0h; cache 0");
-  EXPECT_EQ(cli(filter, "ratelimit advert 48"), "OK - advert ratelimit 48h");
+  EXPECT_EQ(cli(filter, "ratelimit advert 48"), "OK");
   EXPECT_EQ(filter.getAdvertRatelimit(), 48);
   EXPECT_EQ(cli(filter, "ratelimit advert 721"), "Err - range");
   EXPECT_EQ(cli(filter, "ratelimit advert -1"), "Err - range");
-  EXPECT_EQ(cli(filter, "ratelimit advert 0"), "OK - advert ratelimit 0h");
+  EXPECT_EQ(cli(filter, "ratelimit advert 0"), "OK");
   EXPECT_EQ(filter.getAdvertRatelimit(), 0);
   EXPECT_EQ(cli(filter, "ratelimit bogus"), "Err - usage");
   // a non-number must not be read as 0, which would silently turn the limiter off
@@ -4918,7 +4903,7 @@ TEST_F(FilterTest, ProbeBeforeDropCountsWhatDropWouldCatch) {
   EXPECT_EQ(filter.getRule(1)->hits, 0u);
 
   // flip the probe to an enforcing rule: same traffic now drops
-  ASSERT_EQ(cli(filter, "del 0"), "OK - rule 0 deleted");
+  ASSERT_EQ(cli(filter, "del 0"), "OK");
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Bob", "hi"), FILTER_ACT_DROP);
 }
 
@@ -4941,7 +4926,7 @@ TEST_F(FilterTest, DisabledForwardRuleSkipped) {
   // disabling the forward exception restores the channel drop for everyone
   expectOk(filter, "add chan=#foo sender=^Alice$ action=forward");
   expectOk(filter, "add chan=#foo");
-  ASSERT_EQ(cli(filter, "disable 0"), "OK - rule 0 disabled");
+  ASSERT_EQ(cli(filter, "off 0"), "OK");
   mesh::Packet pkt;
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_DROP);
 }
@@ -4949,12 +4934,12 @@ TEST_F(FilterTest, DisabledForwardRuleSkipped) {
 TEST_F(FilterTest, DisabledFilterForwardMoot) {
   // filter off: everything is allowed and no verdict is stashed — once the
   // filter is back on, the same packet is scanned normally
-  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
+  ASSERT_EQ(cli(filter, "off"), "OK");
   expectOk(filter, "add chan=#foo sender=^Alice$ action=forward");
   expectOk(filter, "add type=txt");
   mesh::Packet pkt;
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_ALLOW);
-  ASSERT_EQ(cli(filter, "on"), "OK - filter on");
+  ASSERT_EQ(cli(filter, "on"), "OK");
   EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_DROP);   // rule 1 scanned
   EXPECT_EQ(filter.getRule(1)->hits, 1u);
 }
@@ -5116,7 +5101,7 @@ TEST_F(FilterTest, LogonlyKeywordRejected) {
 TEST_F(FilterTest, LegacyByteLoadsAsForward) {
   // action byte 2 on disk (written by pre-rename firmware as logonly) loads,
   // evaluates, and displays as forward — the value was reused, not remapped
-  ASSERT_EQ(cli(filter, "add sender=^Alice action=forward"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add sender=^Alice action=forward"), "OK");
   filter.save(&fs);
   ASSERT_EQ(fs.files[CFG_FILE][8], 2);   // the record's action byte carries value 2
 
@@ -5152,11 +5137,11 @@ TEST_F(FilterTest, MoveForwardAndBackward) {
   expectOk(filter, "add hops=11");
   expectOk(filter, "add hops=22");
   expectOk(filter, "add hops=33");
-  ASSERT_EQ(cli(filter, "move 0 2"), "OK - rule 0 moved to 2");   // rule ends up AT index 2
+  ASSERT_EQ(cli(filter, "move 0 2"), "OK");   // rule ends up AT index 2
   EXPECT_EQ(filter.getRule(0)->hops.lo, 22);
   EXPECT_EQ(filter.getRule(1)->hops.lo, 33);
   EXPECT_EQ(filter.getRule(2)->hops.lo, 11);
-  ASSERT_EQ(cli(filter, "move 2 0"), "OK - rule 2 moved to 0");
+  ASSERT_EQ(cli(filter, "move 2 0"), "OK");
   EXPECT_EQ(filter.getRule(0)->hops.lo, 11);
   EXPECT_EQ(filter.getRule(1)->hops.lo, 22);
   EXPECT_EQ(filter.getRule(2)->hops.lo, 33);
@@ -5185,7 +5170,7 @@ TEST_F(FilterTest, MoveCarriesHits) {
   auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
   filter.checkPacket(&adv, 0, nullptr);
   ASSERT_EQ(filter.getRule(0)->hits, 1u);
-  ASSERT_EQ(cli(filter, "move 0 1"), "OK - rule 0 moved to 1");
+  ASSERT_EQ(cli(filter, "move 0 1"), "OK");
   EXPECT_EQ(filter.getRule(1)->hits, 1u);   // hits travel with the rule, not the slot
   EXPECT_EQ(filter.getRule(0)->hits, 0u);
   filter.resetStats();
@@ -5197,7 +5182,7 @@ TEST_F(FilterTest, MovePersistsOrder) {
   expectOk(filter, "add hops=11");
   expectOk(filter, "add hops=22");
   filter.getRule(1)->hits = 42;   // hits are RAM-only
-  ASSERT_EQ(cli(filter, "move 1 0"), "OK - rule 1 moved to 0");
+  ASSERT_EQ(cli(filter, "move 1 0"), "OK");
   filter.save(&fs);
   EXPECT_EQ(fs.files[CFG_FILE][0], CFG_VERSION);   // config version byte unchanged
 
@@ -5214,10 +5199,10 @@ TEST_F(FilterTest, MoveLeavesChanMasksAlone) {
   expectOk(filter, "chan add #a");
   expectOk(filter, "chan add #b");
   expectOk(filter, "chan add #c");
-  ASSERT_EQ(cli(filter, "add chan=#a,#b,#c"), "OK - rule 0 added");   // mask 0x0E
-  ASSERT_EQ(cli(filter, "add chan=#b"), "OK - rule 1 added");         // mask 0x04
-  ASSERT_EQ(cli(filter, "chan del #a"), "OK - chan #a deleted");      // remap: #b=1, #c=2
-  ASSERT_EQ(cli(filter, "move 0 1"), "OK - rule 0 moved to 1");
+  ASSERT_EQ(cli(filter, "add chan=#a,#b,#c"), "OK");   // mask 0x0E
+  ASSERT_EQ(cli(filter, "add chan=#b"), "OK");         // mask 0x04
+  ASSERT_EQ(cli(filter, "chan del #a"), "OK");      // remap: #b=1, #c=2
+  ASSERT_EQ(cli(filter, "move 0 1"), "OK");
   EXPECT_EQ(filter.getRule(0)->chan_mask, 0x02);   // #b (was rule 1)
   EXPECT_EQ(filter.getRule(1)->chan_mask, 0x06);   // #b,#c (was rule 0)
   int b_idx = storeIdx(filter, "#b");
@@ -5235,7 +5220,7 @@ TEST_F(FilterTest, MoveChangesVerdicts) {
   expectOk(filter, "add chan=#foo");
   mesh::Packet pkt;
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_FORWARD);
-  ASSERT_EQ(cli(filter, "move 0 1"), "OK - rule 0 moved to 1");   // drop now first
+  ASSERT_EQ(cli(filter, "move 0 1"), "OK");   // drop now first
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_DROP);
 }
 
@@ -5252,10 +5237,10 @@ TEST_F(FilterTest, DeadPairCliDefaultsAndToggle) {
   EXPECT_FALSE(filter.isDeadPairEnabled());
   EXPECT_EQ(cli(filter, "deadpair"),
             "off; pairs 0/128; dead 0; refused req 0 anon 0; probes 0; timed out 0");
-  EXPECT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
+  EXPECT_EQ(cli(filter, "deadpair on"), "OK");
   EXPECT_TRUE(filter.isDeadPairEnabled());
   EXPECT_TRUE(filter.deadPairActive());
-  EXPECT_EQ(cli(filter, "deadpair off"), "OK - deadpair off");
+  EXPECT_EQ(cli(filter, "deadpair off"), "OK");
   EXPECT_FALSE(filter.isDeadPairEnabled());
   EXPECT_FALSE(filter.deadPairActive());
   EXPECT_EQ(cli(filter, "deadpair bad"), "Err - usage");
@@ -5264,7 +5249,7 @@ TEST_F(FilterTest, DeadPairCliDefaultsAndToggle) {
 }
 
 TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {
-  ASSERT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
+  ASSERT_EQ(cli(filter, "deadpair on"), "OK");
   mesh::Packet p = deadPairReq(0x80, 0xB1);
   for (int i = 0; i < 8; i++) {
     uint32_t now = (uint32_t)i * 5u * 60000u;
@@ -5283,17 +5268,17 @@ TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {
             "on; pairs 1/128; dead 1; refused req 2 anon 0; probes 1; timed out 0");
 
   // Stats reset clears counters but keeps the learned pair.
-  EXPECT_EQ(cli(filter, "stats reset"), "OK - filter stats reset");
+  EXPECT_EQ(cli(filter, "stats reset"), "OK");
   EXPECT_EQ(cli(filter, "deadpair status"),
             "on; pairs 1/128; dead 1; refused req 0 anon 0; probes 0; timed out 0");
   EXPECT_EQ(filter.getAirSavedMs(), 0u);
-  EXPECT_EQ(cli(filter, "deadpair clear"), "OK - deadpair cleared");
+  EXPECT_EQ(cli(filter, "deadpair clear"), "OK");
   EXPECT_EQ(cli(filter, "deadpair status"),
             "on; pairs 0/128; dead 0; refused req 0 anon 0; probes 0; timed out 0");
 }
 
 TEST_F(FilterTest, DeadPairReplyRevivesThroughFilterHook) {
-  ASSERT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
+  ASSERT_EQ(cli(filter, "deadpair on"), "OK");
   mesh::Packet p = deadPairReq(0x80, 0xB1);
   for (int i = 0; i < 10; i++) {
     filter.checkDeadPairRequest(&p, (uint32_t)i * 15u * 60000u, 0x42, 0);
@@ -5314,19 +5299,19 @@ TEST_F(FilterTest, DeadPairFilterOffAndDeadPairSwitchGateLearning) {
   }
   EXPECT_EQ(filter.deadPairs().numUsed(), 0);   // deadpair off: no learning
 
-  ASSERT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
-  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
+  ASSERT_EQ(cli(filter, "deadpair on"), "OK");
+  ASSERT_EQ(cli(filter, "off"), "OK");
   EXPECT_FALSE(filter.deadPairActive());
   for (int i = 0; i < 10; i++) {
     filter.checkDeadPairRequest(&p, (uint32_t)i * 15u * 60000u, 0x42, 0);
   }
   EXPECT_EQ(filter.deadPairs().numUsed(), 0);   // filter off gates deadpair too
 
-  ASSERT_EQ(cli(filter, "on"), "OK - filter on");
+  ASSERT_EQ(cli(filter, "on"), "OK");
   EXPECT_TRUE(filter.deadPairActive());
   filter.checkDeadPairRequest(&p, 0, 0x42, 0);
   EXPECT_EQ(filter.deadPairs().numUsed(), 1);
-  ASSERT_EQ(cli(filter, "deadpair off"), "OK - deadpair off");
+  ASSERT_EQ(cli(filter, "deadpair off"), "OK");
   filter.checkDeadPairRequest(&p, 15u * 60000u, 0x42, 0);
   EXPECT_EQ(filter.deadPairs().numUsed(), 1);
   EXPECT_EQ(filter.deadPairs().slot(0).streak, 1);

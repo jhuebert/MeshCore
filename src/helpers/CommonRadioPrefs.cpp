@@ -101,7 +101,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     RxPowerSavingConfig active = *config;
     normalizeRxPowerSavingConfig(&active, sf, bw,
         rxPowerSavingCaptureCost(rxpsControl()), rxPowerSavingTransition(rxpsControl()));
-    RXPowerSavingCLI::get(&active, rxpsControl(), sf, bw, reply, 160);
+    RXPowerSavingCLI::get(&active, rxpsControl(), reply, 160);
     return true;
   }
   if (strncmp(command, "set radio.rxps ", 15) == 0) {

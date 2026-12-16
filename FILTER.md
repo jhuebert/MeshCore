@@ -185,9 +185,8 @@ Content rules match against the repeater's store of named channels:
 - The on-air channel hash is only one byte, so a channel's key can collide with
   another's. The repeater offers core at most **4 distinct keys** per hash, and
   only keys that differ count: several channel *names* sharing one key are free,
-  because they decrypt identically. `filter chan add` says so
-  (`multiple keys on this hash; core tries 4`) when a hash starts carrying keys
-  the repeater may never get to try.
+  because they decrypt identically. A hash carrying more than four distinct keys
+  has channels the repeater may never get to try.
 - Channel names are literal, not patterns: `chan=#test.*` does **not** mean
   "all test channels".
 - If you delete the last channel a rule named, that rule's `chan=` list becomes
@@ -330,13 +329,12 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | Command | Effect |
 |---|---|
 | `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
-| `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
+| `filter on [<idx>]` / `filter off [<idx>]` | Enable/disable the whole filter (rules are kept). With a rule index, enable/disable that single rule |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
 | `filter list [<start-idx>]` | One readable line per rule, e.g. `0: drop advert`; a listing cut for space ends with a `...` line: re-run with the index it implies (see below). State and rule count come from `filter`, per-rule counters from `filter stats` |
 | `filter stats` | Totals: limiter drops, regex aborts, airtime saved, and a per-rule hit count |
 | `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts, dead-pair counters). Rate state is **not** reset: a throttled rule gets no free pass, advert history is kept, and the learned dead-pair table is kept |
 | `filter get <idx>` | Full detail of one rule, including its `throttle=`/`pass=` rate gate, hit count and saved-airtime stat |
-| `filter enable <idx>` / `filter disable <idx>` | Toggle a single rule |
 | `filter move <from> <to>` | Move a rule so it ends up **at** index `<to>` (the rules in between shift; hit counters travel with the rule) |
 | `filter del <idx>` | Delete a rule (later rules shift down one index) |
 | `filter clear` | Delete all rules (channels and ratelimit are kept) |
@@ -371,20 +369,20 @@ Notes:
   `filter list` never shows counters, so use `filter` for the on/off state and
   rule count and `filter stats` for per-rule hits.
 
-  A rule too large for one line is cut at a condition boundary and marked with
-  `..` (two dots); `filter get <idx>` shows more of it. When the listing itself
-  does not fit one reply, it ends with a line containing only `...` (three
-  dots): run `filter list <last-index + 1>`, the index right after the last one
-  shown, to continue. `filter list` with no argument starts at rule 0.
+  A rule too large for the remaining reply room is clipped at the reply bound;
+  `filter get <idx>` shows the same rule with its counters, also within the
+  reply bound. When a multi-rule listing does not fit one reply, it ends with a
+  line containing only `...` (three dots): run `filter list <last-index + 1>`,
+  the index right after the last one shown, to continue. `filter list` with no
+  argument starts at rule 0.
 - **Commands that take a rule number want the rule's index**, the number
   before the `:` in `filter list`, not the whole line. Indexes count from
   **0**: the first rule added is rule 0, the second rule 1, and so on. The
-  repeater prints the index when you add a rule (`OK - rule 0 added`), so
-  `OK - rule 6 added` means the new rule is at index 6 and there are now
-  seven rules, not six. Adding the same conditions twice creates two rules,
-  so use the `rules n/32` line from `filter` for the count and both pages of
-  `filter list` for the contents. So `filter get 0` is correct; `filter get
-  0: drop advert` is not.
+  repeater adds the new rule after the last existing one, and `filter list`
+  shows its index (rule 6 is the seventh rule, not the sixth). Adding the same
+  conditions twice creates two rules, so use the `rules n/32` line from
+  `filter` for the count and both pages of `filter list` for the contents. So
+  `filter get 0` is correct; `filter get 0: drop advert` is not.
 - Deleting a rule shifts later rules down: delete rule 1 of 3 and the old
   rules 2 and 3 become 1 and 2. Re-check `filter list` after deletions.
 - The repeater replies with short lines; `filter get <idx>` gives the most
@@ -530,8 +528,8 @@ To preview how much the drop would remove before enforcing it, see
 Disable rather than delete, so you can re-enable it later:
 
 ```text
-filter disable 2     # keep rule 2 but skip it
-filter enable 2      # put it back
+filter off 2         # keep rule 2 but skip it
+filter on 2          # put it back
 ```
 
 ## Examples for every condition
@@ -751,7 +749,7 @@ pressure without a hard cutoff.
   dosing, not a stable contract: use a plain drop rule where "exactly these
   packets" matters.
 - `prob=0` is rejected: a 0% rule is a disabled rule; use
-  `filter disable <idx>` instead.
+  `filter off <idx>` instead.
 
 | Command | Effect |
 |---|---|
@@ -1231,7 +1229,7 @@ filter stats
 |---|---|
 | Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with `Err - usage` and changes nothing |
 | A channel is missing from `filter chan list` | The store holds more than fits one reply: the listing ends with `next=N`; run `filter chan list N` for the rest |
-| `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A reply the fleet cut to fit one packet ends with `...` too. See [FLEET.md](./FLEET.md) |
+| `filter list` stops at a `...` line | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A reply the fleet cut to fit one packet ends with `...` too. See [FLEET.md](./FLEET.md) |
 | Rule gets no hits | Is the filter on (`filter on`)? Is the rule enabled? Did an earlier rule match first? |
 | Sender/text never matches | Can the repeater decrypt the channel? Is it group text? Are you matching the right field (sender without colon, text without name)? |
 | A `sender=^........$`-style length rule misses a name | `.` counts UTF-8 bytes, not characters, so accented letters and symbols count as several. Match `text=`/`len=`/`hops=` instead, or a byte-length pattern. See [Unicode and emoji notes](#unicode-and-emoji-notes) |

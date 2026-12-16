@@ -48,7 +48,7 @@ power behaviour. The preset and policy you save are simply remembered.
 
    ```text
    radio2 915,125,10,5
-   OK - radio2 915,125,10,5
+   OK
    ```
 
    The four values are **frequency MHz, bandwidth kHz, spreading factor,
@@ -65,7 +65,7 @@ power behaviour. The preset and policy you save are simply remembered.
 
    ```text
    radio2 policy same other
-   OK - radio2 policy primary=same,secondary=other
+   OK
    ```
 
    This example keeps primary traffic on primary and sends secondary-network
@@ -75,7 +75,7 @@ power behaviour. The preset and policy you save are simply remembered.
 
    ```text
    radio2 off
-   OK - radio2 off
+   OK
    ```
 
 ### If radio2 refuses to start
@@ -161,10 +161,10 @@ Actions are `same`, `other`, `both` and `drop`; see
 
 ```text
 radio2 915,125,10,5
-OK - radio2 915,125,10,5
+OK
 
 radio2 off
-OK - radio2 off
+OK
 ```
 
 `radio2 off` does not erase the preset, and the radio returns to the primary
@@ -188,10 +188,10 @@ radio2 policy
 > primary=same,secondary=same
 
 radio2 policy other
-OK - radio2 policy primary=other,secondary=other
+OK
 
 radio2 policy same other
-OK - radio2 policy primary=same,secondary=other
+OK
 ```
 
 The first word is the action for packets heard on the **primary** preset; the
@@ -204,7 +204,7 @@ radio2 advert
 > primary
 
 radio2 advert both
-OK - radio2 advert both
+OK
 ```
 
 `primary` (the default) keeps this repeater's own adverts on the primary

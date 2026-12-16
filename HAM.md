@@ -109,7 +109,7 @@ radio can delay the ID, and a failed transmission can leave a gap longer than
 ID is an ordinary signed zero-hop advert with your callsign in the name, so it
 feeds mesh clock sync like any other advert.
 
-**Hashtag channels.** Add a publicly known channel with `ham channel add #name`.
+**Hashtag channels.** Add a publicly known channel with `ham chan add #name`.
 The name must match the app exactly, including case. It is at most 14
 characters after the `#`, the same limit MeshCore puts on hashtag channels.
 An unlisted hashtag is treated as encrypted and gets `set tx`.
@@ -123,7 +123,7 @@ mesh is accepted only from an admin client, via the core's `isAdmin()` check in
 Serial and fleet-script commands run with serial privilege. Replies are bounded
 to 157 bytes.
 
-Usage, printed for `ham help` and for an unknown or malformed command:
+Usage for an unknown or malformed command:
 
 ```
 Err - usage
@@ -142,8 +142,8 @@ Waiting: `waiting - no callsign` or `waiting - node name must include N0CALL`.
 
 ### `ham on` / `ham off`
 
-Enables or disables ham mode: `OK - ham on` or `OK - ham off`. `ham on` stores
-the enabled flag; activation still needs a valid callsign in the node name.
+Enables or disables ham mode, replying `OK`. `ham on` stores the enabled flag;
+activation still needs a valid callsign in the node name.
 
 ### `ham callsign [CALL]`
 
@@ -151,12 +151,9 @@ With no value, shows `callsign is N0CALL` or `no callsign set`. With a value,
 stores it uppercased. The value must be one word of 3 to 15 characters:
 
 ```
-OK - callsign set to N0CALL
+OK
 Err - name
 ```
-
-The reply adds a warning when the node name is over 23 bytes, the name budget
-in adverts that include position.
 
 ### `ham tx [N]`
 
@@ -164,21 +161,20 @@ Shows or sets the power for publicly readable traffic, from -9 to 30 dBm:
 
 ```
 ham tx is 22 dBm
-OK - ham tx set to 22 dBm
+OK
 Err - range
 ```
 
 This never changes `set tx`, the power for encrypted traffic.
 
-### `ham channel add|remove|list [#name]`
+### `ham chan add|del|list [#name]`
 
 `add` takes one word, adds a leading `#` if needed, rejects duplicates and
-allows at most 8 names. `remove` takes the exact name. `list` shows `Public`
-first, then your names. `ham channels` is an alias for `ham channel list`.
+allows at most 8 names. `del` takes the exact name. `list` (or bare `ham chan`)
+shows `Public` first, then your names. Successful changes reply `OK`.
 
 ```
-OK - #test now uses ham power
-OK - #test removed
+OK
 Public, #test, #Nebraska
 Err - name
 Err - exists
@@ -244,7 +240,7 @@ must re-enter its settings here.
   private power. `ham` shows both. A public message and a direct message should
   show two distinct levels on a meter or SDR.
 - A hashtag message still uses private power: the name must be listed with
-  `ham channel add`, match exactly including case, and the sender must use the
+  `ham chan add`, match exactly including case, and the sender must use the
   same channel key.
 - Reported power looks low, or the link seems too strong: on amplified boards
   like G2 and G3 the numbers are PA drive levels, not measured watts. On any

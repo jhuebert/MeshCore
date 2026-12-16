@@ -1091,7 +1091,7 @@ TEST(Radio2Cli, SetPresetAndStatus) {
   char reply[CLI_REPLY_MAX];
 
   radio2CLI(r, false, false, "915,125,10,5", reply);
-  EXPECT_STREQ(reply, "OK - radio2 915,125,10,5");
+  EXPECT_STREQ(reply, "OK");
   EXPECT_TRUE(r.isEnabled());
 
   radio2CLI(r, false, false, "status", reply);
@@ -1166,10 +1166,10 @@ TEST(Radio2Cli, PolicyAndAdvert) {
   EXPECT_STREQ(reply, "> primary=same,secondary=same");
 
   radio2CLI(r, false, false, "policy other", reply);
-  EXPECT_STREQ(reply, "OK - radio2 policy primary=other,secondary=other");
+  EXPECT_STREQ(reply, "OK");
 
   radio2CLI(r, false, false, "policy other drop", reply);
-  EXPECT_STREQ(reply, "OK - radio2 policy primary=other,secondary=drop");
+  EXPECT_STREQ(reply, "OK");
 
   radio2CLI(r, false, false, "policy nope", reply);
   EXPECT_STREQ(reply, "Err - value");
@@ -1177,7 +1177,7 @@ TEST(Radio2Cli, PolicyAndAdvert) {
   radio2CLI(r, false, false, "advert", reply);
   EXPECT_STREQ(reply, "> primary");
   radio2CLI(r, false, false, "advert both", reply);
-  EXPECT_STREQ(reply, "OK - radio2 advert both");
+  EXPECT_STREQ(reply, "OK");
   radio2CLI(r, false, false, "advert nope", reply);
   EXPECT_STREQ(reply, "Err - value");
 }
@@ -1190,7 +1190,7 @@ TEST(Radio2Cli, Off) {
 
   radio2CLI(r, false, false, "915,125,10,5", reply);
   radio2CLI(r, false, false, "off", reply);
-  EXPECT_STREQ(reply, "OK - radio2 off");
+  EXPECT_STREQ(reply, "OK");
   EXPECT_FALSE(r.isEnabled());
   g_mock_millis += RADIO2_APPLY_DELAY_MS;
   r.loop(&scheduler_fs, true);
@@ -1207,7 +1207,7 @@ TEST(Radio2Cli, Errors) {
   EXPECT_STREQ(reply, "Err - value");
 
   radio2CLI(r, false, false, "915,125,10,5", reply);
-  EXPECT_STREQ(reply, "OK - radio2 915,125,10,5");
+  EXPECT_STREQ(reply, "OK");
 
   radio2CLI(r, false, false, "910.6,125,10,5", reply);
   EXPECT_STREQ(reply, "Err - state");

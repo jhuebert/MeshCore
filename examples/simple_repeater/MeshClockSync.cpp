@@ -713,19 +713,17 @@ static void clockTrustedCLI(MeshClockSync& clock, CliCursor& args, char* reply) 
     strcpy(reply, cliErrUsage);
     return;
   }
-  if (strcmp(sub, "add") == 0) {
-    char* tok = args.next();
-    if (tok == NULL) {
-      strcpy(reply, cliErrUsage);
-      return;
-    }
+  CliVerb verb = cliVerbId(sub);
+  if (verb == CLI_VERB_ADD) {
+    char* tok = args.nextChecked(reply);
+    if (tok == NULL) return;
     uint8_t key[PUB_KEY_SIZE];
     if (strlen(tok) != PUB_KEY_SIZE * 2 ||
         cliDecodeHex(tok, strlen(tok), key, sizeof(key)) != PUB_KEY_SIZE) {
       strcpy(reply, cliErrValue);
       return;
     }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     for (int i = 0; i < clock.getTrustedCount(); i++) {
       if (memcmp(clock.getTrustedKey(i), key, PUB_KEY_SIZE) == 0) {
         strcpy(reply, cliErrExists);
@@ -737,15 +735,15 @@ static void clockTrustedCLI(MeshClockSync& clock, CliCursor& args, char* reply) 
       return;
     }
     clock.addTrustedKey(key);   // prevalidated above; never claim applied otherwise
-    strcpy(reply, "OK - mesh clock trusted added");
-  } else if (strcmp(sub, "del") == 0) {
+    cliReplyOk(reply);
+  } else if (verb == CLI_VERB_DEL) {
     char* tok = args.next();
     long idx;
     if (!parseIntRange(tok, 0, 255, &idx)) {
       strcpy(reply, cliErrUsage);
       return;
     }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     if (!clock.delTrustedKey((int)idx)) {
       if (clock.getTrustedCount() == 0) {
         strcpy(reply, cliErrNotFound);
@@ -754,12 +752,12 @@ static void clockTrustedCLI(MeshClockSync& clock, CliCursor& args, char* reply) 
       }
       return;
     }
-    snprintf(reply, CLI_REPLY_MAX, "OK - mesh clock trusted deleted %ld", idx);
-  } else if (strcmp(sub, "clear") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    cliReplyOk(reply);
+  } else if (verb == CLI_VERB_CLEAR) {
+    if (!args.noExtra(reply)) return;
     clock.clearTrustedKeys();
-    strcpy(reply, "OK - mesh clock trusted cleared");
-  } else if (strcmp(sub, "list") == 0) {
+    cliReplyOk(reply);
+  } else if (verb == CLI_VERB_LIST) {
     char* tok = args.next();
     long start = 0;
     if (tok != NULL) {
@@ -767,7 +765,7 @@ static void clockTrustedCLI(MeshClockSync& clock, CliCursor& args, char* reply) 
         strcpy(reply, cliErrUsage);
         return;
       }
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
     }
     clockTrustedList(clock, (int)start, reply);
   } else {
@@ -790,17 +788,17 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
   CliCursor args(scratch);
   char* cmd = args.next();
-  bool on = false;
+  CliVerb verb = cliVerbId(cmd);
 
-  if (cmd == NULL) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  if (cmd == NULL || verb == CLI_VERB_STATUS) {
+    if (cmd != NULL && !args.noExtra(reply)) return;
     clockStatus(clock, now, reply);
-  } else if (cliOnOff(cmd, on)) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    clock.setEnabled(on);
-    snprintf(reply, CLI_REPLY_MAX, "OK - mesh clock sync %s", on ? "on" : "off");
+  } else if (verb == CLI_VERB_ON || verb == CLI_VERB_OFF) {
+    if (!args.noExtra(reply)) return;
+    clock.setEnabled(verb == CLI_VERB_ON);
+    cliReplyOk(reply);
   } else if (strcmp(cmd, "stats") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     clockStats(clock, reply);
   } else if (strcmp(cmd, "mode") == 0) {
     char* tok = args.next();
@@ -815,9 +813,9 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
       strcpy(reply, cliErrUsage);
       return;
     }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     clock.setMode(new_mode);
-    snprintf(reply, CLI_REPLY_MAX, "OK - mesh clock mode %s", clockModeName(new_mode));
+    cliReplyOk(reply);
   } else if (strcmp(cmd, "timeout") == 0) {
     char* tok = args.next();
     long hours;
@@ -825,9 +823,9 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
                          &hours, reply)) {
       return;
     }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     clock.setTimeoutHours((uint16_t)hours);   // prevalidated above; never claim applied
-    snprintf(reply, CLI_REPLY_MAX, "OK - mesh clock timeout %ldh", hours);
+    cliReplyOk(reply);
   } else if (strcmp(cmd, "trusted") == 0) {
     clockTrustedCLI(clock, args, reply);
   } else if (strcmp(cmd, "slots") == 0) {
@@ -843,12 +841,12 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
     if (!clockParseRange(tok, 2, s, &a, reply)) {
       return;
     }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     if (!clock.setSlots((uint8_t)s, (uint8_t)a)) {   // prevalidated above; never claim applied
       strcpy(reply, cliErrRange);
       return;
     }
-    snprintf(reply, CLI_REPLY_MAX, "OK - mesh clock slots %ld/%ld", s, a);
+    cliReplyOk(reply);
   } else if (strcmp(cmd, "tolerance") == 0) {
     // `clock mesh tolerance <tolerance-s> <min-diff-s>`: both values required
     char* tok = args.next();
@@ -861,12 +859,12 @@ void meshClockCLI(MeshClockSync& clock, const char* now, const char* command, ch
     if (!clockParseRange(tok, 0, 65535, &d, reply)) {
       return;
     }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     if (!clock.setTolerance((uint16_t)t, (uint16_t)d)) {   // prevalidated above; never claim applied
       strcpy(reply, cliErrRange);
       return;
     }
-    snprintf(reply, CLI_REPLY_MAX, "OK - mesh clock tolerance %ld/%ld", t, d);
+    cliReplyOk(reply);
   } else {
     strcpy(reply, cliErrUsage);
   }

@@ -120,10 +120,9 @@ TEST_F(BatteryGateTest, SuspendThresholdIsExclusive) {
 }
 
 TEST_F(BatteryGateTest, DefaultResumeIsSuspendPlus200mV) {
-  std::string reply = cli(gate, board, "3400");
+  EXPECT_EQ(cli(gate, board, "3400"), "OK");
   EXPECT_EQ(gate.getSuspendMilliVolts(), 3400);
   EXPECT_EQ(gate.getResumeMilliVolts(), 3600);
-  EXPECT_NE(reply.find("3600"), std::string::npos);
 }
 
 // ============================================================
@@ -431,7 +430,7 @@ TEST_F(BatteryGateTest, OffDisablesAndLiftsSuspension) {
   EXPECT_TRUE(gate.isSuspended());
 
   std::string reply = cli(gate, board, "off");
-  EXPECT_EQ(reply, "OK - battery gate off");
+  EXPECT_EQ(reply, "OK");
   EXPECT_FALSE(gate.isEnabled());
   EXPECT_FALSE(gate.isSuspended());
   EXPECT_TRUE(gate.checkForward());
@@ -439,7 +438,7 @@ TEST_F(BatteryGateTest, OffDisablesAndLiftsSuspension) {
 
 TEST_F(BatteryGateTest, SetSuspendAndResume) {
   std::string reply = cli(gate, board, "3400 3700");
-  EXPECT_EQ(reply.substr(0, 3), "OK ");
+  EXPECT_EQ(reply, "OK");
   EXPECT_TRUE(gate.isEnabled());
   EXPECT_EQ(gate.getSuspendMilliVolts(), 3400);
   EXPECT_EQ(gate.getResumeMilliVolts(), 3700);
@@ -461,7 +460,7 @@ TEST_F(BatteryGateTest, RejectsResumeNotGreaterThanSuspend) {
 // the range that derived value leaves the accepted band: it must be refused, not
 // clamped, and a previously configured gate must survive the refusal.
 TEST_F(BatteryGateTest, ImplicitResumeRefusesInsteadOfClamping) {
-  EXPECT_EQ(cli(gate, board, "9800"), "OK - gate on; suspend <9800mV; resume >=10000mV");
+  EXPECT_EQ(cli(gate, board, "9800"), "OK");
   EXPECT_EQ(gate.getSuspendMilliVolts(), 9800);
   EXPECT_EQ(gate.getResumeMilliVolts(), 10000);
 
@@ -475,7 +474,7 @@ TEST_F(BatteryGateTest, ImplicitResumeRefusesInsteadOfClamping) {
   EXPECT_TRUE(gate.isEnabled());
 
   // ... and an explicit resume in range is still accepted
-  EXPECT_EQ(cli(gate, board, "9900 10000").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(gate, board, "9900 10000"), "OK");
   EXPECT_EQ(gate.getSuspendMilliVolts(), 9900);
 }
 
@@ -568,7 +567,7 @@ TEST_F(BatteryGateTest, ReArmingThresholdsRestartsRecoveryDebounce) {
   sampleNext();                    // qualifying under the old thresholds
   sampleNext();
   ASSERT_TRUE(gate.isSuspended());
-  EXPECT_EQ(cli(gate, board, "1000 2000").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(gate, board, "1000 2000"), "OK");
   EXPECT_TRUE(gate.isSuspended());
   gate.loop(&fs, board);           // immediate sample starts a new streak
   EXPECT_TRUE(gate.isSuspended());
@@ -649,7 +648,7 @@ TEST_F(BatteryGateTest, SecondSaveKeepsThePreviousRecordAsBackup) {
   g_mock_millis = CFG_SAVE_DELAY_MS;
   gate.loop(&fs, board);
 
-  EXPECT_EQ(cli(gate, board, "3500 3800").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(gate, board, "3500 3800"), "OK");
   gate.markDirty();
   g_mock_millis += CFG_SAVE_DELAY_MS;
   gate.loop(&fs, board);
@@ -672,7 +671,7 @@ TEST_F(BatteryGateTest, RecoveryFromBackupSchedulesARepairSave) {
   gate.setThresholds(3400, 3700);
   g_mock_millis = CFG_SAVE_DELAY_MS;
   gate.loop(&fs, board);
-  EXPECT_EQ(cli(gate, board, "3500 3800").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(gate, board, "3500 3800"), "OK");
   g_mock_millis += CFG_SAVE_DELAY_MS;
   gate.loop(&fs, board);
 
@@ -699,7 +698,7 @@ TEST_F(BatteryGateTest, FailedScratchWriteLeavesTheOldRecordIntact) {
   gate.loop(&fs, board);
   std::vector<uint8_t> original = fs.files[BATT_CFG_FILE];
 
-  EXPECT_EQ(cli(gate, board, "3500 3800").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(gate, board, "3500 3800"), "OK");
   NativeFS broken;
   broken.files[BATT_CFG_FILE] = original;
   broken.fail_write = true;

@@ -304,17 +304,18 @@ TEST(RxPowerSaving, ManualTimingsAreNotRetuned) {
   EXPECT_EQ(sleep_us, 23456U);
 }
 
-TEST(RxPowerSavingCLI, AppliesNamedAndManualProfiles) {
+TEST(RxPowerSavingCLI, AppliesPresetAndManualProfiles) {
   RxPowerSavingConfig config;
   FakeRxPowerSavingControl control;
   char reply[192];
 
-  ASSERT_TRUE(RXPowerSavingCLI::set("conservative", 10, 250.0f, &config, &control,
+  ASSERT_TRUE(RXPowerSavingCLI::set("on", 10, 250.0f, &config, &control,
                                     reply, sizeof(reply)));
   EXPECT_EQ(config.level, 3);
   EXPECT_EQ(config.preamble, 16);
+  EXPECT_EQ(std::string(reply), "OK");
 
-  ASSERT_TRUE(RXPowerSavingCLI::set("balanced", 10, 250.0f, &config, &control,
+  ASSERT_TRUE(RXPowerSavingCLI::set("level 6 preamble 16", 10, 250.0f, &config, &control,
                                     reply, sizeof(reply)));
   EXPECT_TRUE(control.set_called);
   EXPECT_TRUE(control.requested_enabled);
@@ -363,14 +364,14 @@ TEST(RxPowerSavingCLI, DoesNotPersistRejectedOrInvalidChanges) {
                                      reply, sizeof(reply)));
   EXPECT_EQ(config.enabled, original.enabled);
   EXPECT_EQ(config.level, original.level);
-  EXPECT_STREQ(reply, "ERROR: level range is 1-10 (or max|overdrive|riskyWorkingMax); preamble is 16 or 32");
+  EXPECT_STREQ(reply, "Err - value");
 
   control.accept = false;
-  EXPECT_FALSE(RXPowerSavingCLI::set("balanced", 10, 250.0f, &config, &control,
+  EXPECT_FALSE(RXPowerSavingCLI::set("level 6 preamble 16", 10, 250.0f, &config, &control,
                                      reply, sizeof(reply)));
   EXPECT_EQ(config.enabled, original.enabled);
   EXPECT_EQ(config.level, original.level);
-  EXPECT_STREQ(reply, "ERROR: RX powersaving unsupported");
+  EXPECT_STREQ(reply, "Err - unsupported");
 }
 
 TEST(RxPowerSavingCLI, RejectsValuesBeforeNarrowingOrOverflow) {
@@ -427,29 +428,24 @@ TEST(RxPowerSavingCLI, FormatsDesiredAndEffectiveStateSeparately) {
   control.status = {true, false, -706, 2, 0, 0};
   char reply[192];
 
-  RXPowerSavingCLI::get(&config, &control, 10, 250.0f, reply, sizeof(reply));
+  RXPowerSavingCLI::get(&config, &control, reply, sizeof(reply));
 
   EXPECT_NE(std::strstr(reply, "desired=on,effective=continuous,supported=yes"), nullptr);
   EXPECT_NE(std::strstr(reply, "err=-706,fail=2"), nullptr);
   EXPECT_EQ(std::strstr(reply, "erx="), nullptr);   // nothing armed, nothing to report
 }
 
-TEST(RxPowerSavingCLI, ReportsClampedPeriodsOnlyWhenTheyDiffer) {
+TEST(RxPowerSavingCLI, GetOmitsDerivedFieldsFromTheCompactReport) {
   RxPowerSavingConfig config;
   config.enabled = 1;
   FakeRxPowerSavingControl control;
   char reply[192];
 
-  // driver armed exactly what was asked for -> no extra fields
-  control.status = {true, true, 0, 0, config.rx_us, config.sleep_us};
-  RXPowerSavingCLI::get(&config, &control, 10, 250.0f, reply, sizeof(reply));
+  control.status = {true, true, 0, 0, config.rx_us + 4000, config.sleep_us};
+  RXPowerSavingCLI::get(&config, &control, reply, sizeof(reply));
   EXPECT_NE(std::strstr(reply, "effective=armed"), nullptr);
   EXPECT_EQ(std::strstr(reply, "erx="), nullptr);
-
-  // driver had to stretch the RX window -> surface the real values
-  control.status = {true, true, 0, 0, config.rx_us + 4000, config.sleep_us};
-  RXPowerSavingCLI::get(&config, &control, 10, 250.0f, reply, sizeof(reply));
-  EXPECT_NE(std::strstr(reply, "erx=69625,eslp=60000"), nullptr);
+  EXPECT_EQ(std::strstr(reply, "catch="), nullptr);
 }
 
 TEST(RxPowerSavingCLI, GetDoesNotMutateStoredConfig) {
@@ -459,7 +455,7 @@ TEST(RxPowerSavingCLI, GetDoesNotMutateStoredConfig) {
   FakeRxPowerSavingControl control;
   char reply[192];
 
-  RXPowerSavingCLI::get(&config, &control, 10, 250.0f, reply, sizeof(reply));
+  RXPowerSavingCLI::get(&config, &control, reply, sizeof(reply));
 
   EXPECT_EQ(config.rx_us, 0U);
   EXPECT_EQ(config.sleep_us, 999U);
@@ -562,11 +558,10 @@ TEST(RxPowerSavingCLI, ReportsWhenNoLevelCanDutyCycleAtThisRadioSetting) {
   char reply[160];
 
   // SF6/BW250 with the P16 profile: nothing between the arming floor and the
-  // capture budget, so the level must be refused with a message that names the
-  // real reason instead of blaming the level range.
+  // capture budget, so the level must be refused.
   EXPECT_FALSE(RXPowerSavingCLI::set("level 5 preamble 16", 6, 250.0f, &config, &control,
                                      reply, sizeof(reply)));
-  EXPECT_NE(strstr(reply, "SF/BW"), nullptr);
+  EXPECT_STREQ(reply, "Err - value");
   EXPECT_TRUE(control.set_called);
   EXPECT_FALSE(control.requested_enabled);
   EXPECT_EQ(config.enabled, 0);
@@ -677,21 +672,19 @@ TEST(RxPowerSaving, CalculatorLeavesChipSpecificTickAdjustmentsToTheWrapper) {
   EXPECT_EQ((rx_us * 8) / 125, 640u);
 }
 
-TEST(RxPowerSavingCLI, OverdriveAndMaxPresetsSelectTheRightLevels) {
+TEST(RxPowerSavingCLI, LevelGrammarSelectsGuardedAndOverdriveProfiles) {
   RxPowerSavingConfig config;
   FakeRxPowerSavingControl control;
   char reply[160];
 
-  // `max` is the top of the guarded scale, and like every named preset it
-  // assumes a 16-symbol sender, so at SF<=8 it is deliberately less economical
-  // than `level 8`, which follows the SF onto the 32-symbol profile.
-  ASSERT_TRUE(RXPowerSavingCLI::set("max", 8, 62.5f, &config, &control,
+  // explicit preamble pins the profile; level 8 without preamble follows SF
+  ASSERT_TRUE(RXPowerSavingCLI::set("level 8 preamble 16", 8, 62.5f, &config, &control,
                                     reply, sizeof(reply)));
   EXPECT_EQ(config.level, RX_POWERSAVING_MAX_LEVEL);
   EXPECT_EQ(config.level, 8);
   EXPECT_EQ(rxPowerSavingLevelCatch(config.level, 16), RX_POWERSAVING_MIN_CATCH_SYMBOLS);
   EXPECT_EQ(config.preamble, 16);
-  EXPECT_EQ(strstr(reply, "overdrive"), nullptr);
+  EXPECT_EQ(std::string(reply), "OK");
   const uint32_t max_rx = config.rx_us;
   const uint32_t max_sleep = config.sleep_us;
 
@@ -701,38 +694,29 @@ TEST(RxPowerSavingCLI, OverdriveAndMaxPresetsSelectTheRightLevels) {
   EXPECT_LT((double)config.rx_us / (config.rx_us + config.sleep_us),
             (double)max_rx / (max_rx + max_sleep));
 
-  // `overdrive` is one step past it, on the same worst-case preamble.
-  ASSERT_TRUE(RXPowerSavingCLI::set("overdrive", 8, 62.5f, &config, &control,
+  ASSERT_TRUE(RXPowerSavingCLI::set("level 9 preamble 16", 8, 62.5f, &config, &control,
                                     reply, sizeof(reply)));
   EXPECT_EQ(config.level, RX_POWERSAVING_OVERDRIVE_LEVEL);
   EXPECT_EQ(config.preamble, 16);
-  EXPECT_NE(strstr(reply, "overdrive"), nullptr);
   EXPECT_LT(config.rx_us, max_rx);        // and really does listen less
 
   control.status.supported = true;
   control.status.armed = true;
-  RXPowerSavingCLI::get(&config, &control, 10, 250.0f, reply, sizeof(reply));
+  RXPowerSavingCLI::get(&config, &control, reply, sizeof(reply));
   EXPECT_NE(strstr(reply, "(overdrive)"), nullptr);
 
-  // Both names take an explicit preamble, which is how the 32-symbol profile
-  // is reached without giving up the preset.
-  ASSERT_TRUE(RXPowerSavingCLI::set("overdrive preamble 32", 8, 62.5f, &config,
-                                    &control, reply, sizeof(reply)));
+  ASSERT_TRUE(RXPowerSavingCLI::set("level 9 preamble 32", 8, 62.5f, &config, &control,
+                                    reply, sizeof(reply)));
   EXPECT_EQ(config.level, RX_POWERSAVING_OVERDRIVE_LEVEL);
   EXPECT_EQ(config.preamble, 32);
-  ASSERT_TRUE(RXPowerSavingCLI::set("max preamble 32", 8, 62.5f, &config,
-                                    &control, reply, sizeof(reply)));
-  EXPECT_EQ(config.level, RX_POWERSAVING_MAX_LEVEL);
-  EXPECT_EQ(config.preamble, 32);
 
-  EXPECT_FALSE(RXPowerSavingCLI::set("overdrive preamble 24", 8, 62.5f, &config,
+  EXPECT_FALSE(RXPowerSavingCLI::set("level 9 preamble 24", 8, 62.5f, &config,
                                      &control, reply, sizeof(reply)));
-  EXPECT_FALSE(RXPowerSavingCLI::set("max preamble", 8, 62.5f, &config,
+  EXPECT_FALSE(RXPowerSavingCLI::set("level 8 preamble", 8, 62.5f, &config,
                                      &control, reply, sizeof(reply)));
   EXPECT_FALSE(RXPowerSavingCLI::set("level 11", 8, 62.5f, &config, &control,
                                      reply, sizeof(reply)));
 }
-
 TEST(RxPowerSaving, RiskyWorkingMaxIsTheMeasuredEdgeAndCostsDelivery) {
   // The bench walked the profile past level 10 until delivery came back:
   // virtual 11.0 for P32, 10.25 for P16. Both put the sleep beyond the capture
@@ -769,31 +753,30 @@ TEST(RxPowerSaving, RiskyWorkingMaxIsTheMeasuredEdgeAndCostsDelivery) {
   EXPECT_FALSE(isRxPowerSavingUnguardedLevel(RX_POWERSAVING_MAX_LEVEL));
 }
 
-TEST(RxPowerSavingCLI, RiskyWorkingMaxUsesOneNameEverywhere) {
+TEST(RxPowerSavingCLI, RiskyLevelIsTaggedInGetReport) {
   RxPowerSavingConfig config;
   FakeRxPowerSavingControl control;
   char reply[160];
 
-  ASSERT_TRUE(RXPowerSavingCLI::set("riskyWorkingMax", 8, 62.5f, &config,
+  ASSERT_TRUE(RXPowerSavingCLI::set("level 10 preamble 16", 8, 62.5f, &config,
                                     &control, reply, sizeof(reply)));
   EXPECT_EQ(config.level, RX_POWERSAVING_RISKY_WORKING_MAX_LEVEL);
   EXPECT_EQ(config.preamble, 16);
-  EXPECT_NE(strstr(reply, "(riskyWorkingMax)"), nullptr);
+  EXPECT_EQ(std::string(reply), "OK");
 
-  ASSERT_TRUE(RXPowerSavingCLI::set("riskyWorkingMax preamble 32", 8, 62.5f,
+  ASSERT_TRUE(RXPowerSavingCLI::set("level 10 preamble 32", 8, 62.5f,
                                     &config, &control, reply, sizeof(reply)));
   EXPECT_EQ(config.preamble, 32);
 
   control.status.supported = true;
   control.status.armed = true;
-  RXPowerSavingCLI::get(&config, &control, 10, 250.0f, reply, sizeof(reply));
+  RXPowerSavingCLI::get(&config, &control, reply, sizeof(reply));
   EXPECT_NE(strstr(reply, "(riskyWorkingMax)"), nullptr);
 
-  // The name remains case-sensitive and has no shortcut.
-  EXPECT_FALSE(RXPowerSavingCLI::set("riskyworkingmax", 8, 62.5f, &config, &control,
+  // The old named command is gone.
+  EXPECT_FALSE(RXPowerSavingCLI::set("riskyWorkingMax", 8, 62.5f, &config, &control,
                                      reply, sizeof(reply)));
 }
-
 // The whole point of the scale: level N means "a sender's preamble may be N
 // symbols shorter than this profile assumes and still be caught". That has to
 // hold on every SF, bandwidth and profile, because being dimensionless is the
@@ -921,12 +904,12 @@ TEST(RxPowerSaving, DiagnosticRetainsIntentStateAndErrorForExtremeInputs) {
   FakeRxPowerSavingControl control;control.status.last_error=-10001;control.status.arm_failures=UINT32_MAX;
   char reply[160];
   for(float bw:{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN(),1.0e30f,62.5f}) {
-    RXPowerSavingCLI::get(&config,&control,8,bw,reply,sizeof(reply));
+    RXPowerSavingCLI::get(&config,&control,reply,sizeof(reply));
     EXPECT_NE(nullptr,strstr(reply,"desired=on"));EXPECT_NE(nullptr,strstr(reply,"effective=continuous"));
     EXPECT_NE(nullptr,strstr(reply,"err=-10001"));EXPECT_NE(nullptr,strstr(reply,"fail=4294967295"));
   }
   config.level=6;
-  RXPowerSavingCLI::get(&config,&control,8,1.0e30f,reply,sizeof(reply));
+  RXPowerSavingCLI::get(&config,&control,reply,sizeof(reply));
   EXPECT_EQ(nullptr,strstr(reply,"catch="));
 }
 

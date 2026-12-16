@@ -186,10 +186,10 @@ value is allowed; the median is then the upper-middle value.
 
 ```
 > clock mesh slots 9 6
-OK - mesh clock slots 9/6
+OK
 
 > clock mesh tolerance 300 120
-OK - mesh clock tolerance 300/120
+OK
 ```
 
 Like the other fork CLIs (`filter`, `battery`, `fleet`), the command is refused
@@ -247,13 +247,13 @@ even while sync is off.
 off mode=mesh src=none slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:02:00Z
 
 > clock mesh on
-OK - mesh clock sync on
+OK
 
 > clock mesh
 on mode=mesh src=mesh samples=12/33 last=idle slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z
 
 > clock mesh slots 15 10
-OK - mesh clock slots 15/10
+OK
 
 > clock mesh
 on mode=mesh src=mesh samples=12/15 last=idle slots=10/15 tol=60/60 timeout=72h now=2026-11-01T14:06:00Z
@@ -266,13 +266,13 @@ on mode=mesh src=mesh samples=0/15 last=set(+31536000s) slots=10/15 tol=60/60 ti
 median=+31536000s range=+31536000s/+31536000s inliers=15
 
 > clock mesh mode auto
-OK - mesh clock mode auto
+OK
 
 > clock mesh trusted add 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
-OK - mesh clock trusted added
+OK
 
 > clock mesh timeout 36
-OK - mesh clock timeout 36h
+OK
 
 > clock mesh
 on mode=auto src=trusted samples=18/33 last=in-sync(4s) slots=22/33 tol=60/60 timeout=36h now=2026-12-05T12:00:00Z

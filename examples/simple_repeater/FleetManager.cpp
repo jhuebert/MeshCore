@@ -700,8 +700,9 @@ static void fleetStatus(FleetManager& fleet, char* reply) {
 
 static void fleetTagCLI(FleetManager& fleet, CliCursor& args, char* reply) {
   char* sub = args.next();
-  if (sub == NULL || strcmp(sub, "list") == 0) {
-    if (sub != NULL && !args.noExtra(reply, cliErrUsage)) return;
+  CliVerb verb = cliVerbId(sub);
+  if (sub == NULL || verb == CLI_VERB_LIST) {
+    if (sub != NULL && !args.noExtra(reply)) return;
     if (fleet.getTagCount() == 0) {
       strcpy(reply, "tags: (none) - broadcast scripts only");
       return;
@@ -711,9 +712,9 @@ static void fleetTagCLI(FleetManager& fleet, CliCursor& args, char* reply) {
     for (int i = 0; i < fleet.getTagCount(); i++) {
       buf.add(" %s", fleet.getTag(i));
     }
-  } else if (strcmp(sub, "add") == 0) {
+  } else if (verb == CLI_VERB_ADD) {
     char* tag = args.next();
-    if (tag == NULL || !args.noExtra(reply, cliErrUsage)) {
+    if (tag == NULL || !args.noExtra(reply)) {
       strcpy(reply, cliErrUsage);
       return;
     }
@@ -721,29 +722,25 @@ static void fleetTagCLI(FleetManager& fleet, CliCursor& args, char* reply) {
       strcpy(reply, cliErrName);
       return;
     }
-    if (fleet.hasTag(tag)) {   // duplicate: no-op success
-      snprintf(reply, CLI_REPLY_MAX, "OK - tag %s already set (%d/%d)",
-               tag, fleet.getTagCount(), FLEET_MAX_TAGS);
-      return;
+    if (!fleet.hasTag(tag)) {   // duplicate is a no-op success
+      if (!fleet.addTag(tag)) {   // cap reached (charset was validated above)
+        strcpy(reply, cliErrFull);
+        return;
+      }
     }
-    if (!fleet.addTag(tag)) {   // cap reached (charset was validated above)
-      strcpy(reply, cliErrFull);
-      return;
-    }
-    snprintf(reply, CLI_REPLY_MAX, "OK - tag %s added (%d/%d)",
-             tag, fleet.getTagCount(), FLEET_MAX_TAGS);
-  } else if (strcmp(sub, "del") == 0) {
+    cliReplyOk(reply);
+  } else if (verb == CLI_VERB_DEL) {
     char* tag = args.next();
-    if (tag == NULL || !args.noExtra(reply, cliErrUsage)) {
+    if (tag == NULL || !args.noExtra(reply)) {
       strcpy(reply, cliErrUsage);
       return;
     }
-    if (fleet.delTag(tag)) snprintf(reply, CLI_REPLY_MAX, "OK - tag %s deleted", tag);
+    if (fleet.delTag(tag)) cliReplyOk(reply);
     else strcpy(reply, cliErrNotFound);
-  } else if (strcmp(sub, "clear") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  } else if (verb == CLI_VERB_CLEAR) {
+    if (!args.noExtra(reply)) return;
     fleet.clearTags();
-    strcpy(reply, "OK - tags cleared");
+    cliReplyOk(reply);
   } else {
     strcpy(reply, cliErrUsage);
   }
@@ -751,11 +748,10 @@ static void fleetTagCLI(FleetManager& fleet, CliCursor& args, char* reply) {
 
 static void fleetChanCLI(FleetManager& fleet, CliCursor& args, char* reply) {
   char* sub = args.next();
-  if (sub == NULL) {
-    strcpy(reply, cliErrUsage);
-  } else if (strcmp(sub, "set") == 0) {
+  CliVerb verb = cliVerbId(sub);
+  if (verb == CLI_VERB_SET) {
     char* psk = args.next();
-    if (psk == NULL || !args.noExtra(reply, cliErrUsage)) {
+    if (psk == NULL || !args.noExtra(reply)) {
       strcpy(reply, cliErrUsage);
       return;
     }
@@ -763,24 +759,21 @@ static void fleetChanCLI(FleetManager& fleet, CliCursor& args, char* reply) {
       strcpy(reply, cliErrPsk);
       return;
     }
-    // never echo the psk itself; the hash is what the operator compares
-    // against a companion's channel info
-    snprintf(reply, CLI_REPLY_MAX, "OK - fleet channel set h=%02X (PSK holder = admin)",
-             fleet.getChanHash());
-  } else if (strcmp(sub, "clear") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    cliReplyOk(reply);
+  } else if (verb == CLI_VERB_CLEAR) {
+    if (!args.noExtra(reply)) return;
     fleet.clearChannel();
-    strcpy(reply, "OK - fleet channel cleared");
+    cliReplyOk(reply);
   } else {
     strcpy(reply, cliErrUsage);
   }
 }
 
-// `fleet reply ...` — the !ack jitter window, node-side tuning for dense fleets
+// `fleet reply ...`: the !ack jitter window, node-side tuning for dense fleets
 static void fleetReplyCLI(FleetManager& fleet, CliCursor& args, char* reply) {
   char* tok = args.next();
   if (tok == NULL) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     snprintf(reply, CLI_REPLY_MAX, "reply window %lus",
              (unsigned long)(fleet.getReplyWindowMs() / 1000));
     return;
@@ -790,40 +783,37 @@ static void fleetReplyCLI(FleetManager& fleet, CliCursor& args, char* reply) {
     strcpy(reply, cliErrRange);
     return;
   }
-  if (!args.noExtra(reply, cliErrUsage)) return;
+  if (!args.noExtra(reply)) return;
   fleet.setReplyWindowMs((uint32_t)v * 1000);
-  snprintf(reply, CLI_REPLY_MAX, "OK - reply window %lds", v);
+  cliReplyOk(reply);
 }
 
-// `fleet seen/forget` — the seen-table levers, same replies as the filter's
-// `filter cli` namespace they came from. Hashes stay internal: every lookup
-// and reply names the key string the operator chose.
-static void fleetSeenCLI(FleetManager& fleet, const char* sub, CliCursor& args, char* reply) {
+// `fleet seen/forget`: the seen-table levers. Hashes stay internal: every
+// lookup and reply names the key string the operator chose.
+static void fleetSeenCLI(FleetManager& fleet, bool seen, CliCursor& args, char* reply) {
   auto& s = fleet.getScripts();
-  if (strcmp(sub, "seen") == 0) {
+  if (seen) {
     char* key = args.next();
     if (key == NULL) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
       snprintf(reply, CLI_REPLY_MAX, "seen %d/%d", s.getSeenCount(), FLEET_CLI_SEEN_SIZE);
     } else {
-      if (!args.noExtra(reply, cliErrUsage)) return;
-      if (s.keySeen(key)) snprintf(reply, CLI_REPLY_MAX, "OK - key %s seen", key);
+      if (!args.noExtra(reply)) return;
+      if (s.keySeen(key)) cliReplyOk(reply);
       else strcpy(reply, cliErrNotFound);
     }
-  } else if (strcmp(sub, "forget") == 0) {
+  } else {
     char* key = args.next();
     if (key == NULL) { strcpy(reply, cliErrUsage); return; }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     if (strcmp(key, "all") == 0) {
       s.forgetAll();
-      strcpy(reply, "OK - seen table cleared");
+      cliReplyOk(reply);
     } else if (s.forgetKey(key)) {
-      strcpy(reply, "OK - key forgotten");
+      cliReplyOk(reply);
     } else {
       strcpy(reply, cliErrNotFound);
     }
-  } else {
-    strcpy(reply, cliErrUsage);
   }
 }
 
@@ -835,15 +825,15 @@ void fleetCLI(FleetManager& fleet, const char* command, char* reply) {
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
   CliCursor args(scratch);
   char* cmd = args.next();
-  bool on = false;
+  CliVerb verb = cliVerbId(cmd);
 
-  if (cmd == NULL) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  if (cmd == NULL || verb == CLI_VERB_STATUS) {
+    if (cmd != NULL && !args.noExtra(reply)) return;
     fleetStatus(fleet, reply);
-  } else if (cliOnOff(cmd, on)) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    fleet.setEnabled(on);
-    snprintf(reply, CLI_REPLY_MAX, "OK - fleet %s", on ? "on" : "off");
+  } else if (verb == CLI_VERB_ON || verb == CLI_VERB_OFF) {
+    if (!args.noExtra(reply)) return;
+    fleet.setEnabled(verb == CLI_VERB_ON);
+    cliReplyOk(reply);
   } else if (strcmp(cmd, "chan") == 0) {
     fleetChanCLI(fleet, args, reply);
   } else if (strcmp(cmd, "tag") == 0) {
@@ -851,7 +841,7 @@ void fleetCLI(FleetManager& fleet, const char* command, char* reply) {
   } else if (strcmp(cmd, "reply") == 0) {
     fleetReplyCLI(fleet, args, reply);
   } else if (strcmp(cmd, "seen") == 0 || strcmp(cmd, "forget") == 0) {
-    fleetSeenCLI(fleet, cmd, args, reply);
+    fleetSeenCLI(fleet, strcmp(cmd, "seen") == 0, args, reply);
   } else {
     strcpy(reply, cliErrUsage);
   }

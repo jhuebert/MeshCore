@@ -316,7 +316,9 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
   CliCursor args(scratch);
   char* verb = args.next();
-  if (verb == NULL) {
+  CliVerb v = cliVerbId(verb);
+  if (verb == NULL || v == CLI_VERB_STATUS) {
+    if (verb != NULL && !args.noExtra(reply)) return;
     const char* nm = bot.getName()[0] ? bot.getName() : "(node)";
     char chan[16];
     if (bot.getPskLen()) snprintf(chan, sizeof(chan), "h=%02X", bot.getChanHash());
@@ -326,14 +328,13 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     return;
   }
 
-  bool on = false;
-  if (cliOnOff(verb, on)) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    bot.setEnabled(on);
-    snprintf(reply, CLI_REPLY_MAX, "OK - bot %s", on ? "on" : "off");
+  if (v == CLI_VERB_ON || v == CLI_VERB_OFF) {
+    if (!args.noExtra(reply)) return;
+    bot.setEnabled(v == CLI_VERB_ON);
+    cliReplyOk(reply);
   } else if (strcmp(verb, "name") == 0) {
     char* arg = args.next();
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     if (arg == NULL) {
       bot.setName(NULL);
     } else {
@@ -344,13 +345,13 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       }
       bot.setName(arg);
     }
-    strcpy(reply, "OK - name set");
+    cliReplyOk(reply);
   } else if (strcmp(verb, "chan") == 0) {
     char* arg = args.next();
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     if (arg == NULL || strcmp(arg, "off") == 0) {
       bot.clearChannel();
-      strcpy(reply, "OK - chan cleared");
+      cliReplyOk(reply);
     } else {
       if (arg[0] == '#') {
         size_t n = strlen(arg);
@@ -363,7 +364,7 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
         strcpy(reply, cliErrPsk);
         return;
       }
-      snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
+      cliReplyOk(reply);
     }
   } else {
     strcpy(reply, cliErrUsage);

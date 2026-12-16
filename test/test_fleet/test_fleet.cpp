@@ -1974,7 +1974,7 @@ TEST_F(FleetHooksTest, ReplyStoreFullDropsAndCounts) {
 }
 
 TEST_F(FleetHooksTest, ReplyWindowFromConfig) {
-  ASSERT_EQ(cli(fleet, "reply 90"), "OK - reply window 90s");
+  ASSERT_EQ(cli(fleet, "reply 90"), "OK");
   deliver("!id k1\n!ack\nset a");
   ASSERT_TRUE(pass());
   EXPECT_EQ(env.last_window, (uint32_t)90000);
@@ -2319,10 +2319,10 @@ TEST_F(FleetHooksTest, StatusCountsSkippedLines) {
 }
 
 TEST_F(FleetHooksTest, OnOffReplies) {
-  EXPECT_EQ(cli(fleet, "off"), "OK - fleet off");
+  EXPECT_EQ(cli(fleet, "off"), "OK");
   EXPECT_EQ(cli(fleet, "off junk"), "Err - usage");
   EXPECT_FALSE(fleet.isEnabled());
-  EXPECT_EQ(cli(fleet, "on"), "OK - fleet on");
+  EXPECT_EQ(cli(fleet, "on"), "OK");
   EXPECT_TRUE(fleet.isEnabled());
 }
 
@@ -2330,19 +2330,13 @@ TEST_F(FleetHooksTest, ChanCommands) {
   // bad psk refused, previous kept
   EXPECT_EQ(cli(fleet, "chan set ff"), "Err - psk");
   EXPECT_TRUE(fleet.hasChannel());
-  // a valid set replaces and reports the derived hash, never the psk
-  uint8_t secret[16];
-  cliDecodeHex("ffffffffffffffffffffffffffffffff", 32, secret, sizeof(secret));
-  uint8_t digest[32];
-  mesh::Utils::sha256(digest, sizeof(digest), secret, sizeof(secret));
-  char want[80];
-  snprintf(want, sizeof(want), "OK - fleet channel set h=%02X (PSK holder = admin)", digest[0]);
-  EXPECT_EQ(cli(fleet, "chan set ffffffffffffffffffffffffffffffff"), std::string(want));
+  // a valid set replaces the channel
+  EXPECT_EQ(cli(fleet, "chan set ffffffffffffffffffffffffffffffff"), "OK");
   EXPECT_EQ(cli(fleet, "chan set ffffffffffffffffffffffffffffffff junk"),
             "Err - usage");
   EXPECT_EQ(cli(fleet, "chan"), "Err - usage");
   // cleared: receipt stops, status shows chan -
-  EXPECT_EQ(cli(fleet, "chan clear"), "OK - fleet channel cleared");
+  EXPECT_EQ(cli(fleet, "chan clear"), "OK");
   EXPECT_EQ(cli(fleet, "chan clear junk"), "Err - usage");
   EXPECT_FALSE(fleet.hasChannel());
   std::string r = cli(fleet, "");
@@ -2350,12 +2344,12 @@ TEST_F(FleetHooksTest, ChanCommands) {
 }
 
 TEST_F(FleetHooksTest, TagCommands) {
-  EXPECT_EQ(cli(fleet, "tag add roof"), "OK - tag roof added (2/8)");
-  EXPECT_EQ(cli(fleet, "tag add roof"), "OK - tag roof already set (2/8)");
+  EXPECT_EQ(cli(fleet, "tag add roof"), "OK");
+  EXPECT_EQ(cli(fleet, "tag add roof"), "OK");
   EXPECT_EQ(cli(fleet, "tag add no*wild"),
             "Err - name");
   EXPECT_EQ(cli(fleet, "tag add"), "Err - usage");
-  EXPECT_EQ(cli(fleet, "tag del roof"), "OK - tag roof deleted");
+  EXPECT_EQ(cli(fleet, "tag del roof"), "OK");
   EXPECT_EQ(cli(fleet, "tag del roof"), "Err - not found");
   EXPECT_EQ(cli(fleet, "tag list"), "tags: xiao");
   EXPECT_EQ(cli(fleet, "tag add"), "Err - usage");
@@ -2363,37 +2357,37 @@ TEST_F(FleetHooksTest, TagCommands) {
   EXPECT_EQ(cli(fleet, "tag bogus"), "Err - usage");
   fleet.clearTags();
   EXPECT_EQ(cli(fleet, "tag list"), "tags: (none) - broadcast scripts only");
-  EXPECT_EQ(cli(fleet, "tag clear"), "OK - tags cleared");
+  EXPECT_EQ(cli(fleet, "tag clear"), "OK");
   for (int i = 0; i < FLEET_MAX_TAGS; i++) {
     char cmd[24];
     snprintf(cmd, sizeof(cmd), "tag add t%d", i);
-    ASSERT_EQ(cli(fleet, cmd).substr(0, 3), "OK ");
+    ASSERT_EQ(cli(fleet, cmd), "OK");
   }
   EXPECT_EQ(cli(fleet, "tag add onemore"), "Err - full");
 }
 
 TEST_F(FleetHooksTest, ReplyWindowCommands) {
   EXPECT_EQ(cli(fleet, "reply"), "reply window 15s");
-  EXPECT_EQ(cli(fleet, "reply 90"), "OK - reply window 90s");
+  EXPECT_EQ(cli(fleet, "reply 90"), "OK");
   EXPECT_EQ(fleet.getReplyWindowMs(), (uint32_t)90000);
   EXPECT_EQ(cli(fleet, "reply"), "reply window 90s");
   EXPECT_EQ(cli(fleet, "reply 0"), "Err - range");
   EXPECT_EQ(cli(fleet, "reply 601"), "Err - range");
   EXPECT_EQ(cli(fleet, "reply 90 junk"), "Err - usage");
   EXPECT_EQ(fleet.getReplyWindowMs(), (uint32_t)90000);
-  EXPECT_EQ(cli(fleet, "reply 600"), "OK - reply window 600s");
+  EXPECT_EQ(cli(fleet, "reply 600"), "OK");
 }
 
 TEST_F(FleetHooksTest, SeenForgetCommands) {
   deliver("!id k1\nset a");   // marks the key at enqueue
   EXPECT_EQ(cli(fleet, "seen"), "seen 1/32");
-  EXPECT_EQ(cli(fleet, "seen k1"), "OK - key k1 seen");
+  EXPECT_EQ(cli(fleet, "seen k1"), "OK");
   EXPECT_EQ(cli(fleet, "seen nope"), "Err - not found");
   EXPECT_EQ(cli(fleet, "seen k1 junk"), "Err - usage");
-  EXPECT_EQ(cli(fleet, "forget k1"), "OK - key forgotten");
+  EXPECT_EQ(cli(fleet, "forget k1"), "OK");
   EXPECT_EQ(cli(fleet, "forget k1"), "Err - not found");
   EXPECT_EQ(cli(fleet, "forget"), "Err - usage");
-  EXPECT_EQ(cli(fleet, "forget all"), "OK - seen table cleared");
+  EXPECT_EQ(cli(fleet, "forget all"), "OK");
 }
 
 TEST_F(FleetHooksTest, UsageLines) {

@@ -291,7 +291,7 @@ There is no `mqtt3`.
 
 | Command | Effect |
 |---|---|
-| `set mqtt.iata <code>` | 3 letters/digits, auto-uppercased; `XXX` reserved: `OK - MQTT setting saved` |
+| `set mqtt.iata <code>` | 3 letters/digits, auto-uppercased; `XXX` reserved: `OK` |
 | `set mqtt.origin <name>` | Human name for status messages; empty follows the node name |
 | `set mqtt.ntp <hostname>` | NTP server; `none` restores `pool.ntp.org` |
 | `set mqtt.interval <1-60>` | Status interval in minutes: `Err - range` otherwise |
@@ -301,7 +301,7 @@ There is no `mqtt3`.
 | `set mqtt.raw on\|off` | Raw-frame publish switch |
 | `set mqtt.tx off\|on\|advert` | Own-transmission uplink: `Err - value` otherwise |
 | `get mqtt.status` | Combined dashboard (see [Status](#reading-get-mqttstatus)) |
-| `mqtt recover` | Drop and rejoin the Wi-Fi station, then reconnect both slots: `OK - Wi-Fi reset requested` |
+| `mqtt recover` | Drop and rejoin the Wi-Fi station, then reconnect both slots: `OK` |
 | `get mqtt.iata` / `mqtt.origin` / `mqtt.ntp` | Current shared values |
 | `get mqtt.interval` | Minutes |
 | `get mqtt.rx` / `mqtt.status.enabled` / `mqtt.packets` / `mqtt.raw` / `mqtt.tx` | `on`/`off`, or `off`/`on`/`advert` for tx |
@@ -310,7 +310,7 @@ There is no `mqtt3`.
 
 | Command | Effect |
 |---|---|
-| `set mqttN.enabled on\|off` | Enable/disable the slot: `OK - MQTT1 enabled` |
+| `set mqttN.enabled on\|off` | Enable/disable the slot: `OK` |
 | `set mqttN.server <host-or-URL>` | Broker address; empty clears: `Err - value` |
 | `set mqttN.port <1-65535>` | Port: `Err - range` otherwise |
 | `set mqttN.username <user>` / `password <pass>` | Password auth (audience must be empty) |

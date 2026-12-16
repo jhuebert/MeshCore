@@ -107,10 +107,9 @@ inline std::string cli(FilterRules& filter, const char* command) {
   return std::string(buf.reply());
 }
 
-// Run a CLI command expected to succeed (reply begins "OK ").
+// Run a CLI command expected to succeed.
 inline void expectOk(FilterRules& filter, const char* command) {
-  std::string reply = cli(filter, command);
-  ASSERT_EQ(reply.substr(0, 3), "OK ") << command;
+  ASSERT_EQ(cli(filter, command), "OK") << command;
 }
 
 // Shared fixture: fresh filter with the persisted Public channel provisioned

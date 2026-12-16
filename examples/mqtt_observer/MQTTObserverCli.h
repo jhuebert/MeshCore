@@ -3,9 +3,9 @@
 // MQTTObserverCli.h — the observer's CLI command handling, separated from the
 // radio, the Wi-Fi stack and the MQTT client so it can be host-tested.
 //
-// The commands are the observer's user-facing surface (see MQTT_OBSERVER.md):
-// every reply string here is API. The unit owns the config and the facts the
-// device reports; the observer fills the facts in and applies the changes.
+// The commands and replies are documented in MQTT_OBSERVER.md. The unit owns
+// the config and the facts the device reports; the observer fills the facts in
+// and applies the changes.
 
 #include <stdint.h>
 #include <stddef.h>

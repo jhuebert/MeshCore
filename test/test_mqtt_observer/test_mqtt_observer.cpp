@@ -41,7 +41,7 @@ struct ObserverCliTest : public ::testing::Test {
 
 TEST_F(ObserverCliTest, SharedSettersAnswerAndStore) {
   EXPECT_TRUE(run("set mqtt.iata sea"));
-  EXPECT_EQ(said(), "OK - MQTT setting saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_STREQ(config.iata, "SEA");   // auto-uppercased
   EXPECT_TRUE(changed);
 
@@ -77,19 +77,19 @@ TEST_F(ObserverCliTest, SharedSettersRefuseBadValues) {
 
 TEST_F(ObserverCliTest, PerBrokerSettersAnswerAndStore) {
   EXPECT_TRUE(run("set mqtt1.enabled on"));
-  EXPECT_EQ(said(), "OK - MQTT1 enabled");
+  EXPECT_EQ(said(), "OK");
   EXPECT_EQ(config.brokers[0].enabled, 1);
 
   EXPECT_TRUE(run("set mqtt1.server wss://broker.example:443/mqtt"));
-  EXPECT_EQ(said(), "OK - MQTT1 setting saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_STREQ(config.brokers[0].server, "wss://broker.example:443/mqtt");
 
   EXPECT_TRUE(run("set mqtt1.port 8883"));
-  EXPECT_EQ(said(), "OK - MQTT1 port saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_EQ(config.brokers[0].port, 8883);
 
   EXPECT_TRUE(run("set mqtt1.password hunter2"));
-  EXPECT_EQ(said(), "OK - credential saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_STREQ(config.brokers[0].password, "hunter2");
 
   EXPECT_TRUE(run("set mqtt1.audience mqtt.example"));
@@ -110,7 +110,7 @@ TEST_F(ObserverCliTest, PerBrokerSettersRefuseBadValues) {
 
 TEST_F(ObserverCliTest, TopicTemplateRefusesUnknownPlaceholders) {
   EXPECT_TRUE(run("set mqtt1.topic meshcore/{iata}/{device}/{type}"));
-  EXPECT_EQ(said(), "OK - MQTT1 setting saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_STREQ(config.brokers[0].topic, "meshcore/{iata}/{device}/{type}");
 
   // a typo would publish the whole feed to a topic nobody reads
@@ -122,13 +122,13 @@ TEST_F(ObserverCliTest, TopicTemplateRefusesUnknownPlaceholders) {
 
 TEST_F(ObserverCliTest, WifiSettersAndGetters) {
   EXPECT_TRUE(run("set wifi.ssid mesh-net"));
-  EXPECT_EQ(said(), "OK - WiFi SSID saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_STREQ(config.wifi_ssid, "mesh-net");
   EXPECT_TRUE(run("set wifi.pwd secret"));
-  EXPECT_EQ(said(), "OK - credential saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_STREQ(config.wifi_password, "secret");
   EXPECT_TRUE(run("set wifi.powersave max"));
-  EXPECT_EQ(said(), "OK - WiFi power save saved");
+  EXPECT_EQ(said(), "OK");
   EXPECT_EQ(config.wifi_power_save, 2);
   EXPECT_TRUE(run("set wifi.powersave sometimes"));
   EXPECT_EQ(said(), "Err - value");

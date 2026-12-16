@@ -252,34 +252,34 @@ void onlineOtaCLI(OnlineOtaCore& core, const char* sub, char* reply) {
   char* cmd = args.next();
 
   if (cmd == nullptr || strcmp(cmd, "net") == 0) {
-    if (cmd != nullptr && !args.noExtra(reply, cliErrUsage)) return;
+    if (cmd != nullptr && !args.noExtra(reply)) return;
     core.formatNet(reply, CLI_REPLY_MAX);
     return;
   }
   if (strcmp(cmd, "fetch") == 0) {
-    char* verb = args.next();
-    if (verb == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage); return; }
+    char* verb = args.nextChecked(reply);
+    if (verb == nullptr) return;
     if (strcmp(verb, "ver") == 0) {
-      char* value = args.next();
-      if (value == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage); return; }
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      char* value = args.nextChecked(reply);
+      if (value == nullptr) return;
+      if (!args.noExtra(reply)) return;
       core.setVersion(value, reply);
       return;
     }
     if (strcmp(verb, "sha") == 0) {
-      char* value = args.next();
-      if (value == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage); return; }
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      char* value = args.nextChecked(reply);
+      if (value == nullptr) return;
+      if (!args.noExtra(reply)) return;
       core.setSha(value, reply);
       return;
     }
     if (strcmp(verb, "start") == 0) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
       core.start(reply);
       return;
     }
   }
-  snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage);
+  strcpy(reply, cliErrUsage);
 }
 
 #endif // OTA_HAS_ONLINE_FETCH
