@@ -756,10 +756,10 @@ public:
 #endif  // NRF52_OTA_QSPI
 #endif  // NRF52 shared helpers
 
-// Long read-only scans can run from the AsyncTCP task serving WiFi ops.
-// Reset its task watchdog and let the idle task run so a large image cannot
-// trip the 5 s TWDT.
-static void otaServiceWatchdog() {
+// Long OTA work can run from the AsyncTCP task serving WiFi ops. Reset the
+// calling task's watchdog when it is subscribed and let the idle task run so a
+// large image cannot trip the 5 s TWDT.
+void otaServiceWatchdog() {
 #if defined(ESP32) && defined(ARDUINO)
   if (esp_task_wdt_status(nullptr) != ESP_OK) return;
   (void)esp_task_wdt_reset();
@@ -1785,8 +1785,8 @@ void OtaUpdate::applyStreamChunk(const uint8_t* body, uint16_t body_len) {
 
 void OtaUpdate::applyStreamBlock(const uint8_t* plain, uint32_t len) {
   uint32_t at = 0;
+  uint32_t next_service = _written + 64u * 1024u;
   while (at < len) {
-    otaServiceWatchdog();
     if (_state != State::Staging) return;  // a token aborted the apply
     const uint8_t tok = plain[at];
     if (tok == OTA_TOK_COPY) {
@@ -1814,6 +1814,10 @@ void OtaUpdate::applyStreamBlock(const uint8_t* plain, uint32_t len) {
     } else {
       abortStaging(OTA_ERR_BOUNDS);  // unknown token in the stream
       return;
+    }
+    if (_written >= next_service) {
+      otaServiceWatchdog();
+      next_service = _written + 64u * 1024u;
     }
   }
 }
