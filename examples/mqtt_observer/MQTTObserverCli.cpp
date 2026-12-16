@@ -23,9 +23,10 @@ bool setString(char* destination, size_t capacity, const char* value) {
 }
 
 bool parseToggle(const char* value, uint8_t& enabled) {
-  if (strcmp(value, "on") == 0) { enabled = 1; return true; }
-  if (strcmp(value, "off") == 0) { enabled = 0; return true; }
-  return false;
+  bool on = false;
+  if (!cliOnOff(value, on)) return false;
+  enabled = on ? 1 : 0;
+  return true;
 }
 
 // The broker slot a command names, and the property after it.
@@ -135,9 +136,9 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
       config.status_interval_minutes = static_cast<uint8_t>(minutes);
     } else if (strcmp(common_property, "tx") == 0) {
       uint8_t mode;
-      if (strcmp(common_value, "off") == 0) mode = 0;
-      else if (strcmp(common_value, "on") == 0) mode = 1;
-      else if (strcmp(common_value, "advert") == 0) mode = 2;
+      bool on = false;
+      if (strcmp(common_value, "advert") == 0) mode = 2;
+      else if (cliOnOff(common_value, on)) mode = on ? 1 : 0;
       else {
         snprintf(reply, CLI_REPLY_MAX, "Err - tx must be off, on, or advert");
         return true;

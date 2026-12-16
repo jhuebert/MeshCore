@@ -1799,20 +1799,20 @@ TEST_F(FilterTest, ExtraTokensAreRejectedBeforeAnythingChanges) {
   ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
   struct Case { const char* cmd; const char* usage; };
   const Case cases[] = {
-    { "on junk",          "Err - usage: on" },
-    { "off junk",         "Err - usage: off" },
-    { "list junk",        "Err - usage: list [<start-idx>]" },
-    { "clear junk",       "Err - usage: clear" },
-    { "get 0 junk",       "Err - usage: get <idx>" },
-    { "enable 0 junk",    "Err - usage: enable|disable <idx>" },
-    { "del 0 junk",       "Err - usage: del <idx>" },
-    { "move 0 1 junk",    "Err - usage: move <from> <to>" },
-    { "ratelimit advert 48 junk", "Err - usage: ratelimit advert <hours>" },
-    { "ratelimit clear junk",     "Err - usage: ratelimit clear" },
-    { "stats junk",       "Err - usage: stats [reset]" },
-    { "chan list 0 junk", "Err - usage: chan list [<start-idx>]" },
-    { "chan add #x 00112233445566778899aabbccddeeff junk", "Err - usage: filter chan add <name> [<psk-hex>]" },
-    { "chan del Public junk",     "Err - usage: filter chan del <name>" },
+    { "on junk",          "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "off junk",         "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "list junk",        "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "clear junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "get 0 junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "enable 0 junk",    "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "del 0 junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "move 0 1 junk",    "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "ratelimit advert 48 junk", "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "ratelimit clear junk",     "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "stats junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "chan list 0 junk", "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "chan add #x 00112233445566778899aabbccddeeff junk", "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "chan del Public junk",     "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
   };
   for (const auto& c : cases) {
     EXPECT_EQ(cli(filter, c.cmd), c.usage) << c.cmd;
@@ -1841,11 +1841,11 @@ TEST_F(FilterTest, RejectedChanTailsLeaveTheStoreUntouched) {
   // a trailing word on a channel command is a typo, not something to ignore: the
   // channel must neither be added nor deleted
   EXPECT_EQ(cli(filter, "chan add #new 00112233445566778899aabbccddeeff junk"),
-            "Err - usage: filter chan add <name> [<psk-hex>]");
+            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
   EXPECT_EQ(filter.findChannel("#new"), nullptr);
   ASSERT_NE(filter.findChannel("Public"), nullptr);
 
-  EXPECT_EQ(cli(filter, "chan del Public junk"), "Err - usage: filter chan del <name>");
+  EXPECT_EQ(cli(filter, "chan del Public junk"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
   ASSERT_NE(filter.findChannel("Public"), nullptr);
   EXPECT_EQ(filter.getNumChannels(), 1);
 
@@ -4368,7 +4368,7 @@ TEST_F(FilterTest, RuleIdxRejectsNegativeHexAndHuge) {
 
 TEST_F(FilterTest, ChanAddRejectsBareHash) {
   EXPECT_EQ(cli(filter, "chan add #"), "Err - empty chan name");
-  EXPECT_EQ(cli(filter, "chan add"), "Err - usage: filter chan add <name> [<psk-hex>]");
+  EXPECT_EQ(cli(filter, "chan add"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
 }
 
 // ---------------------------------------------------------------- rule bookkeeping
@@ -4414,7 +4414,7 @@ TEST_F(FilterTest, ListRejectsBadStart) {
   EXPECT_EQ(cli(filter, "list 1"), "Err - start index 1 is past the last rule (0)");
   EXPECT_EQ(cli(filter, "list 99").substr(0, 5), "Err -");   // past the rule capacity
   EXPECT_EQ(cli(filter, "list -1").substr(0, 5), "Err -");
-  EXPECT_EQ(cli(filter, "list junk"), "Err - usage: list [<start-idx>]");
+  EXPECT_EQ(cli(filter, "list junk"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
 }
 
 TEST_F(FilterTest, ListOmitsEnabledAndShowsDisabled) {
@@ -4516,7 +4516,7 @@ TEST_F(FilterTest, ChanAddNamedRequiresPsk) {
 
 TEST_F(FilterTest, ChanAddErrors) {
   EXPECT_EQ(cli(filter, "chan"), cli(filter, "chan list"));   // bare = list
-  EXPECT_EQ(cli(filter, "chan add"), "Err - usage: filter chan add <name> [<psk-hex>]");
+  EXPECT_EQ(cli(filter, "chan add"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
   EXPECT_EQ(cli(filter, "chan add Public"), "Err - channel exists");
   EXPECT_EQ(cli(filter, "chan add #x deadbeef"), "Err - psk must be 32 or 64 hex chars");  // odd length
   std::string long_name(FILTER_CHAN_NAME_LEN, 'n');
@@ -4789,7 +4789,7 @@ TEST_F(FilterTest, RatelimitCommands) {
   EXPECT_EQ(cli(filter, "ratelimit advert -1"), "Err - hours must be 0..720 (0=off)");
   EXPECT_EQ(cli(filter, "ratelimit advert 0"), "OK - advert ratelimit 0h");
   EXPECT_EQ(filter.getAdvertRatelimit(), 0);
-  EXPECT_EQ(cli(filter, "ratelimit bogus"), "Err - usage: ratelimit [advert <hours>|clear]");
+  EXPECT_EQ(cli(filter, "ratelimit bogus"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
   // a non-number must not be read as 0, which would silently turn the limiter off
   EXPECT_EQ(cli(filter, "ratelimit advert abc"), "Err - hours must be 0..720 (0=off)");
   EXPECT_EQ(cli(filter, "ratelimit advert 12x"), "Err - hours must be 0..720 (0=off)");
@@ -5258,9 +5258,9 @@ TEST_F(FilterTest, DeadPairCliDefaultsAndToggle) {
   EXPECT_EQ(cli(filter, "deadpair off"), "OK - deadpair off");
   EXPECT_FALSE(filter.isDeadPairEnabled());
   EXPECT_FALSE(filter.deadPairActive());
-  EXPECT_EQ(cli(filter, "deadpair bad"), "Err - usage: deadpair [on|off|status|clear]");
-  EXPECT_EQ(cli(filter, "deadpair dead"), "Err - usage: deadpair [on|off|status|clear]");
-  EXPECT_EQ(cli(filter, "deadpair clear junk"), "Err - usage: deadpair [on|off|status|clear]");
+  EXPECT_EQ(cli(filter, "deadpair bad"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+  EXPECT_EQ(cli(filter, "deadpair dead"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+  EXPECT_EQ(cli(filter, "deadpair clear junk"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
 }
 
 TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {

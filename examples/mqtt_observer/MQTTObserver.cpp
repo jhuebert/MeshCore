@@ -30,9 +30,10 @@ const char kConfigPath[] = "/mqtt_prefs";
 const uint32_t kBackoffMs[] = {10000, 30000, 60000, 120000, 300000};
 
 bool parseToggle(const char* value, uint8_t& enabled) {
-  if (strcmp(value, "on") == 0) { enabled = 1; return true; }
-  if (strcmp(value, "off") == 0) { enabled = 0; return true; }
-  return false;
+  bool on = false;
+  if (!cliOnOff(value, on)) return false;
+  enabled = on ? 1 : 0;
+  return true;
 }
 
 bool base64Url(const uint8_t* input, size_t input_len, char* output, size_t capacity,

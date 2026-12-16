@@ -2183,23 +2183,23 @@ bool OtaUpdate::rollbackCommand(char* reply) {
 void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
   char scratch[MAX_PACKET_PAYLOAD + 1];
   if (!cliPrepare(sub, scratch, sizeof(scratch), reply)) return;
-  char* p = scratch;
-  char* cmd = nextToken(&p);
+  CliCursor args(scratch);
+  char* cmd = args.next();
 
   if (cmd == nullptr) {
     ota.formatStatus(reply, CLI_REPLY_MAX);
     return;
   }
   if (strcmp(cmd, "status") == 0) {
-    if (!cliNoExtra(p, reply, OTA_USAGE)) return;
+    if (!args.noExtra(reply, OTA_USAGE)) return;
     ota.formatStatus(reply, CLI_REPLY_MAX);
     return;
   }
   if (strcmp(cmd, "stage") == 0) {
-    char* size_tok = nextToken(&p);
-    char* sha_tok = nextToken(&p);
-    char* ver_tok = nextToken(&p);
-    if (size_tok == nullptr || sha_tok == nullptr || ver_tok == nullptr || nextToken(&p) != nullptr) {
+    char* size_tok = args.next();
+    char* sha_tok = args.next();
+    char* ver_tok = args.next();
+    if (size_tok == nullptr || sha_tok == nullptr || ver_tok == nullptr || args.next() != nullptr) {
       cliSay(reply, OTA_USAGE);
       return;
     }
@@ -2207,15 +2207,15 @@ void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
     return;
   }
   if (strcmp(cmd, "apply") == 0) {
-    if (cliNoExtra(p, reply, OTA_USAGE)) ota.applyCommand(reply);
+    if (args.noExtra(reply, OTA_USAGE)) ota.applyCommand(reply);
     return;
   }
   if (strcmp(cmd, "abort") == 0) {
-    if (cliNoExtra(p, reply, OTA_USAGE)) ota.abortCommand(reply);
+    if (args.noExtra(reply, OTA_USAGE)) ota.abortCommand(reply);
     return;
   }
   if (strcmp(cmd, "rollback") == 0) {
-    if (cliNoExtra(p, reply, OTA_USAGE)) ota.rollbackCommand(reply);
+    if (args.noExtra(reply, OTA_USAGE)) ota.rollbackCommand(reply);
     return;
   }
   cliSay(reply, OTA_USAGE);

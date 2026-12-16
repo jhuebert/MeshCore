@@ -259,14 +259,14 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
   // error rather than a silent misparse — both checked before anything changes.
   char scratch[MAX_PACKET_PAYLOAD + 1];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
-  char* p = scratch;
-  char* cmd = nextToken(&p);
+  CliCursor args(scratch);
+  char* cmd = args.next();
 
   if (cmd == NULL) {
-    if (!cliNoExtra(p, reply, BATT_USAGE)) return;
+    if (!args.noExtra(reply, BATT_USAGE)) return;
     cliStatus(gate, board, reply);
   } else if (strcmp(cmd, "off") == 0) {
-    if (!cliNoExtra(p, reply, BATT_USAGE)) return;
+    if (!args.noExtra(reply, BATT_USAGE)) return;
     gate.setEnabled(false);
     snprintf(reply, CLI_REPLY_MAX, "OK - battery gate off");
   } else {
@@ -275,7 +275,7 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
       badMilliVolts(cmd, reply);
       return;
     }
-    char* tok = nextToken(&p);
+    char* tok = args.next();
     if (tok != NULL) {
       if (!parseMilliVolts(tok, &res)) {
         badMilliVolts(tok, reply);
@@ -285,10 +285,7 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
         snprintf(reply, CLI_REPLY_MAX, "Err - resume must be greater than suspend");
         return;
       }
-      if (nextToken(&p) != NULL) {
-        snprintf(reply, CLI_REPLY_MAX, "%s", BATT_USAGE);
-        return;
-      }
+      if (!args.noExtra(reply, BATT_USAGE)) return;
     } else {
       // default hysteresis margin, computed wide enough not to wrap, and
       // rejected if it would fall outside the accepted range — never clamped

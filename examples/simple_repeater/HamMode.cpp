@@ -440,31 +440,28 @@ static void cliStatus(HamMode& ham, HamAdvertName node_name, uint32_t now, char*
 void hamCLI(HamMode& ham, HamAdvertName node_name, const char* command, char* reply) {
   char scratch[MAX_PACKET_PAYLOAD + 1];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
-  char* p = scratch;
-  char* cmd = nextToken(&p);
+  CliCursor args(scratch);
+  char* cmd = args.next();
+  bool on = false;
 
   if (cmd == NULL || strcmp(cmd, "status") == 0) {
-    if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+    if (!args.noExtra(reply, HAM_USAGE)) return;
     cliStatus(ham, node_name, millis(), reply);
   } else if (strcmp(cmd, "help") == 0) {
-    if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+    if (!args.noExtra(reply, HAM_USAGE)) return;
     snprintf(reply, CLI_REPLY_MAX, "%s", HAM_USAGE);
-  } else if (strcmp(cmd, "on") == 0) {
-    if (!cliNoExtra(p, reply, HAM_USAGE)) return;
-    ham.setEnabled(true);
-    snprintf(reply, CLI_REPLY_MAX, "OK - ham on");
-  } else if (strcmp(cmd, "off") == 0) {
-    if (!cliNoExtra(p, reply, HAM_USAGE)) return;
-    ham.setEnabled(false);
-    snprintf(reply, CLI_REPLY_MAX, "OK - ham off");
+  } else if (cliOnOff(cmd, on)) {
+    if (!args.noExtra(reply, HAM_USAGE)) return;
+    ham.setEnabled(on);
+    snprintf(reply, CLI_REPLY_MAX, "OK - ham %s", on ? "on" : "off");
   } else if (strcmp(cmd, "callsign") == 0) {
-    char* tok = nextToken(&p);
+    char* tok = args.next();
     if (tok == NULL) {
-      if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+      if (!args.noExtra(reply, HAM_USAGE)) return;
       if (ham.getCallsign()[0]) snprintf(reply, CLI_REPLY_MAX, "callsign is %s", ham.getCallsign());
       else snprintf(reply, CLI_REPLY_MAX, "no callsign set");
     } else {
-      if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+      if (!args.noExtra(reply, HAM_USAGE)) return;
       size_t n = strlen(tok);
       if (!isOneWord(tok) || n < 3 || n > HAM_CALLSIGN_MAX_LEN - 1) {
         snprintf(reply, CLI_REPLY_MAX, "Err - callsign must be one word, 3..15 chars");
@@ -483,9 +480,9 @@ void hamCLI(HamMode& ham, HamAdvertName node_name, const char* command, char* re
       }
     }
   } else if (strcmp(cmd, "tx") == 0) {
-    char* tok = nextToken(&p);
+    char* tok = args.next();
     if (tok == NULL) {
-      if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+      if (!args.noExtra(reply, HAM_USAGE)) return;
       snprintf(reply, CLI_REPLY_MAX, "ham tx is %d dBm", ham.getHamDbm());
     } else {
       long v;
@@ -493,32 +490,32 @@ void hamCLI(HamMode& ham, HamAdvertName node_name, const char* command, char* re
         snprintf(reply, CLI_REPLY_MAX, "Err - ham tx must be a number from -9 to 30");
         return;
       }
-      if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+      if (!args.noExtra(reply, HAM_USAGE)) return;
       ham.setHamDbm((int8_t)v);
       snprintf(reply, CLI_REPLY_MAX, "OK - ham tx set to %ld dBm", v);
     }
   } else if (strcmp(cmd, "channels") == 0) {
-    if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+    if (!args.noExtra(reply, HAM_USAGE)) return;
     cliListChannels(ham, reply);
   } else if (strcmp(cmd, "channel") == 0) {
-    char* sub = nextToken(&p);
+    char* sub = args.next();
     if (sub == NULL || strcmp(sub, "list") == 0) {
-      if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+      if (!args.noExtra(reply, HAM_USAGE)) return;
       cliListChannels(ham, reply);
       return;
     }
     bool add = strcmp(sub, "add") == 0;
     bool remove = strcmp(sub, "remove") == 0;
     if (!add && !remove) {
-      if (cliNoExtra(p, reply, HAM_USAGE)) snprintf(reply, CLI_REPLY_MAX, "%s", HAM_USAGE);
+      if (args.noExtra(reply, HAM_USAGE)) snprintf(reply, CLI_REPLY_MAX, "%s", HAM_USAGE);
       return;
     }
-    char* tok = nextToken(&p);
+    char* tok = args.next();
     if (tok == NULL) {
       snprintf(reply, CLI_REPLY_MAX, "%s", HAM_USAGE);
       return;
     }
-    if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+    if (!args.noExtra(reply, HAM_USAGE)) return;
 
     size_t tlen = strlen(tok);
     size_t want = (tok[0] == '#') ? tlen : tlen + 1;
@@ -551,7 +548,7 @@ void hamCLI(HamMode& ham, HamAdvertName node_name, const char* command, char* re
       }
     }
   } else if (strcmp(cmd, "stats") == 0) {
-    if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+    if (!args.noExtra(reply, HAM_USAGE)) return;
     CliBuf buf(reply, CLI_REPLY_MAX);
     buf.add("%lu public, %lu private; applied ",
             (unsigned long)ham.getPublicCount(), (unsigned long)ham.getPrivateCount());

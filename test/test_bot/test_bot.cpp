@@ -472,14 +472,14 @@ TEST_F(BotTest, CliAcceptsAFullLength32BytePsk) {
 
 TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
   std::string both = std::string("bot chan #bottest ") + HEX16;
-  EXPECT_EQ(cli(both.c_str()), "Err - usage: chan #<name>|<psk-hex> | chan off");
+  EXPECT_EQ(cli(both.c_str()), "Err - usage: on|off|name|chan");
   EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
   EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
   EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
   EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan");
   EXPECT_EQ(cli("bot stats"), "Err - usage: on|off|name|chan");
   EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan");
-  EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
+  EXPECT_EQ(cli("bot on junk"), "Err - usage: on|off|name|chan");
 }
 
 TEST_F(BotTest, NonPlainTextWrongTypeAndShortPayloadAreIgnored) {

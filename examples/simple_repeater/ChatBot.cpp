@@ -309,13 +309,15 @@ bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
 
 // ---------------------------------------------------------------- CLI
 
+#define BOT_USAGE "Err - usage: on|off|name|chan"
+
 void botCLI(ChatBot& bot, const char* command, char* reply) {
   // "chan " + 64 hex digits is 69 bytes, so the scratch must hold at least
   // that plus the quoting/whitespace cliPrepare() may hand us.
   char scratch[96];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
-  char* p = scratch;
-  char* verb = nextToken(&p);
+  CliCursor args(scratch);
+  char* verb = args.next();
   if (verb == NULL) {
     const char* nm = bot.getName()[0] ? bot.getName() : "(node)";
     char chan[16];
@@ -326,14 +328,14 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     return;
   }
 
-  if (strcmp(verb, "on") == 0 || strcmp(verb, "off") == 0) {
-    if (!cliNoExtra(p, reply, "Err - usage: bot on|off")) return;
-    bool on = (verb[1] == 'n');
+  bool on = false;
+  if (cliOnOff(verb, on)) {
+    if (!args.noExtra(reply, BOT_USAGE)) return;
     bot.setEnabled(on);
     snprintf(reply, CLI_REPLY_MAX, "OK - bot %s", on ? "on" : "off");
   } else if (strcmp(verb, "name") == 0) {
-    char* arg = nextToken(&p);
-    if (!cliNoExtra(p, reply, "Err - usage: bot name [<text>]")) return;
+    char* arg = args.next();
+    if (!args.noExtra(reply, BOT_USAGE)) return;
     if (arg == NULL) {
       bot.setName(NULL);
     } else {
@@ -346,9 +348,8 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     }
     strcpy(reply, "OK - name set");
   } else if (strcmp(verb, "chan") == 0) {
-    char* arg = nextToken(&p);
-    const char* usage = "Err - usage: chan #<name>|<psk-hex> | chan off";
-    if (!cliNoExtra(p, reply, usage)) return;
+    char* arg = args.next();
+    if (!args.noExtra(reply, BOT_USAGE)) return;
     if (arg == NULL || strcmp(arg, "off") == 0) {
       bot.clearChannel();
       strcpy(reply, "OK - chan cleared");
@@ -367,6 +368,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
     }
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan");
+    snprintf(reply, CLI_REPLY_MAX, BOT_USAGE);
   }
 }
