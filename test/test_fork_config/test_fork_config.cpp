@@ -75,6 +75,8 @@ static void setSomeValues(Fixture& f) {
   f.radio2.setAdvert(RADIO2_ADVERT_BOTH);
   f.filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX);
   f.filter.setAdvertRatelimit(48);
+  f.filter.setSpamMode(SPAM_MODE_DROP);
+  f.filter.setSpamThreshold(80);
   FilterRule* r = f.filter.addRule();
   r->action = FILTER_ACT_DROP;
   r->type_mask = FILTER_TYPE_ADVERT;
@@ -134,6 +136,14 @@ static void expectSomeValues(Fixture& f, bool trustedCarried = true) {
   EXPECT_EQ(f.radio2.getSecondaryProfile().cr, 5);
   EXPECT_EQ(f.filter.getNumChannels(), 1);
   EXPECT_EQ(f.filter.getAdvertRatelimit(), 48);
+  if (trustedCarried) {
+    EXPECT_EQ(f.filter.getSpamMode(), SPAM_MODE_DROP);
+    EXPECT_EQ(f.filter.getSpamThreshold(), 80);
+  } else {
+    // The frozen v7 rule file carries no spam fields: defaults apply.
+    EXPECT_EQ(f.filter.getSpamMode(), SPAM_DEFAULT_MODE <= SPAM_MODE_DROP ? SPAM_DEFAULT_MODE : SPAM_MODE_OFF);
+    EXPECT_EQ(f.filter.getSpamThreshold(), SPAM_DEFAULT_THRESHOLD);
+  }
   ASSERT_EQ(f.filter.getNumRules(), 1);
   const FilterRule* r = f.filter.getRule(0);
   EXPECT_EQ(r->action, FILTER_ACT_DROP);
@@ -584,6 +594,49 @@ TEST(ForkConfig, MalformedRuleElementEndsPrefixKeepsChannels) {
   EXPECT_TRUE(fork.loaded());
   EXPECT_EQ(f.filter.getNumChannels(), 1);
   EXPECT_EQ(f.filter.getNumRules(), 0);   // malformed element ends the prefix
+}
+
+TEST(ForkConfig, SpamUnknownValuesRevertOnlyThoseFields) {
+  std::vector<uint8_t> rule;
+  appendField(rule, 1, { 1 });
+  appendField(rule, 2, { FILTER_ACT_DROP });
+  std::vector<uint8_t> msg;
+  appendField(msg, 5, { 9 });    // unknown mode: reverts to the default
+  appendField(msg, 6, { 0 });    // out-of-range threshold: reverts to the default
+  appendField(msg, 4, rule);     // the rule store must survive
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  EXPECT_EQ(f.filter.getSpamMode(), SPAM_DEFAULT_MODE <= SPAM_MODE_DROP ? SPAM_DEFAULT_MODE : SPAM_MODE_OFF);
+  EXPECT_EQ(f.filter.getSpamThreshold(), SPAM_DEFAULT_THRESHOLD);
+  EXPECT_EQ(f.filter.getNumRules(), 1);
+}
+
+TEST(ForkConfig, SpamModelBlobRoundTrips) {
+  Fixture a;
+  uint8_t blob[SpamScorer::MODEL_BLOB_MAX];
+  const size_t blobLen = a.filter.spamScorer().modelBlob(blob);
+  const float tweaked = 3.25f;   // B2 sits at the end of the blob
+  memcpy(blob + blobLen - 4, &tweaked, 4);
+  ASSERT_TRUE(a.filter.spamScorer().setModelWeights(blob, blobLen));
+  a.filter.setSpamMode(SPAM_MODE_SHADOW);
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.save(&a.fs);
+  EXPECT_TRUE(a.fs.exists("/fork_cfg"));
+
+  Fixture b;
+  b.copyFilesFrom(a);
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  EXPECT_TRUE(forkB.loaded());
+  uint8_t loaded[SpamScorer::MODEL_BLOB_MAX];
+  EXPECT_EQ(b.filter.spamScorer().modelBlob(loaded), blobLen);
+  EXPECT_EQ(memcmp(blob, loaded, blobLen), 0);
+  EXPECT_EQ(b.filter.getSpamMode(), SPAM_MODE_SHADOW);
 }
 
 int main(int argc, char **argv) {

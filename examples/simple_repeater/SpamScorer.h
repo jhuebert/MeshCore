@@ -8,9 +8,14 @@
 //
 // State is fixed at build time: an event ring of recent messages (8 B each)
 // and a two-generation Bloom filter of sender-name hashes (SPAM_BLOOM_K bits
-// per name, double hashed from one 32-bit hash). Feature extraction
-// is bit-exact with ml/spamref.py, which generated the training features, so
-// the model sees on-air exactly what it was trained on.
+// per name, double hashed from one 32-bit hash). Counts and lengths are
+// log1p-transformed; ratios and binaries stay raw. Slots 5 to 9 and 17/18
+// carry hub-total, distinct line senders, new-name posts of this line, other
+// new names via the hub, hub burst share, sender burst share and distinct
+// bodies per sender, all from counters the ring scan already maintains.
+// Slot 25 is a soft resend signal: this name's repeats of this line when its
+// latest copy is within SPAM_W_RESEND_S. The small log/exp approximations in
+// SpamScorer.cpp keep the on-air scores within rounding of the trainer.
 //
 // The repeater can only score what it can decrypt: Public, and #hashtag
 // channels in the filter's channel store. Private channels and DMs pass
@@ -33,7 +38,6 @@
 #define SPAM_TICK_S        4         // ring time unit: u16 ticks wrap every ~72 h
 #define SPAM_WORD_MIN      3         // letters in a word for the word-set fingerprint
 #define SPAM_WORDS_MIN     4         // words before the word-set fingerprint is used
-#define SPAM_FLAGGED_MAX   16        // recently flagged senders whose replies are held
 #define SPAM_CONV_MAX      128       // convicted lines remembered (32-bit word-set fingerprint + expiry)
 #define SPAM_CONV_S        (7UL * 86400UL)
 #define SPAM_CONV_FLOOD    10        // one sender's copies of a line in the body window that convict it
@@ -44,27 +48,20 @@
 #define SPAM_FAST_W_S      3600      // fast resends by one name are counted over this window, across lines
 #define SPAM_FAST_FLOOR    5         // fast resends in the hour that make a repeat of the same line spam on sight
 #define SPAM_SELF_FLOOR    10        // one name's copies of a line in the body window that make the next spam on sight
-#define SPAM_WEEK_W        1024      // line-week sketch: 2 rows of 4-bit counters (1 KB)
-#define SPAM_WEEK_HALF_S   302400UL  // every counter is halved every 3.5 days, so a line fades over about a week
-#define SPAM_CONV_VERSION  1
-#define SPAM_CONV_BYTES    (2 + SPAM_CONV_MAX * 8)   // version, next slot, then {fp u32, seconds left u32}
-#define SPAM_FLAGGED_S     1800      // how long a flagged sender's replies are held
 #define SPAM_BLOOM_ROTATE_S (7UL * 86400UL)
 #define SPAM_W_HUB_S       600
+#define SPAM_W_30M_S       1800
 #define SPAM_W_HOUR_S      3600
 #define SPAM_W_BODY_S      (6UL * 3600UL)
 #define SPAM_GAP_CAP_S     3600
 #define SPAM_NAMES_CAP     32
-#define SPAM_NUM_FEATURES  26
+#define SPAM_LINE_NAMES_CAP 8   // distinct other senders of this line kept for the feature output
+#define SPAM_W_RESEND_S    300  // slot 25: latest same-name copy within this counts as a soft resend
+#define SPAM_NUM_FEATURES  30
 
-// Name memory across reboots. The model leans on "never seen this sender name"
-// (the rotating-name campaigns), so an empty memory after a reboot makes every
-// regular look new. The filter saves the Bloom filter (SPAM_NAMES_BYTES) to
-// flash and restores it at boot; with nothing restored, the scorer still
-// scores and flags but does not drop for SPAM_WARMUP_S.
-#define SPAM_NAMES_HDR     6         // version, current generation, u32 s until rotation
-#define SPAM_NAMES_VERSION 2         // 2: 32-bit name hash, K bits per name
-#define SPAM_NAMES_BYTES   (2 * SPAM_BLOOM_BITS / 8)
+// Name memory is RAM-only: a reboot starts with an empty Bloom filter. While
+// warming up, the new-name term is ramped in by max(elapsed/SPAM_WARMUP_S,
+// learned_names/128) and drops wait for the same completion rule.
 #ifndef SPAM_WARMUP_S
   #define SPAM_WARMUP_S    (24UL * 3600UL)
 #endif
@@ -73,11 +70,12 @@
 #define SPAM_MODE_SHADOW   1   // score and count, never drop
 #define SPAM_MODE_DROP     2
 
-// Mode a node starts in when no saved spam config exists. A build can set
-// -D SPAM_DEFAULT_MODE=1 to ship in shadow mode; a saved config always wins.
+// Mode/threshold a node starts with when no saved config exists. A build can
+// set -D SPAM_DEFAULT_MODE=1 to ship in shadow mode; a saved config always wins.
 #ifndef SPAM_DEFAULT_MODE
   #define SPAM_DEFAULT_MODE SPAM_MODE_OFF
 #endif
+#define SPAM_DEFAULT_THRESHOLD 80
 
 class SpamScorer {
   struct Event {
@@ -89,12 +87,6 @@ class SpamScorer {
   Event ring[SPAM_RING];
   uint8_t new_bits[(SPAM_RING + 7) / 8];
   uint8_t fast_bits[(SPAM_RING + 7) / 8];   // the event was a fast resend of a sentence (fast_rep)
-  uint8_t shapes[SPAM_RING];                 // shapeByte(sender) per event
-  // Line-week sketch: how often a sentence (no mentions) was seen over about a
-  // week, any name. Count-min, 2 rows of 4-bit saturating counters. RAM only.
-  uint8_t week[2][SPAM_WEEK_W / 2];
-  bool week_set;
-  uint32_t week_at;   // next halving
   uint16_t head, used;
   BloomRing<2, SPAM_BLOOM_BITS / 8, SPAM_BLOOM_K> names;   // generations of sender-name hashes
   uint8_t cur;
@@ -103,36 +95,40 @@ class SpamScorer {
   bool last_set;
   uint32_t last_s;     // time of the last message: a long gap clears the ring (u16 ticks wrap)
 
-  bool names_loaded;   // memory restored from flash since the last reset
   bool warm_set, warming;
   uint32_t warm_until;
 
   uint8_t mode;
   uint8_t threshold;   // 0..100
+  uint16_t learned_names;   // distinct new names learned since boot (volume side of the warm-up ramp)
+  bool last_sentence;       // the last scored text was a sentence (word-set fingerprint applies)
+  // Runtime-swappable model weights, initialized from the compiled defaults.
+  // Sized for the maximum shape the blob format allows (8 hidden, 30 features).
+  int8_t mw1q[8][30];
+  float mw1s[30];
+  float mb1[8];
+  float mw2[8];
+  float mb2;
+  uint8_t mrf[30];
+  uint8_t mhidden;
+  uint8_t mnfeat;
   uint32_t scored, flagged;
-  // Senders flagged in the last SPAM_FLAGGED_S: replies that mention them
-  // (@[name], e.g. bots answering a flood) are held too. RAM only.
-  struct Flagged { uint32_t name; uint32_t until_s; };
-  Flagged recent[SPAM_FLAGGED_MAX];
-  uint8_t recent_next;
   // Convicted lines: flooded by one sender or pushed by several names, any name
-  // posting one later is marked. Days, not hours: kept across ring clears and
-  // saved by the filter (convRecord/convSet), as seconds left (uptime restarts).
+  // posting one later is marked. Days, not hours: kept across ring clears.
   uint32_t conv_fp[SPAM_CONV_MAX], conv_until[SPAM_CONV_MAX];
   uint8_t conv_next;
 
   bool bloomTest(uint32_t h, uint32_t now_s);
   void bloomSet(uint32_t h);
-  void record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast, uint8_t shape);
-  void weekClock(uint32_t now_s);     // halve the line-week sketch when due
-  uint8_t lineWeek(uint32_t w32);     // count so far, then add this copy
+  void record(uint16_t t, uint16_t hub, uint16_t name, uint16_t body, bool is_new, bool is_fast);
 
 public:
   SpamScorer();
   void reset();   // forget all history (counters kept)
 
-  // Feature extraction only, for tests and parity checks against spamref.py.
-  // Records the message, so call it exactly once per message.
+  // Feature extraction only, for tests and parity checks against the
+  // reference implementation. Records the message, so call it exactly once
+  // per message.
   void observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8_t hops, uint16_t payload_len,
                const char* sender, size_t sender_len, const char* text, size_t text_len,
                float out[SPAM_NUM_FEATURES]);
@@ -146,12 +142,6 @@ public:
   bool shouldDrop(uint8_t s) const { return mode == SPAM_MODE_DROP && s >= threshold && !warming; }
   bool flags(uint8_t s) const { return mode != SPAM_MODE_OFF && s >= threshold; }
 
-  // True when the text mentions (@[name]) a sender flagged in the last
-  // SPAM_FLAGGED_S. The replying account is not marked: a bot answering a
-  // flood is doing its job; only the echo of the flood is held.
-  bool mentionsFlagged(uint32_t now_s, const char* text, size_t text_len) const;
-  bool shouldDropReply() const { return mode == SPAM_MODE_DROP && !warming; }
-
   uint8_t getMode() const { return mode; }
   void setMode(uint8_t m) { mode = m <= SPAM_MODE_DROP ? m : SPAM_MODE_OFF; }
   uint8_t getThreshold() const { return threshold; }
@@ -160,32 +150,32 @@ public:
   uint32_t getFlagged() const { return flagged; }
   void resetCounters() { scored = flagged = 0; }
 
-  // Name memory persistence (no filesystem here; the filter does the I/O).
-  void namesHeader(uint32_t now_s, uint8_t out[SPAM_NAMES_HDR]) const;
-  const uint8_t* namesData() const { return names.data(); }
-  uint8_t* namesBuffer() { return names.data(); }
-  static bool namesHeaderValid(const uint8_t hdr[SPAM_NAMES_HDR]);
-  // After namesBuffer() was filled: adopt it, or forget it if the header is bad.
-  bool namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]);
+  void resetConfig();
   bool isWarming() const { return warming; }
-  bool namesLoaded() const { return names_loaded; }
   uint32_t warmRemaining(uint32_t now_s) const {
-    if (!warm_set) return names_loaded ? 0 : SPAM_WARMUP_S;   // nothing scored yet
+    if (!warm_set) return SPAM_WARMUP_S;   // nothing scored yet
+    if (learned_names >= 128) return 0;
     return now_s < warm_until ? warm_until - now_s : 0;
   }
+  void resetModelWeights();
+  bool setModelWeights(const uint8_t* blob, size_t len);
+  // Byte sink for modelBlobEmit: the caller owns the destination (a buffer,
+  // or a config writer), so serializing a blob never needs scratch RAM here.
+  typedef void (*BlobSink)(void* ctx, const uint8_t* data, size_t len);
+  void modelBlobEmit(BlobSink sink, void* ctx) const;
+  size_t modelBlobLen() const {
+    return 8 + (size_t)mnfeat + (size_t)mhidden * (size_t)mnfeat +
+           4 * ((size_t)mnfeat + 2 * (size_t)mhidden + 1);
+  }
+  size_t modelBlob(uint8_t* out) const;
+  static const size_t MODEL_BLOB_MAX = 466;   // worst case: header + RF + 8x30 weights + scales/biases
 
   static uint32_t fnv1a32(const uint8_t* data, size_t len);
+  static uint32_t fnv1a32Continue(uint32_t h, const uint8_t* data, size_t len);
   static uint16_t fnv1a16(const uint8_t* data, size_t len);
   static uint16_t bodyHash(const char* text, size_t len);
   // The 32-bit word-set sum behind bodyHash(); false for text under SPAM_WORDS_MIN words.
   static bool words32(const char* text, size_t len, uint32_t* out);
-  // Convicted-line memory for saving: header then SPAM_CONV_MAX 8-byte records.
-  void convHeader(uint8_t hdr[2]) const { hdr[0] = SPAM_CONV_VERSION; hdr[1] = conv_next; }
-  void convRecord(uint32_t now_s, int k, uint8_t rec[8]) const;
-  static bool convHeaderValid(const uint8_t hdr[2]) { return hdr[0] == SPAM_CONV_VERSION && hdr[1] < SPAM_CONV_MAX; }
-  void convRestore(uint32_t now_s, const uint8_t hdr[2]);   // after convSet() for every record
-  void convSet(uint32_t now_s, int k, const uint8_t rec[8]);
-  uint16_t convCount(uint32_t now_s) const;
 };
 
 #endif

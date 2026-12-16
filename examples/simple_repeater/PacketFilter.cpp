@@ -56,22 +56,24 @@ void FilterRules::resetToDefaults() {
   uptime_ms = 0;
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
+  spam.reset();          // learned history is on the old time base after a reset
+  spam.resetConfig();
+  spam.resetCounters();
+  spam_drops = 0;
+  spam_model_stage_len = 0;
   budget_aborts = 0;
   air_saved_ms = 0;
   air_evaluated_ms = 0;
   enabled = true;
 }
 
-FilterRules::FilterRules() : spam_drops(0), spam_reply_held(0), spam_last_head(0), spam_last_used(0), spam_names_saved_s(0) {
+FilterRules::FilterRules() : spam_drops(0), spam_model_stage_len(0) {
   resetToDefaults();
 }
 
 void FilterRules::begin(FILESYSTEM* fs) {
   bool fresh = !fs->exists(FILTER_CFG_FILE);
   load(fs);
-  loadSpam(fs);
-  loadSpamNames(fs);
-  loadSpamLines(fs);
 
   // pre-provision the well-known Public channel on a fresh node
   if (fresh && findChannel("Public") == NULL) {
@@ -256,14 +258,9 @@ static int distinctKeysOnHash(FilterRules& filter, uint8_t hash) {
 // prob is dosing, not a stable contract (see FILTER.md). Anything that needs a
 // stable rule identity wants a different function, not this one.
 static uint32_t ruleDigest(const FilterRule* r) {
-  uint32_t h = 2166136261u;
   const uint8_t* p = (const uint8_t*)&r->action;
   const uint8_t* end = (const uint8_t*)&r->hits;
-  for (; p < end; p++) {
-    h ^= *p;
-    h *= 16777619u;
-  }
-  return h;
+  return SpamScorer::fnv1a32(p, (size_t)(end - p));
 }
 
 // Deterministic per (packet, rule) match-probability roll: FNV-1a over the
@@ -272,8 +269,7 @@ static uint32_t ruleDigest(const FilterRule* r) {
 // the stash re-scan (same packet -> same verdict) and exact-testable.
 static bool probDecides(const FilterRule* r, const uint8_t* pkt_hash) {
   if (r->prob == 0 || r->prob >= 100) return true;   // unset = always (100 %)
-  uint32_t x = ruleDigest(r) ^ 2166136261u;   // per-rule salt
-  for (int i = 0; i < MAX_HASH_SIZE; i++) { x ^= pkt_hash[i]; x *= 16777619u; }
+  const uint32_t x = SpamScorer::fnv1a32Continue(ruleDigest(r) ^ 2166136261u, pkt_hash, MAX_HASH_SIZE);
   return (x % 100) < r->prob;
 }
 
@@ -496,52 +492,6 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
 
 // ---------------------------------------------------------------- content rules
 
-void FilterRules::recordSpamFlag(uint32_t now_s, uint8_t score, uint8_t hops, uint8_t chash,
-                                 const mesh::GroupChannel& channel, const char* sender) {
-  SpamFlag& f = spam_last[spam_last_head];
-  f.t = now_s;
-  f.score = score;
-  f.hops = hops;
-  snprintf(f.chan, sizeof(f.chan), "?%02x", chash);
-  for (int i = 0; i < num_channels; i++) {
-    if (memcmp(channels[i].secret, channel.secret, sizeof(channel.secret)) == 0) {
-      snprintf(f.chan, sizeof(f.chan), "%s", channels[i].name);
-      break;
-    }
-  }
-  // trim on a UTF-8 boundary: never keep a lead byte without its continuations
-  size_t n = strlen(sender);
-  if (n >= sizeof(f.sender)) {
-    n = sizeof(f.sender) - 1;
-    while (n > 0 && ((uint8_t)sender[n] & 0xC0) == 0x80) n--;
-  }
-  memcpy(f.sender, sender, n);
-  f.sender[n] = 0;
-  spam_last_head = (spam_last_head + 1) % SPAM_LAST_N;
-  if (spam_last_used < SPAM_LAST_N) spam_last_used++;
-}
-
-void FilterRules::formatSpamLast(char* out, size_t out_len, uint32_t now_s) const {
-  if (spam_last_used == 0) {
-    snprintf(out, out_len, "spam last: none flagged");
-    return;
-  }
-  size_t w = 0;
-  for (int k = 0; k < spam_last_used && w + 1 < out_len; k++) {
-    const SpamFlag& f = spam_last[(spam_last_head + SPAM_LAST_N - 1 - k) % SPAM_LAST_N];
-    uint32_t age = now_s - f.t;
-    char a[8];
-    if (age < 3600) snprintf(a, sizeof(a), "%lum", (unsigned long)(age / 60));
-    else snprintf(a, sizeof(a), "%luh", (unsigned long)(age / 3600));
-    int r = snprintf(out + w, out_len - w, "%s%s %s %s h%u s%u", k ? "; " : "", a, f.chan, f.sender, f.hops, f.score);
-    if (r < 0 || (size_t)r >= out_len - w) {   // entry would not fit: end on the last whole one
-      out[w] = 0;
-      break;
-    }
-    w += r;
-  }
-}
-
 // A rule's keyed-channel predicate matches if the delivered (MAC-proven) channel
 // is one of the store entries named by the rule's bitmask.
 bool FilterRules::channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const {
@@ -604,28 +554,18 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   }
 
   // Spam scorer: every decrypted group text feeds its history, but it decides
-  // only when no rule did. Inputs match ml/spamref.py: the first repeater on a
+  // only when no rule did. Inputs are the first repeater on a
   // flood path, the on-air channel hash and payload length, the hop count.
   if (parsed && spam.getMode() != SPAM_MODE_OFF) {
+    const uint32_t now_s = (uint32_t)(now / 1000);
     const uint8_t hops = pkt->getPathHashCount();
     const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
-    const uint8_t score = spam.score((uint32_t)(now / 1000), first_hop, pkt->payload[0], hops,
+    const uint8_t score = spam.score(now_s, first_hop, pkt->payload_len > 0 ? pkt->payload[0] : 0, hops,
                                      (uint16_t)pkt->payload_len, sender, strlen(sender), text, strlen(text));
-    if (spam.flags(score)) {
-      recordSpamFlag((uint32_t)(now / 1000), score, hops, pkt->payload[0], channel, sender);
-    }
     if (!rule_decided && spam.shouldDrop(score)) {
       verdict = FILTER_ACT_DROP;
       spam_drops++;
       billSaved(est_air_ms);
-    } else if (!spam.flags(score) && spam.mentionsFlagged((uint32_t)(now / 1000), text, strlen(text))) {
-      // A reply to a sender just flagged (a bot answering the flood): the
-      // flood's echo. Shadow mode counts it; drop mode holds it.
-      spam_reply_held++;
-      if (!rule_decided && spam.shouldDropReply()) {
-        verdict = FILTER_ACT_DROP;
-        billSaved(est_air_ms);
-      }
     }
   }
 
@@ -990,9 +930,10 @@ void FilterRules::save(FILESYSTEM* fs) {
 
 // --- unified fork-store codec (see ForkConfig.h) ---
 // Field ids: message 1 enabled, 2 advert hours, 3 channel (repeated),
-// 4 rule (repeated). Channel: 1 name, 2 secret. Rule fields are the
-// FilterRule members flattened in declaration order; RAM-only tail state
-// (hits, airtime, throttle stamps) is never written.
+// 4 rule (repeated), 5 spam mode, 6 spam threshold, 9 spam model blob.
+// Channel: 1 name,
+// 2 secret. Rule fields are the FilterRule members flattened in declaration
+// order; RAM-only tail state (hits, airtime, throttle stamps) is never written.
 
 static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
   return out.strf(1, c.name, sizeof(c.name)) &&
@@ -1021,6 +962,13 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
          out.u16f(27, r.throttle);
 }
 
+// Streams a spam model blob into a ForkWriter without staging it in RAM.
+struct SpamBlobSinkCtx { ForkWriter* out; bool ok; };
+static void spamBlobSink(void* ctx, const uint8_t* data, size_t len) {
+  SpamBlobSinkCtx* c = (SpamBlobSinkCtx*)ctx;
+  if (c->ok) c->ok = c->out->emitRaw(data, len);
+}
+
 bool FilterRules::forkWrite(ForkWriter& out) {
   if (!out.boolf(1, enabled)) return false;
   if (!out.u16f(2, getAdvertRatelimit())) return false;
@@ -1030,7 +978,15 @@ bool FilterRules::forkWrite(ForkWriter& out) {
   for (int i = 0; i < num_rules; i++) {
     if (!out.composite(4, forkWriteRule, rules[i])) return false;
   }
-  return true;
+  if (!out.u8f(5, spam.getMode())) return false;
+  if (!out.u8f(6, spam.getThreshold())) return false;
+  // Stream the blob straight to the writer: serializing into the CLI staging
+  // buffer here would corrupt a model upload still being put in chunks
+  // whenever an unrelated save intervenes between chunks.
+  if (!out.header(9, (uint16_t)spam.modelBlobLen())) return false;
+  SpamBlobSinkCtx sink = { &out, true };
+  spam.modelBlobEmit(&spamBlobSink, &sink);
+  return sink.ok;
 }
 
 static bool forkReadChannel(ForkReader& in, uint32_t end, FilterChannel& c, bool& invalid) {
@@ -1098,6 +1054,10 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   if (apply) resetToDefaults();
   bool enabledLocal = true;
   uint16_t advertLocal = 0;
+  uint8_t spamMode = SPAM_DEFAULT_MODE <= SPAM_MODE_DROP ? SPAM_DEFAULT_MODE : SPAM_MODE_OFF;
+  uint8_t spamThreshold = SPAM_DEFAULT_THRESHOLD;
+  bool haveModel = false;
+  size_t modelLen = 0;
   bool wholeInvalid = false;
   bool badChans = false;
   bool badRules = false;
@@ -1154,6 +1114,31 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         }
         break;
       }
+      case 5: {
+        uint8_t v = 0;
+        if (!in.u8Value(len, v)) wholeInvalid = true;
+        else spamMode = v <= SPAM_MODE_DROP ? v : SPAM_DEFAULT_MODE;
+        break;
+      }
+      case 6: {
+        uint8_t v = 0;
+        if (!in.u8Value(len, v)) wholeInvalid = true;
+        else spamThreshold = (v >= 1 && v <= 100) ? v : SPAM_DEFAULT_THRESHOLD;
+        break;
+      }
+      case 9: {
+        // Validation passes (apply == false) run on every save and load:
+        // skip the blob there instead of copying it into the CLI staging
+        // buffer mid-upload. Only a real load stages it for setModelWeights.
+        if (!apply) {
+          if (!in.skip(len)) wholeInvalid = true;
+          break;
+        }
+        bool inv = false;
+        if (!in.bytesValue(len, spam_model_stage, sizeof(spam_model_stage), inv)) wholeInvalid = true;
+        else if (!inv) { haveModel = true; modelLen = len; }
+        break;
+      }
       default:
         if (!in.skip(len)) wholeInvalid = true;
         break;
@@ -1170,6 +1155,9 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     num_channels = nchans;
     num_rules = nrules;
     confineChanMasks(rules, num_rules, num_channels);
+    spam.setMode(spamMode);
+    spam.setThreshold(spamThreshold);
+    if (haveModel) spam.setModelWeights(spam_model_stage, modelLen);
   }
   return true;
 }
@@ -1499,175 +1487,6 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   }
   snprintf(reply, CLI_REPLY_MAX, "Err - unknown param '%s'", key);   // key is a raw command token
   return false;
-}
-
-// ---------------------------------------------------------------- spam scorer config
-
-static bool spamWriteFile(File& f, void* ctx) {
-  const FilterRules& filter = *(const FilterRules*)ctx;
-  uint8_t rec[SPAM_CFG_RECORD_BYTES] = { SPAM_CFG_VERSION, filter.getSpamMode(), filter.getSpamThreshold() };
-  return f.write(rec, SPAM_CFG_RECORD_BYTES) == SPAM_CFG_RECORD_BYTES;
-}
-
-static bool spamValidateFile(File& f, void* ctx) {
-  (void)ctx;
-  uint8_t rec[SPAM_CFG_RECORD_BYTES];
-  if (f.read(rec, SPAM_CFG_RECORD_BYTES) != SPAM_CFG_RECORD_BYTES) return false;
-  return rec[0] == SPAM_CFG_VERSION && rec[1] <= SPAM_MODE_DROP && rec[2] >= 1 && rec[2] <= 100;
-}
-
-void FilterRules::loadSpam(FILESYSTEM* fs) {
-  spam_save.reset();   // a reload supersedes any edit still waiting to be written
-  char path[64];
-  PersistLoadSource src = chooseConfigToLoad(fs, SPAM_CFG_FILE, spamValidateFile, NULL, path, sizeof(path));
-  if (src == PERSIST_LOAD_NONE) return;   // nothing usable: scorer stays off
-  File file = fsOpenRead(fs, path);
-  if (!file) return;
-  uint8_t rec[SPAM_CFG_RECORD_BYTES];
-  bool ok = file.read(rec, SPAM_CFG_RECORD_BYTES) == SPAM_CFG_RECORD_BYTES;
-  file.close();
-  if (!ok) return;
-  spam.setMode(rec[1]);
-  spam.setThreshold(rec[2]);
-  if (src == PERSIST_LOAD_RECOVERED) spam_save.markDirty();
-}
-
-void FilterRules::saveSpam(FILESYSTEM* fs) {
-  bool ok = saveStaged(fs, SPAM_CFG_FILE, spamWriteFile, this,
-                       spamValidateFile, NULL, spamValidateFile, NULL);
-  if (ok) spam_save.clear();
-  else spam_save.retryLater();
-}
-
-// ---------------------------------------------------------------- spam name memory
-// Header (SPAM_NAMES_HDR), the two Bloom generations, CRC-16 over header and
-// generations, so a damaged header cannot pass on its range checks alone.
-
-static uint16_t spamNamesCrc(uint16_t crc, const uint8_t* d, size_t n) {
-  for (size_t i = 0; i < n; i++) {
-    crc ^= (uint16_t)d[i] << 8;
-    for (uint8_t b = 0; b < 8; b++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
-  }
-  return crc;
-}
-
-static bool spamNamesWrite(File& f, void* ctx) {
-  FilterRules& filter = *(FilterRules*)ctx;
-  uint8_t hdr[SPAM_NAMES_HDR];
-  filter.spamNamesHeader(hdr);
-  const uint8_t* d = filter.spamNamesData();
-  const uint16_t crc = spamNamesCrc(spamNamesCrc(0xFFFF, hdr, SPAM_NAMES_HDR), d, SPAM_NAMES_BYTES);
-  const uint8_t c[2] = { (uint8_t)(crc >> 8), (uint8_t)crc };
-  return f.write(hdr, SPAM_NAMES_HDR) == SPAM_NAMES_HDR && f.write(d, SPAM_NAMES_BYTES) == SPAM_NAMES_BYTES
-         && f.write(c, 2) == 2;
-}
-
-// Stream the file through a small buffer: no 8 KB stack copy.
-static bool spamNamesCheck(File& f, uint8_t* into) {
-  uint8_t hdr[SPAM_NAMES_HDR];
-  if (f.read(hdr, SPAM_NAMES_HDR) != SPAM_NAMES_HDR || !SpamScorer::namesHeaderValid(hdr)) return false;
-  uint16_t crc = spamNamesCrc(0xFFFF, hdr, SPAM_NAMES_HDR);
-  uint8_t buf[64];
-  for (size_t off = 0; off < SPAM_NAMES_BYTES; off += sizeof(buf)) {
-    if (f.read(buf, sizeof(buf)) != (int)sizeof(buf)) return false;
-    crc = spamNamesCrc(crc, buf, sizeof(buf));
-    if (into) memcpy(into + off, buf, sizeof(buf));
-  }
-  uint8_t c[2];
-  if (f.read(c, 2) != 2) return false;
-  return crc == (uint16_t)(c[0] << 8 | c[1]);
-}
-
-static bool spamNamesValidate(File& f, void* ctx) {
-  (void)ctx;
-  return spamNamesCheck(f, NULL);
-}
-
-void FilterRules::spamNamesHeader(uint8_t hdr[SPAM_NAMES_HDR]) { spam.namesHeader(uptimeSeconds(), hdr); }
-
-void FilterRules::loadSpamNames(FILESYSTEM* fs) {
-  spam_names_saved_s = uptimeSeconds();
-  char path[64];
-  PersistLoadSource src = chooseConfigToLoad(fs, SPAM_NAMES_FILE, spamNamesValidate, NULL, path, sizeof(path));
-  if (src == PERSIST_LOAD_NONE) return;   // first boot: the scorer warms up before dropping
-  File file = fsOpenRead(fs, path);
-  if (!file) return;
-  uint8_t hdr[SPAM_NAMES_HDR];
-  bool ok = file.read(hdr, SPAM_NAMES_HDR) == SPAM_NAMES_HDR;
-  file.close();
-  file = fsOpenRead(fs, path);
-  if (!file) return;
-  ok = ok && spamNamesCheck(file, spam.namesBuffer());
-  file.close();
-  if (ok) spam.namesRestored(uptimeSeconds(), hdr);
-  else {
-    const uint8_t bad[SPAM_NAMES_HDR] = { 0 };
-    spam.namesRestored(uptimeSeconds(), bad);   // bad copy: start clean
-  }
-}
-
-bool FilterRules::saveSpamNames(FILESYSTEM* fs) {
-  return saveStaged(fs, SPAM_NAMES_FILE, spamNamesWrite, this, spamNamesValidate, NULL, spamNamesValidate, NULL);
-}
-
-// Convicted-line file: 2-byte header (version, next slot), SPAM_CONV_MAX records
-// of {fingerprint u32, seconds left u32}, CRC-16 over all of it. Its own file so
-// the name memory's format (and its warm-up) is untouched.
-static bool spamLinesWrite(File& f, void* ctx) {
-  FilterRules& filter = *(FilterRules*)ctx;
-  SpamScorer& s = filter.spamRef();
-  const uint32_t now_s = filter.spamNowS();
-  uint8_t hdr[2], rec[8];
-  s.convHeader(hdr);
-  uint16_t crc = spamNamesCrc(0xFFFF, hdr, 2);
-  if (f.write(hdr, 2) != 2) return false;
-  for (int k = 0; k < SPAM_CONV_MAX; k++) {
-    s.convRecord(now_s, k, rec);
-    crc = spamNamesCrc(crc, rec, 8);
-    if (f.write(rec, 8) != 8) return false;
-  }
-  const uint8_t c[2] = { (uint8_t)(crc >> 8), (uint8_t)crc };
-  return f.write(c, 2) == 2;
-}
-
-static bool spamLinesCheck(File& f) {
-  uint8_t hdr[2], rec[8], c[2];
-  if (f.read(hdr, 2) != 2 || !SpamScorer::convHeaderValid(hdr)) return false;
-  uint16_t crc = spamNamesCrc(0xFFFF, hdr, 2);
-  for (int k = 0; k < SPAM_CONV_MAX; k++) {
-    if (f.read(rec, 8) != 8) return false;
-    crc = spamNamesCrc(crc, rec, 8);
-  }
-  return f.read(c, 2) == 2 && crc == (uint16_t)(c[0] << 8 | c[1]);
-}
-
-static bool spamLinesValidate(File& f, void* ctx) {
-  (void)ctx;
-  return spamLinesCheck(f);
-}
-
-void FilterRules::loadSpamLines(FILESYSTEM* fs) {
-  char path[64];
-  if (chooseConfigToLoad(fs, SPAM_LINES_FILE, spamLinesValidate, NULL, path, sizeof(path)) == PERSIST_LOAD_NONE) return;
-  File file = fsOpenRead(fs, path);
-  if (!file) return;
-  const bool ok = spamLinesCheck(file);
-  file.close();
-  if (!ok) return;   // a bad copy: start with no convicted lines
-  file = fsOpenRead(fs, path);   // checked: now load it (no seek on every filesystem)
-  if (!file) return;
-  const uint32_t now_s = uptimeSeconds();
-  uint8_t hdr[2], rec[8];
-  if (file.read(hdr, 2) == 2) {
-    int k = 0;
-    for (; k < SPAM_CONV_MAX && file.read(rec, 8) == 8; k++) spam.convSet(now_s, k, rec);
-    if (k == SPAM_CONV_MAX) spam.convRestore(now_s, hdr);
-  }
-  file.close();
-}
-
-bool FilterRules::saveSpamLines(FILESYSTEM* fs) {
-  return saveStaged(fs, SPAM_LINES_FILE, spamLinesWrite, this, spamLinesValidate, NULL, spamLinesValidate, NULL);
 }
 
 // ---------------------------------------------------------------- CLI commands
@@ -2062,7 +1881,7 @@ static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
 }
 
 #define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|stats"
-#define SPAM_USAGE "Err - usage: spam [off|shadow|drop|threshold <1-100>|last|reset]"
+#define SPAM_USAGE "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset|model put|commit|reset]"
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
   // An oversized command is refused whole rather than acted on as a prefix, and
@@ -2188,12 +2007,11 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
       const uint32_t warm = filter.spamWarmRemaining();
       char names[40];
       if (warm > 0) snprintf(names, sizeof(names), "warming up %luh (no drops)", (unsigned long)((warm + 3599) / 3600));
-      else snprintf(names, sizeof(names), "names %s", filter.spamNamesLoaded() ? "restored" : "learned");
-      snprintf(reply, CLI_REPLY_MAX, "spam %s; threshold %u; scored %lu; flagged %lu; dropped %lu; replies held %lu; lines %u; %s",
+      else strcpy(names, "names learned");
+      snprintf(reply, CLI_REPLY_MAX, "spam %s; threshold %u; scored %lu; flagged %lu; dropped %lu; %s",
                mode_names[filter.getSpamMode()], filter.getSpamThreshold(),
                (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
-               (unsigned long)filter.getSpamDrops(), (unsigned long)filter.getSpamRepliesHeld(),
-               (unsigned)filter.getSpamLines(), names);
+               (unsigned long)filter.getSpamDrops(), names);
     } else if (strcmp(sub, "threshold") == 0) {
       long v;
       if (!parseIntRange(nextToken(&p), 1, 100, &v)) {
@@ -2204,13 +2022,50 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
         filter.setSpamThreshold((uint8_t)v);
         snprintf(reply, CLI_REPLY_MAX, "OK - spam threshold %ld", v);
       }
-    } else if (strcmp(sub, "last") == 0) {
-      if (!cliNoExtra(p, reply, SPAM_USAGE)) return;
-      filter.formatSpamLast(reply, CLI_REPLY_MAX, filter.uptimeSeconds());
     } else if (strcmp(sub, "reset") == 0) {
       if (!cliNoExtra(p, reply, SPAM_USAGE)) return;
       filter.resetSpamCounters();
       strcpy(reply, "OK - spam counters reset");
+    } else if (strcmp(sub, "model") == 0) {
+      char* what = nextToken(&p);
+      if (what == NULL) {
+        strcpy(reply, SPAM_USAGE);
+      } else if (strcmp(what, "reset") == 0) {
+        if (!cliNoExtra(p, reply, SPAM_USAGE)) return;
+        filter.resetSpamModel();
+        strcpy(reply, "OK - spam model reset");
+      } else if (strcmp(what, "put") == 0) {
+        char* offTok = nextToken(&p);
+        const char* hex = nextToken(&p);
+        long off;
+        size_t n = 0;
+        if (offTok == NULL || hex == NULL || !parseIntRange(offTok, 0, (long)(SpamScorer::MODEL_BLOB_MAX - 1), &off)) {
+          strcpy(reply, "Err - usage: spam model put <off> <hex>");
+        } else if (!cliNoExtra(p, reply, SPAM_USAGE)) {
+          return;
+        } else {
+          // An upload starts at offset 0: clear the staging buffer there so
+          // gaps and retries never mix in bytes from a previous upload.
+          if (off == 0) {
+            memset(filter.spamModelStage(), 0, SpamScorer::MODEL_BLOB_MAX);
+            filter.spamModelStageLen() = 0;
+          }
+          n = (size_t)cliDecodeHex(hex, strlen(hex), filter.spamModelStage() + off,
+                                   SpamScorer::MODEL_BLOB_MAX - (size_t)off);
+          if (!n) {
+            strcpy(reply, "Err - bad model hex");
+          } else {
+            const size_t end = (size_t)off + n;
+            if (end > filter.spamModelStageLen()) filter.spamModelStageLen() = (uint16_t)end;
+            snprintf(reply, CLI_REPLY_MAX, "OK - spam model %ld/%u", off + (long)n, (unsigned)filter.spamModelStageLen());
+          }
+        }
+      } else if (strcmp(what, "commit") == 0) {
+        if (!cliNoExtra(p, reply, SPAM_USAGE)) return;
+        strcpy(reply, filter.setSpamModel(filter.spamModelStage(), filter.spamModelStageLen()) ? "OK - spam model saved" : "Err - bad model blob");
+      } else {
+        strcpy(reply, SPAM_USAGE);
+      }
     } else {
       int m = -1;
       for (int i = 0; i <= SPAM_MODE_DROP; i++) if (strcmp(sub, mode_names[i]) == 0) m = i;

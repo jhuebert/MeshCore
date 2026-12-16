@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "FilterTestHelpers.h"
+#include "ForkConfig.h"   // ForkSinkWriter, for the spam staging regression test below
 
 // The on-disk config path and the lazy-save delay, mirroring PacketFilter.cpp.
 static constexpr uint8_t CFG_VERSION = 7;
@@ -5266,12 +5267,11 @@ static uint8_t spamMsg(FilterRules& filter, const char* sender, const char* text
                              payload.data, payload.len, nullptr, 100);
 }
 
-// A node that rebooted with a saved name memory: no warm-up, drops allowed.
-static void warmSpam(FilterRules& filter, NativeFS& fs) {
-  FilterRules donor;
-  ASSERT_TRUE(donor.saveSpamNames(&fs));
-  filter.loadSpamNames(&fs);
-  ASSERT_TRUE(filter.spamNamesLoaded());
+// The name memory is RAM-only, so every boot warms up for SPAM_WARMUP_S.
+// Prime the warm-up at t=0; tests then run bursts after SPAM_WARM_MS.
+static const uint32_t SPAM_WARM_MS = SPAM_WARMUP_S * 1000UL;
+static void warmSpam(FilterRules& filter) {
+  spamMsg(filter, "Warm Up", "warm up first message", 0, 0xFFFF);
 }
 
 // A rotating-identity burst: 20 random-looking names, one line, 20 s apart.
@@ -5291,7 +5291,7 @@ static int spamBurst(FilterRules& filter, uint8_t expect_last, uint32_t base_ms 
 }
 
 TEST_F(FilterTest, SpamCliModesAndThreshold) {
-  EXPECT_EQ(cli(filter, "spam"), "spam off; threshold 90; scored 0; flagged 0; dropped 0; replies held 0; lines 0; warming up 24h (no drops)");
+  EXPECT_EQ(cli(filter, "spam"), "spam off; threshold 80; scored 0; flagged 0; dropped 0; warming up 24h (no drops)");
   EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
   EXPECT_EQ(filter.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_EQ(cli(filter, "spam drop"), "OK - spam drop");
@@ -5300,19 +5300,9 @@ TEST_F(FilterTest, SpamCliModesAndThreshold) {
   EXPECT_EQ(cli(filter, "spam threshold 0"), "Err - threshold must be 1..100");
   EXPECT_EQ(cli(filter, "spam threshold 101"), "Err - threshold must be 1..100");
   EXPECT_EQ(filter.getSpamThreshold(), 75);
-  EXPECT_EQ(cli(filter, "spam bogus"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|last|reset]");
-  EXPECT_EQ(cli(filter, "spam drop extra"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|last|reset]");
+  EXPECT_EQ(cli(filter, "spam bogus"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset|model put|commit|reset]");
+  EXPECT_EQ(cli(filter, "spam drop extra"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset|model put|commit|reset]");
   EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
-}
-
-TEST_F(FilterTest, SpamConfigPersistsInItsOwnFile) {
-  cli(filter, "spam drop");
-  cli(filter, "spam threshold 80");
-  filter.saveSpam(&fs);
-  FilterRules restored;
-  restored.begin(&fs);
-  EXPECT_EQ(restored.getSpamMode(), SPAM_MODE_DROP);
-  EXPECT_EQ(restored.getSpamThreshold(), 80);
 }
 
 TEST_F(FilterTest, SpamOffScoresNothingWithNoRules) {
@@ -5328,77 +5318,77 @@ TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
   EXPECT_EQ(filter.getSpamDrops(), 0u);
 }
 
-TEST_F(FilterTest, SpamLastListsNewestFlagsWithoutText) {
-  cli(filter, "spam shadow");
-  EXPECT_EQ(cli(filter, "spam last"), "spam last: none flagged");
-  spamBurst(filter, FILTER_ACT_ALLOW);
-  std::string last = cli(filter, "spam last");
-  EXPECT_LE(last.size(), (size_t)CLI_REPLY_MAX - 1);
-  EXPECT_NE(last.find("Public"), std::string::npos) << last;
-  EXPECT_NE(last.find(" s"), std::string::npos) << last;
-  EXPECT_EQ(last.find("invalid"), std::string::npos) << last;   // never the message text
-  size_t entries = 1;
-  for (char c : last) entries += (c == ';');
-  EXPECT_LE(entries, (size_t)SPAM_LAST_N);
-  EXPECT_EQ(cli(filter, "spam last extra"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|last|reset]");
-  cli(filter, "spam reset");
-  EXPECT_EQ(cli(filter, "spam last"), "spam last: none flagged");
-}
-
-TEST_F(FilterTest, SpamLastTrimsSenderOnUtf8Boundary) {
-  cli(filter, "spam shadow");
-  cli(filter, "spam threshold 1");   // flag everything
-  for (int i = 0; i < 10; i++) {
-    spamMsg(filter, "\xF0\x9F\xA6\x8A|\xF0\x9F\xA6\x8A|\xF0\x9F\xA6\x8A", "IMPORTANT, please read", 1000000 + i * 20000, i);
-  }
-  ASSERT_GT(filter.getSpamFlagged(), 0u);
-  std::string last = cli(filter, "spam last");
-  // 3 x 4-byte emoji + 2 bars = 14 bytes; 12 fit, so the third emoji is dropped whole
-  EXPECT_NE(last.find(" \xF0\x9F\xA6\x8A|\xF0\x9F\xA6\x8A| h"), std::string::npos) << last;
-}
-
 TEST_F(FilterTest, SpamDropModeDropsRotatingBurst) {
-  warmSpam(filter, fs);
   cli(filter, "spam drop");
-  int drops = spamBurst(filter, FILTER_ACT_DROP);
+  warmSpam(filter);
+  int drops = spamBurst(filter, FILTER_ACT_DROP, SPAM_WARM_MS + 60000);
   EXPECT_GT(drops, 0);
   EXPECT_EQ(filter.getSpamDrops(), (uint32_t)drops);
   EXPECT_EQ(cli(filter, "spam reset"), "OK - spam counters reset");
   EXPECT_EQ(filter.getSpamDrops(), 0u);
 }
 
-// The burst's last sender, as spamBurst() names it.
-static std::string burstName(int i, int salt = 0) {
-  std::string n;
-  for (int c = 0; c < 8; c++) n += "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789%*<>(+=$"[(i * 7 + c * 13 + salt) % 42];
-  return n;
+TEST_F(FilterTest, SpamModelCliPutCommitReset) {
+  SpamScorer& sc = filter.spamScorer();
+  uint8_t blob[SpamScorer::MODEL_BLOB_MAX];
+  const size_t blobLen = sc.modelBlob(blob);
+  uint8_t defaults[SpamScorer::MODEL_BLOB_MAX];
+  memcpy(defaults, blob, blobLen);
+  const float big = 50.0f;   // B2 sits at the end of the blob; saturates the sigmoid
+  memcpy(blob + blobLen - 4, &big, 4);
+  char cmd[180];
+  auto stageBlob = [&](const uint8_t* data, bool expectOk) {
+    for (size_t off = 0; off < blobLen; off += 48) {
+      const size_t n = (blobLen - off < 48) ? (blobLen - off) : 48;
+      char hex[97];
+      for (size_t k = 0; k < n; k++) snprintf(hex + 2 * k, 3, "%02x", data[off + k]);
+      snprintf(cmd, sizeof(cmd), "spam model put %u %s", (unsigned)off, hex);
+      if (expectOk) EXPECT_NE(cli(filter, cmd).find("OK - spam model"), std::string::npos);
+      else cli(filter, cmd);
+    }
+  };
+  stageBlob(blob, true);
+  EXPECT_EQ(cli(filter, "spam model commit"), "OK - spam model saved");
+  // The staged blob is now the running model, byte for byte.
+  uint8_t running[SpamScorer::MODEL_BLOB_MAX];
+  EXPECT_EQ(sc.modelBlob(running), blobLen);
+  EXPECT_EQ(memcmp(blob, running, blobLen), 0);
+  EXPECT_EQ(cli(filter, "spam model reset"), "OK - spam model reset");
+  sc.modelBlob(blob);
+  EXPECT_EQ(memcmp(blob, defaults, blobLen), 0);
+  // A garbage blob is rejected at commit and leaves the running weights alone.
+  memset(blob, 0, blobLen);
+  stageBlob(blob, false);
+  EXPECT_EQ(cli(filter, "spam model commit"), "Err - bad model blob");
+  sc.modelBlob(blob);
+  EXPECT_EQ(memcmp(blob, defaults, blobLen), 0);
 }
 
-TEST_F(FilterTest, SpamHoldsBotRepliesToAFlaggedSender) {
-  warmSpam(filter, fs);
-  const uint32_t B = 1000000 + 7200000;   // the burst, two hours after the bot was first heard
-  cli(filter, "spam drop");
-  spamMsg(filter, "Rx Bot", "Rx bot online", 1000000, 29, 0x42);   // a long-standing bot: a familiar name
-  ASSERT_GT(spamBurst(filter, FILTER_ACT_DROP, B), 0);   // the last sender was flagged and dropped
-  const std::string reply = "Rx in Leeds | 4 hops @[" + burstName(19) + "]";
-  EXPECT_EQ(spamMsg(filter, "Rx Bot", reply.c_str(), B + 21 * 20000, 30, 0x42), FILTER_ACT_DROP);
-  EXPECT_EQ(filter.getSpamRepliesHeld(), 1u);
-  // The bot itself is not marked: an ordinary message from it still passes.
-  EXPECT_EQ(spamMsg(filter, "Rx Bot", "Rx in Leeds | 2 hops @[Alice]", B + 22 * 20000, 31, 0x42), FILTER_ACT_ALLOW);
-  // Half an hour later the sender's replies are no longer held.
-  EXPECT_EQ(spamMsg(filter, "Rx Bot", reply.c_str(), B + 19 * 20000 + (SPAM_FLAGGED_S + 60) * 1000, 32, 0x42), FILTER_ACT_ALLOW);
-  EXPECT_NE(cli(filter, "spam").find("replies held 1;"), std::string::npos) << cli(filter, "spam");
-}
-
-TEST_F(FilterTest, SpamShadowCountsBotRepliesWithoutDropping) {
-  warmSpam(filter, fs);
-  const uint32_t B = 1000000 + 7200000;   // the burst, two hours after the bot was first heard
-  cli(filter, "spam shadow");
-  spamMsg(filter, "Rx Bot", "Rx bot online", 1000000, 29, 0x42);
-  spamBurst(filter, FILTER_ACT_ALLOW, B);
-  const std::string reply = "@[" + burstName(19) + "] pong";
-  EXPECT_EQ(spamMsg(filter, "Rx Bot", reply.c_str(), B + 21 * 20000, 30, 0x42), FILTER_ACT_ALLOW);
-  EXPECT_EQ(filter.getSpamRepliesHeld(), 1u);
+TEST_F(FilterTest, SpamModelSaveDoesNotCorruptStagedUpload) {
+  // Regression: forkWrite used to serialize the active blob into the CLI
+  // staging buffer, so any config save between put chunks corrupted the
+  // upload. A save (forkWrite to a sink) between chunks must be harmless.
+  SpamScorer& sc = filter.spamScorer();
+  uint8_t blob[SpamScorer::MODEL_BLOB_MAX];
+  const size_t blobLen = sc.modelBlob(blob);
+  const float big = 50.0f;   // B2 at the end of the blob
+  memcpy(blob + blobLen - 4, &big, 4);
+  char cmd[180];
+  auto putChunk = [&](size_t off, size_t n) {
+    char hex[97];
+    for (size_t k = 0; k < n; k++) snprintf(hex + 2 * k, 3, "%02x", blob[off + k]);
+    snprintf(cmd, sizeof(cmd), "spam model put %u %s", (unsigned)off, hex);
+    EXPECT_NE(cli(filter, cmd).find("OK - spam model"), std::string::npos) << cmd;
+  };
+  putChunk(0, 48);
+  ForkSinkWriter sink;
+  ASSERT_TRUE(filter.forkWrite(sink));
+  putChunk(48, 48);
+  for (size_t off = 96; off < blobLen; off += 48) putChunk(off, blobLen - off < 48 ? blobLen - off : 48);
+  EXPECT_EQ(cli(filter, "spam model commit"), "OK - spam model saved");
+  uint8_t running[SpamScorer::MODEL_BLOB_MAX];
+  EXPECT_EQ(sc.modelBlob(running), blobLen);
+  EXPECT_EQ(memcmp(blob, running, blobLen), 0);
 }
 
 TEST_F(FilterTest, SpamColdStartFlagsButDoesNotDrop) {
@@ -5409,64 +5399,6 @@ TEST_F(FilterTest, SpamColdStartFlagsButDoesNotDrop) {
   // 24 h after the first message, drops begin (a new campaign, new names)
   EXPECT_GT(spamBurst(filter, FILTER_ACT_DROP, 1000000 + SPAM_WARMUP_S * 1000 + 60000, 1), 0);
   EXPECT_NE(cli(filter, "spam").find("names learned"), std::string::npos) << cli(filter, "spam");
-}
-
-TEST_F(FilterTest, SpamNamesPersistAcrossReboot) {
-  cli(filter, "spam shadow");
-  spamMsg(filter, "Alice", "morning all", 1000000, 1);
-  ASSERT_TRUE(filter.saveSpamNames(&fs));
-  ASSERT_TRUE(fs.exists(SPAM_NAMES_FILE));
-  EXPECT_EQ(fs.files[SPAM_NAMES_FILE].size(), (size_t)(SPAM_NAMES_HDR + SPAM_NAMES_BYTES + 2));
-  FilterRules rebooted;
-  rebooted.begin(&fs);
-  EXPECT_TRUE(rebooted.spamNamesLoaded());
-  EXPECT_NE(cli(rebooted, "spam").find("names restored"), std::string::npos) << cli(rebooted, "spam");
-}
-
-TEST_F(FilterTest, SpamCorruptNamesHeaderIsIgnored) {
-  // A header byte that still passes its range checks: only the CRC catches it.
-  ASSERT_TRUE(filter.saveSpamNames(&fs));
-  fs.files[SPAM_NAMES_FILE][2] ^= 0x01;   // seconds until the weekly rotation, low byte
-  fs.files.erase(std::string(SPAM_NAMES_FILE) + ".bak");
-  FilterRules rebooted;
-  rebooted.begin(&fs);
-  EXPECT_FALSE(rebooted.spamNamesLoaded());
-}
-
-TEST_F(FilterTest, SpamCorruptNamesFileIsIgnored) {
-  ASSERT_TRUE(filter.saveSpamNames(&fs));
-  fs.files[SPAM_NAMES_FILE][SPAM_NAMES_HDR + 100] ^= 0x40;   // bit rot: CRC no longer matches
-  fs.files.erase(std::string(SPAM_NAMES_FILE) + ".bak");
-  FilterRules rebooted;
-  rebooted.begin(&fs);
-  EXPECT_FALSE(rebooted.spamNamesLoaded());
-  EXPECT_NE(cli(rebooted, "spam").find("warming up"), std::string::npos);
-}
-
-TEST_F(FilterTest, SpamConvictedLinesSurviveARestart) {
-  cli(filter, "spam shadow");
-  for (int i = 0; i < 11; i++) spamMsg(filter, "Repost Account", "Join the new mesh at example dot invalid now", 1000000 + i * 60000, i);
-  EXPECT_EQ(filter.getSpamLines(), 1u);
-  ASSERT_TRUE(filter.saveSpamLines(&fs));
-  FilterRules rebooted;
-  rebooted.begin(&fs);
-  EXPECT_EQ(rebooted.getSpamLines(), 1u);
-  EXPECT_NE(cli(rebooted, "spam").find("lines 1;"), std::string::npos) << cli(rebooted, "spam");
-}
-
-TEST_F(FilterTest, SpamCorruptLinesFileIsIgnored) {
-  cli(filter, "spam shadow");
-  for (int i = 0; i < 11; i++) spamMsg(filter, "Repost Account", "Join the new mesh at example dot invalid now", 1000000 + i * 60000, i);
-  ASSERT_TRUE(filter.saveSpamLines(&fs));
-  fs.files[SPAM_LINES_FILE][2 + 3] ^= 0x10;   // bit rot in the first record: CRC no longer matches
-  fs.files.erase(std::string(SPAM_LINES_FILE) + ".bak");
-  FilterRules rebooted;
-  rebooted.begin(&fs);
-  EXPECT_EQ(rebooted.getSpamLines(), 0u);
-  fs.files[SPAM_LINES_FILE].resize(10);   // truncated
-  FilterRules again;
-  again.begin(&fs);
-  EXPECT_EQ(again.getSpamLines(), 0u);
 }
 
 TEST_F(FilterTest, SpamExplicitForwardRuleWins) {
