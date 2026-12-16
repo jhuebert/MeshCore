@@ -203,7 +203,7 @@ Content rules match against the repeater's store of named channels:
 - A `chan=` list can name every channel in the store. Its length is bounded by
   the CLI command length (about 180 characters), not by a limit of its own: a
   list of 32 short names fits, a list of long names may not. A command that
-  does not fit is refused whole (`Err - command too long`): it is never acted
+  does not fit is refused whole (`Err - usage`): it is never acted
   on as a truncated prefix.
 
 ### Sender and text
@@ -568,8 +568,8 @@ every packet type, and an advert does not match `type=txt,data`.
 Most payloads the repeater relays are **encrypted end-to-end**, so a rule can
 only see the envelope: `req`, `response`, `anonreq` and `msg` packets carry no
 readable sender or text. `sender=`, `text=` and `chan=` cannot match them:
-the repeater rejects such a rule outright (`Err - sender=/text=/chan= only
-match group traffic`) instead of accepting one that could never fire.
+the repeater rejects such a rule outright (`Err - value`) instead of accepting
+one that could never fire.
 Envelope predicates (`type`, `route`, `hops`, `len`, `snr`, `path`, `hsize`,
 `region`) all work normally on these types.
 
@@ -1091,9 +1091,7 @@ filter add chan=#test sender=^BotA$|^WeatherBot$
   literal name `(Alice|Bob)`, escape the pipe: `^(Alice\|Bob)$`.
 - **At most 8 alternatives** per pattern; exceeding it is rejected. An empty
   alternative (`A|`, `|A`, `A||B`) is rejected too, because a blank branch would
-  match everything. Both errors name the pattern they came from:
-  `Err - too many alternatives (max 8) in sender regex`,
-  `Err - empty alternative in sender regex`.
+  match everything. Both errors answer `Err - value`.
 - **A literal pipe needs an escape:** `text=a\|b` matches `a|b`, and `|` inside
   brackets (`[|]`) is a literal pipe too. A pipe inside one of this guide's
   tables is written `\|`: that is the plain `|` you type, escaped so the table
@@ -1241,11 +1239,10 @@ filter stats
 | Matches too broadly | Add `^`/`$` anchors; escape literal dots; remember `sender=Bot` matches `MyBot2` |
 | Combined rule matches nothing | Every condition must be true: test each one alone; check `route=`/case |
 | Pattern from an online tester misbehaves | Remove `/slashes/`, flags, groups, `{counts}`, `\b`. See the table above |
-| `Err - empty alternative in sender regex` | A `|` with nothing on one side: write `^A$\|^B$`, never end a pattern with a bare pipe |
-| `Err - too many alternatives (max 8) in text regex` | Fewer alternatives per pattern, a broader one (e.g. `^Bot`), or a second rule |
+| `Err - value` | Pattern too long or broken syntax; an empty alternative (`A\|`, `\|A`, `A\|\|B`) or more than 8 alternatives: shorten, simplify, or split into another rule |
 | Rule never fires, pattern looks odd (`*Bot`, `a**`, `A^B`) | Such a pattern matches nothing by design: nothing to repeat, or an anchor that is not at an edge. Rewrite it (`Bot\d*`, `^A.*B$`) |
 | Wrote `^(A\|B)$` and nothing matches | There are no groups: the `|` splits anyway, so it means *starts with `(A`* **or** *ends with `B)`*. Write `^A$\|^B$` |
-| "Bad/long regex" error | Pattern too long (see [Limits](#limits-and-good-to-knows)) or broken syntax; shorten or simplify |
+| `Err - value` from `sender=`/`text=` | Pattern too long (see [Limits](#limits-and-good-to-knows)) or broken syntax; shorten or simplify |
 | `aborted` counter grows | Pattern too complex, simplify it |
 | Drop rule never fires | An earlier overlapping rule (often a `forward` probe) is matching first |
 | A rule vanished after a reboot | The saved config was truncated or corrupt. Rules load only if each record is one this firmware could have written; the records that survived keep their indices, and everything from the first bad record on is dropped. Add the missing rules again with `filter add` |

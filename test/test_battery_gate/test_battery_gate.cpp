@@ -446,14 +446,14 @@ TEST_F(BatteryGateTest, SetSuspendAndResume) {
 }
 
 TEST_F(BatteryGateTest, RejectsNonNumeric) {
-  EXPECT_EQ(cli(gate, board, "abc"), "Err - usage: battery | battery off | battery <suspend-mV> [resume-mV]");
-  EXPECT_EQ(cli(gate, board, "3400 low"), "Err - usage: battery | battery off | battery <suspend-mV> [resume-mV]");
+  EXPECT_EQ(cli(gate, board, "abc"), "Err - usage");
+  EXPECT_EQ(cli(gate, board, "3400 low"), "Err - usage");
   EXPECT_FALSE(gate.isEnabled());
 }
 
 TEST_F(BatteryGateTest, RejectsResumeNotGreaterThanSuspend) {
-  EXPECT_EQ(cli(gate, board, "3400 3400"), "Err - resume must be greater than suspend");
-  EXPECT_EQ(cli(gate, board, "3400 3300"), "Err - resume must be greater than suspend");
+  EXPECT_EQ(cli(gate, board, "3400 3400"), "Err - value");
+  EXPECT_EQ(cli(gate, board, "3400 3300"), "Err - value");
   EXPECT_FALSE(gate.isEnabled());
 }
 
@@ -467,7 +467,7 @@ TEST_F(BatteryGateTest, ImplicitResumeRefusesInsteadOfClamping) {
 
   for (const char* cmd : { "9801", "9900", "10000" }) {
     std::string reply = cli(gate, board, cmd);
-    EXPECT_EQ(reply, "Err - default resume exceeds 10000mV; specify resume") << cmd;
+    EXPECT_EQ(reply, "Err - range") << cmd;
   }
   // the refused commands changed nothing
   EXPECT_EQ(gate.getSuspendMilliVolts(), 9800);
@@ -490,9 +490,9 @@ TEST_F(BatteryGateTest, InvalidThresholdPairIsRejectedByTheApiToo) {
 }
 
 TEST_F(BatteryGateTest, RejectsOutOfRange) {
-  EXPECT_EQ(cli(gate, board, "0"), "Err - millivolts must be 1..10000");
-  EXPECT_EQ(cli(gate, board, "10001"), "Err - millivolts must be 1..10000");
-  EXPECT_EQ(cli(gate, board, "3400 10001"), "Err - millivolts must be 1..10000");
+  EXPECT_EQ(cli(gate, board, "0"), "Err - range");
+  EXPECT_EQ(cli(gate, board, "10001"), "Err - range");
+  EXPECT_EQ(cli(gate, board, "3400 10001"), "Err - range");
   EXPECT_FALSE(gate.isEnabled());
 }
 

@@ -351,9 +351,9 @@ TEST_F(HamTest, CliCallsignRules) {
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign n0call", b), "OK - callsign set to N0CALL");
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign", b), "callsign is N0CALL");
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign AB", b),
-            "Err - callsign must be one word, 3..15 chars");
+            "Err - name");
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign ABCDEF1234567890", b),
-            "Err - callsign must be one word, 3..15 chars");
+            "Err - name");
   EXPECT_NE(cli(ham, "N0CALL Test", "callsign OK extra", b).find("usage"), std::string::npos);
 }
 
@@ -375,12 +375,12 @@ TEST_F(HamTest, CliRejectsMalformedArguments) {
 
   // Quoted and tabbed values are not one word, so they must be refused whole.
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign \"N0 CALL\"", b),
-            "Err - callsign must be one word, 3..15 chars");
+            "Err - name");
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign N0\tCALL", b),
-            "Err - callsign must be one word, 3..15 chars");
+            "Err - name");
   EXPECT_STREQ(ham.getCallsign(), "");
   EXPECT_EQ(cli(ham, "N0CALL Test", "channel add \"#two words\"", b),
-            "Err - channel name must be one word, max 14 characters after #");
+            "Err - name");
   EXPECT_EQ(ham.getTagCount(), 0);
 }
 
@@ -391,8 +391,8 @@ TEST_F(HamTest, CliTxShowsAndSetsOnlyPublicPower) {
   EXPECT_EQ(ham.getHamDbm(), 22);
   EXPECT_EQ(ham.getPrivateDbm(), 7);   // set tx untouched
   EXPECT_EQ(cli(ham, "N0CALL Test", "tx -9", b), "OK - ham tx set to -9 dBm");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "tx 31", b), "Err - ham tx must be a number from -9 to 30");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "tx abc", b), "Err - ham tx must be a number from -9 to 30");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "tx 31", b), "Err - range");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "tx abc", b), "Err - range");
   // No legacy power verbs from the source fork.
   EXPECT_NE(cli(ham, "N0CALL Test", "public 22", b).find("usage"), std::string::npos);
   EXPECT_NE(cli(ham, "N0CALL Test", "private 7", b).find("usage"), std::string::npos);
@@ -405,12 +405,12 @@ TEST_F(HamTest, CliChannelRules) {
   EXPECT_EQ(cli(ham, "N0CALL Test", "channel add #Nebraska", b), "OK - #Nebraska now uses ham power");
   EXPECT_EQ(cli(ham, "N0CALL Test", "channels", b), "Public, #test, #Nebraska");
   // Duplicate, one word, length, case sensitivity.
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add #test", b).find("already"), std::string::npos);
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add \"#two words\"", b).find("one word"), std::string::npos);
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add #123456789012345", b).find("max 14"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "channel add #test", b).find("Err - exists"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "channel add \"#two words\"", b).find("Err - name"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "channel add #123456789012345", b).find("Err - name"), std::string::npos);
   EXPECT_EQ(cli(ham, "N0CALL Test", "channel add #nebraska", b), "OK - #nebraska now uses ham power");
   EXPECT_EQ(cli(ham, "N0CALL Test", "channel remove #test", b), "OK - #test removed");
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel remove #test", b).find("not on the list"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "channel remove #test", b).find("Err - not found"), std::string::npos);
   // The ham list is self-contained: no filter config file is touched.
   EXPECT_FALSE(fs.exists("/filter_cfg"));
 }
@@ -428,7 +428,7 @@ TEST_F(HamTest, CliChannelFullList) {
 
 TEST_F(HamTest, CliStatsAndUsage) {
   CliReplyBuf b;
-  EXPECT_EQ(cli(ham, "N0CALL Test", "help", b).substr(0, 12), std::string("Err - usage:"));
+  EXPECT_EQ(cli(ham, "N0CALL Test", "help", b), "Err - usage");
   EXPECT_NE(cli(ham, "N0CALL Test", "bogus", b).find("usage"), std::string::npos);
   EXPECT_EQ(cli(ham, "N0CALL Test", "stats", b),
             "0 public, 0 private; applied 7 dBm; next ID 0s");

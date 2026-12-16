@@ -1172,14 +1172,14 @@ TEST(Radio2Cli, PolicyAndAdvert) {
   EXPECT_STREQ(reply, "OK - radio2 policy primary=other,secondary=drop");
 
   radio2CLI(r, false, false, "policy nope", reply);
-  EXPECT_STREQ(reply, "Err - radio2 policy must be same|other|both|drop");
+  EXPECT_STREQ(reply, "Err - value");
 
   radio2CLI(r, false, false, "advert", reply);
   EXPECT_STREQ(reply, "> primary");
   radio2CLI(r, false, false, "advert both", reply);
   EXPECT_STREQ(reply, "OK - radio2 advert both");
   radio2CLI(r, false, false, "advert nope", reply);
-  EXPECT_STREQ(reply, "Err - radio2 advert must be primary|both");
+  EXPECT_STREQ(reply, "Err - value");
 }
 
 TEST(Radio2Cli, Off) {
@@ -1204,29 +1204,29 @@ TEST(Radio2Cli, Errors) {
   char reply[CLI_REPLY_MAX];
 
   radio2CLI(r, false, false, "915,125", reply);
-  EXPECT_STREQ(reply, "Err - radio2 preset must be <freq>,<bw>,<sf>,<cr>");
+  EXPECT_STREQ(reply, "Err - value");
 
   radio2CLI(r, false, false, "915,125,10,5", reply);
   EXPECT_STREQ(reply, "OK - radio2 915,125,10,5");
 
   radio2CLI(r, false, false, "910.6,125,10,5", reply);
-  EXPECT_STREQ(reply, "Err - radio2 overlaps radio");
+  EXPECT_STREQ(reply, "Err - state");
 
   radio2CLI(r, true, false, "916,125,10,5", reply);
-  EXPECT_STREQ(reply, "Err - radio.rxps is on; set radio.rxps off first");
+  EXPECT_STREQ(reply, "Err - state");
 
   radio2CLI(r, false, true, "916,125,10,5", reply);
-  EXPECT_STREQ(reply, "Err - radio2 conflicts with extra.sf; clear extra SF first");
+  EXPECT_STREQ(reply, "Err - state");
 
   radio2CLI(r, false, false, "status junk", reply);
-  EXPECT_EQ(strncmp(reply, "Err - usage:", 12), 0);
+  EXPECT_STREQ(reply, "Err - usage");
   EXPECT_LE(strlen(reply), (size_t)CLI_REPLY_MAX - 1);
 
   radio2CLI(r, false, false, "915,125,10,5 junk", reply);
-  EXPECT_EQ(strncmp(reply, "Err - usage:", 12), 0);
+  EXPECT_STREQ(reply, "Err - usage");
 
   radio2CLI(r, false, false, "915,125,10,5,6", reply);
-  EXPECT_STREQ(reply, "Err - radio2 preset must be <freq>,<bw>,<sf>,<cr>");
+  EXPECT_STREQ(reply, "Err - value");
 }
 
 TEST(Radio2Cli, Timing) {

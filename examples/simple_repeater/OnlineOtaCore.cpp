@@ -56,12 +56,12 @@ void OnlineOtaCore::begin(OnlineOtaNet* net, OtaUpdate* ota,
 
 bool OnlineOtaCore::setVersion(const char* version, char* reply) {
   if (needsAwake()) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - fetch already active; abort first");
+    strcpy(reply, cliErrBusy);
     return false;
   }
   char canonical[ONLINE_OTA_MAX_VERSION + 1];
   if (!OnlineOtaPolicy::normalizeVersion(version, canonical, sizeof(canonical))) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - invalid version token");
+    strcpy(reply, cliErrValue);
     return false;
   }
   snprintf(_version, sizeof(_version), "%s", canonical);
@@ -72,12 +72,12 @@ bool OnlineOtaCore::setVersion(const char* version, char* reply) {
 
 bool OnlineOtaCore::setSha(const char* sha, char* reply) {
   if (needsAwake()) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - fetch already active; abort first");
+    strcpy(reply, cliErrBusy);
     return false;
   }
   uint8_t digest[32];
   if (!OnlineOtaPolicy::parseSha(sha, digest)) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - sha256 must be 64 hex chars");
+    strcpy(reply, cliErrSha);
     return false;
   }
   memcpy(_sha, digest, sizeof(_sha));
@@ -89,29 +89,29 @@ bool OnlineOtaCore::setSha(const char* sha, char* reply) {
 
 bool OnlineOtaCore::start(char* reply) {
   if (!_ver_set || !_sha_set) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - set ver and sha first");
+    strcpy(reply, cliErrState);
     return false;
   }
   if (_ota->state() == OtaUpdate::State::Staging ||
       _ota->state() == OtaUpdate::State::Ready) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - staging active; abort first");
+    strcpy(reply, cliErrBusy);
     return false;
   }
   if (_phase != Phase::Idle && _phase != Phase::Error) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - fetch already active; abort first");
+    strcpy(reply, cliErrBusy);
     return false;
   }
   if (_env[0] == 0 || _net == nullptr || !_net->available() || _ota == nullptr ||
       _slot_size == 0) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - unsupported board");
+    strcpy(reply, cliErrUnsupported);
     return false;
   }
   if (_ota->batterySuspended()) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - battery gate active; staging refused");
+    strcpy(reply, cliErrBusy);
     return false;
   }
   if (!OnlineOtaPolicy::buildAssetUrl(_version, _env, _url, sizeof(_url))) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - invalid version token");
+    strcpy(reply, cliErrValue);
     return false;
   }
 
@@ -252,34 +252,34 @@ void onlineOtaCLI(OnlineOtaCore& core, const char* sub, char* reply) {
   char* cmd = args.next();
 
   if (cmd == nullptr || strcmp(cmd, "net") == 0) {
-    if (cmd != nullptr && !args.noExtra(reply, OTA_USAGE)) return;
+    if (cmd != nullptr && !args.noExtra(reply, cliErrUsage)) return;
     core.formatNet(reply, CLI_REPLY_MAX);
     return;
   }
   if (strcmp(cmd, "fetch") == 0) {
     char* verb = args.next();
-    if (verb == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", OTA_USAGE); return; }
+    if (verb == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage); return; }
     if (strcmp(verb, "ver") == 0) {
       char* value = args.next();
-      if (value == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", OTA_USAGE); return; }
-      if (!args.noExtra(reply, OTA_USAGE)) return;
+      if (value == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage); return; }
+      if (!args.noExtra(reply, cliErrUsage)) return;
       core.setVersion(value, reply);
       return;
     }
     if (strcmp(verb, "sha") == 0) {
       char* value = args.next();
-      if (value == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", OTA_USAGE); return; }
-      if (!args.noExtra(reply, OTA_USAGE)) return;
+      if (value == nullptr) { snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage); return; }
+      if (!args.noExtra(reply, cliErrUsage)) return;
       core.setSha(value, reply);
       return;
     }
     if (strcmp(verb, "start") == 0) {
-      if (!args.noExtra(reply, OTA_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       core.start(reply);
       return;
     }
   }
-  snprintf(reply, CLI_REPLY_MAX, "%s", OTA_USAGE);
+  snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage);
 }
 
 #endif // OTA_HAS_ONLINE_FETCH

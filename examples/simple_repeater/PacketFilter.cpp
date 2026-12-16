@@ -1274,8 +1274,8 @@ static bool setPattern(char* dest, size_t dest_sz, const char* pattern, const ch
     strcpy(dest, pattern);
     return true;
   }
-  if (why[0]) snprintf(reply, CLI_REPLY_MAX, "Err - %s in %s regex", why, field);
-  else snprintf(reply, CLI_REPLY_MAX, "Err - bad/long %s regex", field);
+  if (why[0]) strcpy(reply, cliErrValue);
+  else strcpy(reply, cliErrValue);
   return false;
 }
 
@@ -1293,7 +1293,7 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
       const char* comma = strchr(np, ',');
       size_t n = comma ? (size_t)(comma - np) : strlen(np);
       if (n == 0 || (n == 1 && np[0] == '#')) {
-        strcpy(reply, "Err - empty chan name");
+        strcpy(reply, cliErrName);
         return false;
       }
       // a stored name is at most FILTER_CHAN_NAME_LEN-1 chars, so a longer one
@@ -1311,9 +1311,9 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
       }
       if (idx < 0) {
         if (np[0] == '#' && filter.getNumChannels() >= FILTER_MAX_CHANNELS) {
-          strcpy(reply, "Err - chan store full");
+          strcpy(reply, cliErrFull);
         } else {
-          snprintf(reply, CLI_REPLY_MAX, "Err - unknown chan '%.*s'", (int)n, np);
+          strcpy(reply, cliErrNotFound);
         }
         return false;
       }
@@ -1330,7 +1330,7 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   if (strcmp(key, "chanhash") == 0) {
     uint8_t len;
     if (!parseHexHash(val, &r->chan_hash, sizeof(r->chan_hash), &len)) {
-      strcpy(reply, "Err - chanhash must be 2 hex chars");
+      strcpy(reply, cliErrValue);
       return false;
     }
     r->chan_flags |= FILTER_CHANFLG_HASH_SET;
@@ -1338,7 +1338,7 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   }
   if (strcmp(key, "type") == 0) {
     char vals[80];   // room for the whole name list, comma-separated
-    if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, "Err - bad type"); return false; }
+    if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, cliErrValue); return false; }
     uint16_t mask = 0;
     bool any = false;
     char* vp = vals;
@@ -1348,7 +1348,7 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
       unsigned i;
       for (i = 0; i < FILTER_TYPE_NAME_COUNT && strcmp(t, FILTER_TYPE_NAMES[i].name) != 0; i++) {}
       if (i == FILTER_TYPE_NAME_COUNT) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - unknown type '%s'", t);
+        strcpy(reply, cliErrNotFound);
         return false;
       }
       mask |= (1 << FILTER_TYPE_NAMES[i].type);
@@ -1362,44 +1362,44 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   if (strcmp(key, "route") == 0) {
     if (strcmp(val, "flood") == 0) r->route_mask = FILTER_ROUTE_FLOOD;
     else if (strcmp(val, "direct") == 0) r->route_mask = FILTER_ROUTE_DIRECT;
-    else { strcpy(reply, "Err - route must be flood|direct"); return false; }
+    else { strcpy(reply, cliErrValue); return false; }
     return true;
   }
   if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0) {
     const bool is_snr = (strcmp(key, "snr") == 0);
     Interval* iv = is_snr ? &r->snr : (strcmp(key, "hops") == 0 ? &r->hops : &r->len);
     if (!parseInterval(val, *iv, is_snr ? IV_SNR_DB : IV_UNSIGNED)) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - bad %s interval", key);
+      strcpy(reply, cliErrValue);
       return false;
     }
     return true;
   }
   if (strcmp(key, "path") == 0) {
     if (!parsePath(val, r) || r->path.count == 0) {
-      strcpy(reply, "Err - bad path spec");
+      strcpy(reply, cliErrValue);
       return false;
     }
     return true;
   }
   if (strcmp(key, "region") == 0) {
     char vals[80];
-    if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, "Err - region list too long"); return false; }
+    if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, cliErrValue); return false; }
     char list[FILTER_REGION_LIST_LEN];
     list[0] = 0;
     char* vp = vals;
     char* t;
     while ((t = strsep(&vp, ",")) != NULL) {
-      if (t[0] == 0) { strcpy(reply, "Err - empty region name"); return false; }
+      if (t[0] == 0) { strcpy(reply, cliErrName); return false; }
       const char* canon;
       if (strcmp(t, "unscoped") == 0 || strcmp(t, "*") == 0) {
         canon = "unscoped";   // keyword wins, even if a region were named "unscoped"
       } else {
         RegionEntry* reg = regions->findByNamePrefix(t);
-        if (reg == NULL) { snprintf(reply, CLI_REPLY_MAX, "Err - unknown region '%s'", t); return false; }
+        if (reg == NULL) { strcpy(reply, cliErrNotFound); return false; }
         canon = reg->name;
       }
       size_t used = strlen(list);
-      if (used + strlen(canon) + 2 > sizeof(list)) { strcpy(reply, "Err - region list too long"); return false; }
+      if (used + strlen(canon) + 2 > sizeof(list)) { strcpy(reply, cliErrValue); return false; }
       if (used) list[used++] = ',';
       strcpy(&list[used], canon);
     }
@@ -1408,20 +1408,20 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   }
   if (strcmp(key, "hsize") == 0) {
     char vals[12];
-    if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, "Err - bad hsize"); return false; }
+    if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, cliErrValue); return false; }
     uint8_t mask = 0;
     char* vp = vals;
     char* t;
     while ((t = strsep(&vp, ",")) != NULL) {
       long v;
-      if (!parseIntRange(t, 1, 4, &v)) { strcpy(reply, "Err - hsize values are 1..4"); return false; }
+      if (!parseIntRange(t, 1, 4, &v)) { strcpy(reply, cliErrRange); return false; }
       mask |= (1 << (v - 1));
     }
     r->hash_size_mask = mask;   // a repeated hsize= replaces the earlier list
     return true;
   }
   if (strcmp(key, "sender") == 0 || strcmp(key, "text") == 0) {
-    if (val[0] == 0) { strcpy(reply, "Err - empty regex"); return false; }   // matches everything
+    if (val[0] == 0) { strcpy(reply, cliErrValue); return false; }   // matches everything
     const bool is_sender = (strcmp(key, "sender") == 0);
     return setPattern(is_sender ? r->sender : r->text,
                       is_sender ? FILTER_SENDER_PATTERN_LEN : FILTER_TEXT_PATTERN_LEN,
@@ -1430,13 +1430,13 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   if (strcmp(key, "action") == 0) {
     if (strcmp(val, "drop") == 0) r->action = FILTER_ACT_DROP;
     else if (strcmp(val, "forward") == 0) r->action = FILTER_ACT_FORWARD;
-    else { strcpy(reply, "Err - action must be drop|forward"); return false; }
+    else { strcpy(reply, cliErrValue); return false; }
     return true;
   }
   if (strcmp(key, "prob") == 0) {
     long v;
     if (!parseIntRange(val, 1, 100, &v)) {
-      strcpy(reply, "Err - prob must be 1..100 (omit for 100%)");
+      strcpy(reply, cliErrRange);
       return false;
     }
     r->prob = (uint8_t)v;
@@ -1445,17 +1445,15 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   if (strcmp(key, "throttle") == 0) {
     long v;
     if (!parseIntRange(val, 1, 65535, &v)) {
-      strcpy(reply, "Err - throttle must be 1..65535 s (omit for no limit)");
+      strcpy(reply, cliErrRange);
       return false;
     }
     r->throttle = (uint16_t)v;
     return true;
   }
-  snprintf(reply, CLI_REPLY_MAX, "Err - unknown param '%s'", key);   // key is a raw command token
+  strcpy(reply, cliErrNotFound);   // key is a raw command token
   return false;
 }
-
-#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair"
 
 // ---------------------------------------------------------------- dead-pair CLI
 
@@ -1465,22 +1463,22 @@ static void cliDeadPair(FilterRules& filter, CliCursor& args, char* reply) {
   bool on = false;
 
   if (cmd == NULL || strcmp(cmd, "status") == 0) {
-    if (!args.noExtra(reply, FILTER_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     CliBuf buf(reply, CLI_REPLY_MAX);
     buf.add("%s; pairs %d/%d; dead %d; refused req %lu anon %lu; probes %lu; timed out %lu",
             dp.isEnabled() ? "on" : "off", dp.numUsed(), DeadPairFilter::SLOTS, dp.numDead(),
             (unsigned long)dp.refusedReq(), (unsigned long)dp.refusedAnon(),
             (unsigned long)dp.probes(), (unsigned long)dp.timedOut());
   } else if (cliOnOff(cmd, on)) {
-    if (!args.noExtra(reply, FILTER_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     filter.setDeadPairEnabled(on);
     snprintf(reply, CLI_REPLY_MAX, "OK - deadpair %s", on ? "on" : "off");
   } else if (strcmp(cmd, "clear") == 0) {
-    if (!args.noExtra(reply, FILTER_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     dp.clear();
     strcpy(reply, "OK - deadpair cleared");
   } else {
-    strcpy(reply, FILTER_USAGE);
+    strcpy(reply, cliErrUsage);
   }
 }
 
@@ -1509,7 +1507,7 @@ static void cliChanList(FilterRules& filter, int start, char* reply) {
     return;
   }
   if (start >= n) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - start index %d is past the last channel (%d)", start, n - 1);
+    strcpy(reply, cliErrRange);
     return;
   }
 
@@ -1541,27 +1539,27 @@ static void cliChanList(FilterRules& filter, int start, char* reply) {
 static void cliChanAdd(FilterRules& filter, CliCursor& args, char* reply) {
   char* name = args.next();
   char* psk = args.next();
-  if (name == NULL) { strcpy(reply, FILTER_USAGE); return; }
-  if (!args.noExtra(reply, FILTER_USAGE)) return;
-  if (strlen(name) >= FILTER_CHAN_NAME_LEN) { strcpy(reply, "Err - name too long"); return; }
-  if (name[0] == '#' && name[1] == 0) { strcpy(reply, "Err - empty chan name"); return; }
+  if (name == NULL) { strcpy(reply, cliErrUsage); return; }
+  if (!args.noExtra(reply, cliErrUsage)) return;
+  if (strlen(name) >= FILTER_CHAN_NAME_LEN) { strcpy(reply, cliErrName); return; }
+  if (name[0] == '#' && name[1] == 0) { strcpy(reply, cliErrName); return; }
   if (!validChannelName(name)) {
-    strcpy(reply, "Err - chan name must not contain , = \" or control chars");
+    strcpy(reply, cliErrName);
     return;
   }
-  if (filter.findChannel(name) != NULL) { strcpy(reply, "Err - channel exists"); return; }
+  if (filter.findChannel(name) != NULL) { strcpy(reply, cliErrExists); return; }
   if (psk != NULL && psk[0]) {
     size_t hex_len = strlen(psk);
     if (hex_len != 32 && hex_len != 64) {
-      strcpy(reply, "Err - psk must be 32 or 64 hex chars");
+      strcpy(reply, cliErrPsk);
       return;
     }
   } else if (name[0] != '#') {
-    strcpy(reply, "Err - psk required for non-# names");
+    strcpy(reply, cliErrPsk);
     return;
   }
   auto ch = filter.addChannel(name, psk);
-  if (ch == NULL) { strcpy(reply, "Err - bad psk or store full"); return; }
+  if (ch == NULL) { strcpy(reply, cliErrValue); return; }
   // Core tries at most four distinct keys per on-air tag (Mesh.cpp). Aliases of
   // one key are free, but a tag carrying more distinct keys than that has
   // channels that will silently never decrypt here — say so instead.
@@ -1573,10 +1571,10 @@ static void cliChanAdd(FilterRules& filter, CliCursor& args, char* reply) {
 
 static void cliChanDel(FilterRules& filter, CliCursor& args, char* reply) {
   char* name = args.next();
-  if (name == NULL) { strcpy(reply, FILTER_USAGE); return; }
-  if (!args.noExtra(reply, FILTER_USAGE)) return;
+  if (name == NULL) { strcpy(reply, cliErrUsage); return; }
+  if (!args.noExtra(reply, cliErrUsage)) return;
   int idx = filter.indexOfChannel(name);
-  if (idx < 0) { strcpy(reply, "Err - unknown channel"); return; }
+  if (idx < 0) { strcpy(reply, cliErrNotFound); return; }
   filter.delChannel(idx);
   snprintf(reply, CLI_REPLY_MAX, "OK - chan %s deleted", name);
 }
@@ -1592,7 +1590,7 @@ static void rollbackAdd(FilterRules& filter, int idx, int chans_before) {
 
 static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
   FilterRule* r = filter.addRule();
-  if (r == NULL) { strcpy(reply, "Err - rule list full"); return; }
+  if (r == NULL) { strcpy(reply, cliErrFull); return; }
   int idx = filter.getNumRules() - 1;
   int chans_before = filter.getNumChannels();
 
@@ -1600,7 +1598,7 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, cha
   while ((tok = args.next()) != NULL) {
     char* eq = strchr(tok, '=');
     if (eq == NULL) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - expected key=value, got '%s'", tok);
+      strcpy(reply, cliErrValue);
       rollbackAdd(filter, idx, chans_before);
       return;
     }
@@ -1617,7 +1615,7 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, cha
   // the user explicitly named types: an unset type= stays a wildcard.
   if (contentPredicates(r) != FILTER_CONTENT_NONE && type_all != 0 &&
       !(type_all & (FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) {
-    strcpy(reply, "Err - sender=/text=/chan= only match group traffic");
+    strcpy(reply, cliErrValue);
     rollbackAdd(filter, idx, chans_before);
     return;
   }
@@ -1819,7 +1817,7 @@ static void cliList(FilterRules& filter, int start, char* reply) {
   const int n = filter.getNumRules();
   if (n == 0) { strcpy(reply, "no rules"); return; }
   if (start >= n) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - start index %d is past the last rule (%d)", start, n - 1);
+    strcpy(reply, cliErrRange);
     return;
   }
 
@@ -1841,7 +1839,7 @@ static void cliList(FilterRules& filter, int start, char* reply) {
 }
 
 static void cliGet(FilterRules& filter, int idx, char* reply) {
-  if (idx < 0 || idx >= filter.getNumRules()) { strcpy(reply, "Err - no such rule"); return; }
+  if (idx < 0 || idx >= filter.getNumRules()) { strcpy(reply, cliErrNotFound); return; }
   auto r = filter.getRule(idx);
   CliBuf buf(reply, CLI_REPLY_MAX);
   formatRuleBody(filter, r, buf);
@@ -1864,10 +1862,10 @@ static void cliStats(FilterRules& filter, char* reply) {
 }
 
 static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
-  if (arg == NULL || arg[0] < '0' || arg[0] > '9') { strcpy(reply, "Err - rule index required"); return false; }
+  if (arg == NULL || arg[0] < '0' || arg[0] > '9') { strcpy(reply, cliErrValue); return false; }
   char* end;
   long v = strtol(arg, &end, 10);   // full token must be consumed ("0x10" is not an index)
-  if (*end != 0 || v < 0 || v >= filter.getNumRules()) { strcpy(reply, "Err - no such rule"); return false; }
+  if (*end != 0 || v < 0 || v >= filter.getNumRules()) { strcpy(reply, cliErrNotFound); return false; }
   idx = (int)v;
   return true;
 }
@@ -1885,7 +1883,7 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
   if (cmd == NULL) {
     cliStatus(filter, reply);
   } else if (cliOnOff(cmd, on)) {
-    if (!args.noExtra(reply, FILTER_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     filter.setEnabled(on);
     snprintf(reply, CLI_REPLY_MAX, "OK - filter %s", on ? "on" : "off");
   } else if (strcmp(cmd, "chan") == 0) {
@@ -1896,20 +1894,19 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
       if (tok != NULL) {
         long v;
         if (!parseIntRange(tok, 0, FILTER_MAX_CHANNELS - 1, &v)) {
-          snprintf(reply, CLI_REPLY_MAX, "Err - chan list start index must be 0..%d",
-                   FILTER_MAX_CHANNELS - 1);
+          strcpy(reply, cliErrRange);
           return;
         }
         start = (int)v;
       }
-      if (!args.noExtra(reply, FILTER_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       cliChanList(filter, start, reply);
     } else if (strcmp(sub, "add") == 0) {
       cliChanAdd(filter, args, reply);
     } else if (strcmp(sub, "del") == 0) {
       cliChanDel(filter, args, reply);
     } else {
-      strcpy(reply, FILTER_USAGE);
+      strcpy(reply, cliErrUsage);
     }
   } else if (strcmp(cmd, "add") == 0) {
     cliAdd(filter, regions, args, reply);
@@ -1919,24 +1916,24 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     if (tok != NULL) {
       long v;
       if (!parseIntRange(tok, 0, FILTER_MAX_RULES - 1, &v)) {
-        strcpy(reply, FILTER_USAGE);
+        strcpy(reply, cliErrUsage);
         return;
       }
       start = (int)v;
     }
-    if (!args.noExtra(reply, FILTER_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     cliList(filter, start, reply);
   } else if (strcmp(cmd, "get") == 0) {
     int idx;
     if (cliRuleIdx(filter, args.next(), idx, reply)) {
-      if (!args.noExtra(reply, FILTER_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       cliGet(filter, idx, reply);
     }
   } else if (strcmp(cmd, "enable") == 0 || strcmp(cmd, "disable") == 0) {
     const bool enable = (strcmp(cmd, "enable") == 0);
     int idx;
     if (cliRuleIdx(filter, args.next(), idx, reply)) {
-      if (!args.noExtra(reply, FILTER_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       filter.getRule(idx)->enabled = enable;
       filter.markDirty();
       snprintf(reply, CLI_REPLY_MAX, "OK - rule %d %s", idx, enable ? "enabled" : "disabled");
@@ -1945,9 +1942,9 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     int from, to;
     if (cliRuleIdx(filter, args.next(), from, reply) &&
         cliRuleIdx(filter, args.next(), to, reply)) {
-      if (!args.noExtra(reply, FILTER_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       if (from == to) {
-        strcpy(reply, "Err - move: source and target are the same rule");   // no-op move is rejected
+        strcpy(reply, cliErrValue);   // no-op move is rejected
       } else {
         filter.moveRule(from, to);
         snprintf(reply, CLI_REPLY_MAX, "OK - rule %d moved to %d", from, to);
@@ -1956,12 +1953,12 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
   } else if (strcmp(cmd, "del") == 0) {
     int idx;
     if (cliRuleIdx(filter, args.next(), idx, reply)) {
-      if (!args.noExtra(reply, FILTER_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       filter.delRule(idx);
       snprintf(reply, CLI_REPLY_MAX, "OK - rule %d deleted", idx);
     }
   } else if (strcmp(cmd, "clear") == 0) {
-    if (!args.noExtra(reply, FILTER_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     filter.clearRules();
     strcpy(reply, "OK - rules cleared (chans kept)");
   } else if (strcmp(cmd, "ratelimit") == 0) {
@@ -1972,36 +1969,36 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     } else if (strcmp(sub, "advert") == 0) {
       long v;
       if (!parseIntRange(args.next(), 0, FILTER_ADVERT_HOURS_MAX, &v)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - hours must be 0..%d (0=off)", FILTER_ADVERT_HOURS_MAX);
-      } else if (!args.noExtra(reply, FILTER_USAGE)) {
+        strcpy(reply, cliErrRange);
+      } else if (!args.noExtra(reply, cliErrUsage)) {
         return;
       } else {
         filter.setAdvertRatelimit((uint16_t)v);
         snprintf(reply, CLI_REPLY_MAX, "OK - advert ratelimit %ldh", v);
       }
     } else if (strcmp(sub, "clear") == 0) {
-      if (!args.noExtra(reply, FILTER_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       filter.clearAdvertCache();
       strcpy(reply, "OK - advert cache cleared");
     } else {
-      strcpy(reply, FILTER_USAGE);
+      strcpy(reply, cliErrUsage);
     }
   } else if (strcmp(cmd, "stats") == 0) {
     char* sub = args.next();
     if (sub == NULL) {
       cliStats(filter, reply);
     } else if (strcmp(sub, "reset") == 0) {
-      if (!args.noExtra(reply, FILTER_USAGE)) return;
+      if (!args.noExtra(reply, cliErrUsage)) return;
       // counters only: the advert history and every rule's rate budget survive,
       // so a stats reset can never hand a throttled rule a free pass
       filter.resetStats();
       strcpy(reply, "OK - filter stats reset");
     } else {
-      strcpy(reply, FILTER_USAGE);
+      strcpy(reply, cliErrUsage);
     }
   } else if (strcmp(cmd, "deadpair") == 0) {
     cliDeadPair(filter, args, reply);
   } else {
-    strcpy(reply, FILTER_USAGE);
+    strcpy(reply, cliErrUsage);
   }
 }

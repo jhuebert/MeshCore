@@ -82,12 +82,10 @@ power behaviour. The preset and policy you save are simply remembered.
 
 The most common reasons are:
 
-```text
-Err - radio.rxps is on; set radio.rxps off first
-Err - radio2 conflicts with extra.sf; clear extra SF first
-Err - radio2 overlaps radio
-Err - radio2 preset cannot be scanned without degrading radio
-```
+- `Err - state`: conflicts with `radio.rxps`, `extra.sf`, the primary radio
+  preset, or an active temporary radio change.
+- `Err - value`: the secondary preset is malformed, unscannable, or the policy
+  or advert value is invalid.
 
 See [Troubleshooting](#troubleshooting).
 
@@ -254,15 +252,10 @@ after the temporary settings revert.
 
 | Reply | What to do |
 |---|---|
-| `Err - usage: status\|timing\|<freq>,<bw>,<sf>,<cr>\|off\|policy [a] [b]\|advert primary\|both` | The command form was not recognised. |
-| `Err - radio2 preset must be <freq>,<bw>,<sf>,<cr>` | Supply exactly four comma-separated values. |
-| `Err - radio2 policy must be same\|other\|both\|drop` | Use one of the four action names. |
-| `Err - radio2 advert must be primary\|both` | Use `primary` or `both`. |
-| `Err - radio2 overlaps radio` | Choose a frequency farther from the primary. |
-| `Err - radio2 preset cannot be scanned without degrading radio` | The pair is too fast or too different; choose closer/slower presets. |
-| `Err - radio.rxps is on; set radio.rxps off first` | Turn the receive duty cycle off before enabling radio2. |
+| `Err - usage` | The command form was not recognised. |
+| `Err - value` | Check the preset tuple (four comma-separated values), the policy names (`same\|other\|both\|drop`), the advert value (`primary\|both`), and that the pair fits together and can be scanned. |
+| `Err - state` | Turn off conflicting `radio.rxps` or `extra.sf` settings, move the preset away from the primary, or wait for a temporary radio change to revert. |
 | `Err - radio2 is on; set radio2 off first` | Turn radio2 off before turning `radio.rxps` on or changing its level. |
-| `Err - radio2 conflicts with extra.sf; clear extra SF first` | Clear the side-detector extra SF settings first. |
 | `Err - tempradio active; wait for it to revert` | Wait for the temporary radio preset to revert. |
 
 ## How packets are handled
@@ -481,7 +474,7 @@ Side detectors are primary-only in this version. If `extra.sf` is configured,
 radio2 refuses to start and `radio2 <preset>` is refused:
 
 ```text
-Err - radio2 conflicts with extra.sf; clear extra SF first
+Err - state
 ```
 
 Clear the extra SF settings with the core command before enabling radio2.

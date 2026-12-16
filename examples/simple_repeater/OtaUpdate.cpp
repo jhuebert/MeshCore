@@ -1996,35 +1996,34 @@ bool OtaUpdate::checkStageRequest(uint32_t size, const uint8_t sha[32],
                                   const char* ver, char* reply, uint8_t* err_out) {
   if (_io == nullptr) {
     stageErr(err_out, OTA_ERR_SLOT);
-    cliSay(reply, "Err - OTA unsupported on this platform");
+    cliSay(reply, cliErrUnsupported);
     return false;
   }
   if (_gate != nullptr && _gate->isSuspended()) {
     stageErr(err_out, OTA_ERR_BATTERY);
-    cliSay(reply, "Err - battery gate active; staging refused");
+    cliSay(reply, cliErrBusy);
     return false;
   }
   if (size == 0 || size > 0x7FFFFFFFu) {
     stageErr(err_out, OTA_ERR_SLOT);
-    cliSay(reply, "Err - size must be 1..2147483647");
+    cliSay(reply, cliErrRange);
     return false;
   }
   if (size > _io->slotSize()) {
     stageErr(err_out, OTA_ERR_SLOT);
     if (reply != nullptr) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - size exceeds the %lu-byte slot",
-               (unsigned long)_io->slotSize());
+      strcpy(reply, cliErrRange);
     }
     return false;
   }
   if (sha == nullptr) {
     stageErr(err_out, OTA_ERR_SHA);
-    cliSay(reply, "Err - sha256 must be 64 hex chars");
+    cliSay(reply, cliErrSha);
     return false;
   }
   if (ver == nullptr || ver[0] == 0 || strlen(ver) > 63) {
     stageErr(err_out, OTA_ERR_BOUNDS);
-    cliSay(reply, "Err - ver must be 1..63 bytes");
+    cliSay(reply, cliErrRange);
     return false;
   }
   return true;
@@ -2033,21 +2032,21 @@ bool OtaUpdate::checkStageRequest(uint32_t size, const uint8_t sha[32],
 bool OtaUpdate::stageCommand(const char* size_tok, const char* sha_tok, const char* ver_tok, char* reply) {
   long size;
   if (!parseIntRange(size_tok, 1, 0x7FFFFFFFL, &size)) {
-    cliSay(reply, "Err - size must be 1..2147483647");
+    cliSay(reply, cliErrRange);
     return false;
   }
   uint8_t sha[32];
   if (sha_tok == nullptr || strlen(sha_tok) != 64 || !mesh::Utils::fromHex(sha, 32, sha_tok)) {
-    cliSay(reply, "Err - sha256 must be 64 hex chars");
+    cliSay(reply, cliErrSha);
     return false;
   }
   if (!checkStageRequest((uint32_t)size, sha, ver_tok, reply, nullptr)) return false;
   if (_rng == nullptr) {
-    cliSay(reply, "Err - rng unavailable");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   if (_local_source) {
-    cliSay(reply, "Err - online fetch active; abort first");
+    cliSay(reply, cliErrBusy);
     return false;
   }
 
@@ -2071,12 +2070,12 @@ bool OtaUpdate::beginLocalStage(uint32_t size, const uint8_t sha[32],
   clearPending();
   if (_local_source) {
     _err = OTA_ERR_BOUNDS;
-    cliSay(reply, "Err - online fetch already active");
+    cliSay(reply, cliErrBusy);
     return false;
   }
   if (_state == State::Staging || _state == State::Ready) {
     _err = OTA_ERR_BOUNDS;
-    cliSay(reply, "Err - staging busy; abort first");
+    cliSay(reply, cliErrBusy);
     return false;
   }
   uint8_t err = OTA_ERR_NONE;
@@ -2132,23 +2131,23 @@ void OtaUpdate::noteOnlineError(uint8_t err, char* reply) {
   _state = State::Error;
   _err = err;
   if (reply != nullptr) {
-    snprintf(reply, CLI_REPLY_MAX, "Err - online OTA error %u", (unsigned)err);
+    strcpy(reply, cliErrFailed);
   }
 }
 
 bool OtaUpdate::applyCommand(char* reply) {
   if (_state != State::Ready) {
-    cliSay(reply, "Err - no verified staging (see ota status)");
+    cliSay(reply, cliErrState);
     return false;
   }
   if (!writePend()) {
-    cliSay(reply, "Err - could not arm boot health marker");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   ensureRunningSha();
   if (!flipToStagedAndReboot(_io, _board, _size, _expected_sha, _running_len, _running_sha)) {
     deletePend();   // nothing booted: the marker would only owe a phantom verdict
-    cliSay(reply, "Err - could not set boot partition");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   cliSay(reply, "OK - applied; rebooting");
@@ -2168,12 +2167,12 @@ bool OtaUpdate::rollbackCommand(char* reply) {
   // a partial image. From Ready the staged slot holds the new image, so
   // rollback there would promote it instead of reverting. Abort first.
   if (_state == State::Staging || _state == State::Ready) {
-    cliSay(reply, "Err - staging busy; abort first");
+    cliSay(reply, cliErrBusy);
     return false;
   }
   deletePend();                       // no health check pending on the other image
   if (!flipToPreviousAndReboot(_io, _board)) {
-    cliSay(reply, "Err - could not set boot partition");
+    cliSay(reply, cliErrFailed);
     return false;
   }
   cliSay(reply, "OK - rolling back; rebooting");
@@ -2191,7 +2190,7 @@ void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
     return;
   }
   if (strcmp(cmd, "status") == 0) {
-    if (!args.noExtra(reply, OTA_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     ota.formatStatus(reply, CLI_REPLY_MAX);
     return;
   }
@@ -2200,23 +2199,23 @@ void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
     char* sha_tok = args.next();
     char* ver_tok = args.next();
     if (size_tok == nullptr || sha_tok == nullptr || ver_tok == nullptr || args.next() != nullptr) {
-      cliSay(reply, OTA_USAGE);
+      cliSay(reply, cliErrUsage);
       return;
     }
     ota.stageCommand(size_tok, sha_tok, ver_tok, reply);
     return;
   }
   if (strcmp(cmd, "apply") == 0) {
-    if (args.noExtra(reply, OTA_USAGE)) ota.applyCommand(reply);
+    if (args.noExtra(reply, cliErrUsage)) ota.applyCommand(reply);
     return;
   }
   if (strcmp(cmd, "abort") == 0) {
-    if (args.noExtra(reply, OTA_USAGE)) ota.abortCommand(reply);
+    if (args.noExtra(reply, cliErrUsage)) ota.abortCommand(reply);
     return;
   }
   if (strcmp(cmd, "rollback") == 0) {
-    if (args.noExtra(reply, OTA_USAGE)) ota.rollbackCommand(reply);
+    if (args.noExtra(reply, cliErrUsage)) ota.rollbackCommand(reply);
     return;
   }
-  cliSay(reply, OTA_USAGE);
+  cliSay(reply, cliErrUsage);
 }

@@ -731,7 +731,7 @@ TEST_F(FilterTest, PathChainWindowMatching) {
 
 TEST_F(FilterTest, PathLongerThanPathNoMatch) {
   // 5 entries exceeds FILTER_PATH_HASH_SLOTS (4): rejected at add time
-  EXPECT_EQ(cli(filter, "add path=10>20>30>40>50"), "Err - bad path spec");
+  EXPECT_EQ(cli(filter, "add path=10>20>30>40>50"), "Err - value");
   EXPECT_EQ(filter.getNumRules(), 0);
 
   expectOk(filter, "add path=10>20");
@@ -1166,14 +1166,14 @@ TEST_F(FilterTest, ChanListNamesEveryStoredChannel) {
 }
 
 TEST_F(FilterTest, ChanListRejectsEmptyAndUnknownNames) {
-  EXPECT_EQ(cli(filter, "add chan=#a,,#b"), "Err - empty chan name");
-  EXPECT_EQ(cli(filter, "add chan=#a,"), "Err - empty chan name");
-  EXPECT_EQ(cli(filter, "add chan=#"), "Err - empty chan name");
-  EXPECT_EQ(cli(filter, "add chan=nosuchchan"), "Err - unknown chan 'nosuchchan'");
+  EXPECT_EQ(cli(filter, "add chan=#a,,#b"), "Err - name");
+  EXPECT_EQ(cli(filter, "add chan=#a,"), "Err - name");
+  EXPECT_EQ(cli(filter, "add chan=#"), "Err - name");
+  EXPECT_EQ(cli(filter, "add chan=nosuchchan"), "Err - not found");
   // a name longer than the store's name storage cannot be in the store
   std::string longname = "#" + std::string(20, 'y');
   EXPECT_EQ(cli(filter, ("add chan=" + longname).c_str()),
-            "Err - unknown chan '" + longname + "'");
+            "Err - not found");
 }
 
 TEST_F(FilterTest, ChanPredicateMultiChannel) {
@@ -1799,20 +1799,20 @@ TEST_F(FilterTest, ExtraTokensAreRejectedBeforeAnythingChanges) {
   ASSERT_EQ(cli(filter, "add type=txt"), "OK - rule 1 added");
   struct Case { const char* cmd; const char* usage; };
   const Case cases[] = {
-    { "on junk",          "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "off junk",         "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "list junk",        "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "clear junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "get 0 junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "enable 0 junk",    "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "del 0 junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "move 0 1 junk",    "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "ratelimit advert 48 junk", "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "ratelimit clear junk",     "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "stats junk",       "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "chan list 0 junk", "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "chan add #x 00112233445566778899aabbccddeeff junk", "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
-    { "chan del Public junk",     "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair" },
+    { "on junk",          "Err - usage" },
+    { "off junk",         "Err - usage" },
+    { "list junk",        "Err - usage" },
+    { "clear junk",       "Err - usage" },
+    { "get 0 junk",       "Err - usage" },
+    { "enable 0 junk",    "Err - usage" },
+    { "del 0 junk",       "Err - usage" },
+    { "move 0 1 junk",    "Err - usage" },
+    { "ratelimit advert 48 junk", "Err - usage" },
+    { "ratelimit clear junk",     "Err - usage" },
+    { "stats junk",       "Err - usage" },
+    { "chan list 0 junk", "Err - usage" },
+    { "chan add #x 00112233445566778899aabbccddeeff junk", "Err - usage" },
+    { "chan del Public junk",     "Err - usage" },
   };
   for (const auto& c : cases) {
     EXPECT_EQ(cli(filter, c.cmd), c.usage) << c.cmd;
@@ -1841,11 +1841,11 @@ TEST_F(FilterTest, RejectedChanTailsLeaveTheStoreUntouched) {
   // a trailing word on a channel command is a typo, not something to ignore: the
   // channel must neither be added nor deleted
   EXPECT_EQ(cli(filter, "chan add #new 00112233445566778899aabbccddeeff junk"),
-            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+            "Err - usage");
   EXPECT_EQ(filter.findChannel("#new"), nullptr);
   ASSERT_NE(filter.findChannel("Public"), nullptr);
 
-  EXPECT_EQ(cli(filter, "chan del Public junk"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+  EXPECT_EQ(cli(filter, "chan del Public junk"), "Err - usage");
   ASSERT_NE(filter.findChannel("Public"), nullptr);
   EXPECT_EQ(filter.getNumChannels(), 1);
 
@@ -1859,14 +1859,14 @@ TEST_F(FilterTest, OversizedAndUnbalancedCommandsAreRefusedWhole) {
   // a valid prefix plus an invalid tail must not be applied as the prefix
   std::string long_cmd = "add sender=";
   long_cmd += std::string(300, 'a');
-  EXPECT_EQ(cli(filter, long_cmd.c_str()), "Err - command too long");
+  EXPECT_EQ(cli(filter, long_cmd.c_str()), "Err - usage");
   EXPECT_EQ(filter.getNumRules(), 0);
 
-  EXPECT_EQ(cli(filter, "off \"unterminated"), "Err - unbalanced quotes");
+  EXPECT_EQ(cli(filter, "off \"unterminated"), "Err - usage");
   EXPECT_TRUE(filter.isEnabled());   // nothing was applied
 
   EXPECT_EQ(cli(filter, "chan add \"a b 00112233445566778899aabbccddeeff"),
-            "Err - unbalanced quotes");
+            "Err - usage");
   EXPECT_EQ(filter.findChannel("a b 00112233445566778899aabbccddeeff"), nullptr);
 }
 
@@ -2731,7 +2731,7 @@ TEST_F(FilterTest, V7CapacityRoundTrip) {
   for (int i = 1; i < FILTER_MAX_RULES; i++) {
     ASSERT_EQ(cli(filter, "add type=advert").substr(0, 3), "OK ");
   }
-  EXPECT_EQ(cli(filter, "add type=advert"), "Err - rule list full");
+  EXPECT_EQ(cli(filter, "add type=advert"), "Err - full");
   filter.save(&fs);
 
   FilterRules restored;
@@ -3928,7 +3928,7 @@ TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
 
 TEST_F(FilterTest, UnknownSubcommandPrintsUsage) {
   EXPECT_EQ(cli(filter, "bogus"),
-            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+            "Err - usage");
 }
 
 // ---------------------------------------------------------------- filter add: valid parsing
@@ -3989,12 +3989,12 @@ TEST_F(FilterTest, RepeatedListPredicateReplaces) {
 // is refused wholesale instead of accepting a rule that can never fire.
 TEST_F(FilterTest, ContentGuardRejectsTypesThatNeverDecrypt) {
   EXPECT_EQ(cli(filter, "add type=advert sender=^Bot$"),
-            "Err - sender=/text=/chan= only match group traffic");
+            "Err - value");
   EXPECT_EQ(cli(filter, "add type=req,anonreq text=hi"),
-            "Err - sender=/text=/chan= only match group traffic");
+            "Err - value");
   // chan= auto-provisions before the guard fires: the rollback removes it again
   EXPECT_EQ(cli(filter, "add type=msg chan=#x"),
-            "Err - sender=/text=/chan= only match group traffic");
+            "Err - value");
   EXPECT_EQ(filter.getNumRules(), 0);
   EXPECT_EQ(filter.findChannel("#x"), nullptr);
   // a group type — or no type= at all, or the wildcard — keeps working
@@ -4123,7 +4123,7 @@ TEST_F(FilterTest, AddChanAutoProvisionsHashChannels) {
 TEST_F(FilterTest, AddRollsBackAutoProvisionedChannels) {
   // a rejected later param must not leave a '#' key in the store: it would
   // keep the repeater decrypting that channel
-  EXPECT_EQ(cli(filter, "add chan=#leaky type=wat"), "Err - unknown type 'wat'");
+  EXPECT_EQ(cli(filter, "add chan=#leaky type=wat"), "Err - not found");
   EXPECT_EQ(filter.getNumRules(), 0);
   EXPECT_EQ(filter.getNumChannels(), 1);            // only Public is left
   EXPECT_EQ(filter.findChannel("#leaky"), nullptr);
@@ -4187,31 +4187,31 @@ TEST_F(FilterTest, AddForwardAction) {
 
 TEST_F(FilterTest, AddRejectsBadValues) {
   struct { const char* cmd; const char* err_fragment; } cases[] = {
-    { "add foo=bar", "Err - unknown param" },
-    { "add nokeyvalue", "Err - expected key=value" },
-    { "add type=wat", "Err - unknown type" },
-    { "add route=sideways", "Err - route must be flood|direct" },
-    { "add hops=[2", "Err - bad hops interval" },
-    { "add hops=[a,b]", "Err - bad hops interval" },
-    { "add hops=70000", "Err - bad hops interval" },   // int16 endpoint guard
-    { "add len=[2,*", "Err - bad len interval" },
-    { "add snr=abc", "Err - bad snr interval" },
-    { "add path=zz", "Err - bad path spec" },          // not hex
-    { "add path=A", "Err - bad path spec" },           // odd nibble
-    { "add hsize=5", "Err - hsize values are 1..4" },
-    { "add hsize=2x", "Err - hsize values are 1..4" },   // atoi() would have read 2
-    { "add chanhash=ABCD", "Err - chanhash must be 2 hex chars" },
-    { "add chanhash=11223344", "Err - chanhash must be 2 hex chars" },   // fits a path entry, not chanhash
-    { "add chan=nosuchchan", "Err - unknown chan" },   // non-# names must exist
-    { "add region=Nowhere", "Err - unknown region" },
-    { "add action=ban", "Err - action must be drop|forward" },
-    { "add action=logonly", "Err - action must be drop|forward" },   // renamed keyword
-    { "add sender=[a", "Err - bad/long sender regex" },  // compile check rejects
-    { "add text=[a", "Err - bad/long text regex" },      // compile check rejects
-    { "add text=", "Err - empty regex" },                // empty regex matches everything
-    { "add sender=", "Err - empty regex" },
-    { "add chan=#", "Err - empty chan name" },           // bare '#' = empty hashtag
-    { "add text=\"unterminated", "Err - unbalanced quotes" },
+    { "add foo=bar", "Err - not found" },
+    { "add nokeyvalue", "Err - value" },
+    { "add type=wat", "Err - not found" },
+    { "add route=sideways", "Err - value" },
+    { "add hops=[2", "Err - value" },
+    { "add hops=[a,b]", "Err - value" },
+    { "add hops=70000", "Err - value" },   // int16 endpoint guard
+    { "add len=[2,*", "Err - value" },
+    { "add snr=abc", "Err - value" },
+    { "add path=zz", "Err - value" },          // not hex
+    { "add path=A", "Err - value" },           // odd nibble
+    { "add hsize=5", "Err - range" },
+    { "add hsize=2x", "Err - range" },   // atoi() would have read 2
+    { "add chanhash=ABCD", "Err - value" },
+    { "add chanhash=11223344", "Err - value" },   // fits a path entry, not chanhash
+    { "add chan=nosuchchan", "Err - not found" },   // non-# names must exist
+    { "add region=Nowhere", "Err - not found" },
+    { "add action=ban", "Err - value" },
+    { "add action=logonly", "Err - value" },   // renamed keyword
+    { "add sender=[a", "Err - value" },  // compile check rejects
+    { "add text=[a", "Err - value" },      // compile check rejects
+    { "add text=", "Err - value" },                // empty regex matches everything
+    { "add sender=", "Err - value" },
+    { "add chan=#", "Err - name" },           // bare '#' = empty hashtag
+    { "add text=\"unterminated", "Err - usage" },
   };
   for (auto& c : cases) {
     EXPECT_EQ(cli(filter, c.cmd).find(c.err_fragment), 0) << c.cmd;
@@ -4243,12 +4243,12 @@ TEST_F(FilterTest, ThrottleCliRoundTrip) {
 }
 
 TEST_F(FilterTest, ThrottleCliRejects) {
-  EXPECT_EQ(cli(filter, "add throttle=0"), "Err - throttle must be 1..65535 s (omit for no limit)");
-  EXPECT_EQ(cli(filter, "add throttle=65536"), "Err - throttle must be 1..65535 s (omit for no limit)");
-  EXPECT_EQ(cli(filter, "add throttle=abc"), "Err - throttle must be 1..65535 s (omit for no limit)");
-  EXPECT_EQ(cli(filter, "add throttle=60s"), "Err - throttle must be 1..65535 s (omit for no limit)");
-  EXPECT_EQ(cli(filter, "add throttle=-1"), "Err - throttle must be 1..65535 s (omit for no limit)");
-  EXPECT_EQ(cli(filter, "add throttle="), "Err - throttle must be 1..65535 s (omit for no limit)");
+  EXPECT_EQ(cli(filter, "add throttle=0"), "Err - range");
+  EXPECT_EQ(cli(filter, "add throttle=65536"), "Err - range");
+  EXPECT_EQ(cli(filter, "add throttle=abc"), "Err - range");
+  EXPECT_EQ(cli(filter, "add throttle=60s"), "Err - range");
+  EXPECT_EQ(cli(filter, "add throttle=-1"), "Err - range");
+  EXPECT_EQ(cli(filter, "add throttle="), "Err - range");
   EXPECT_EQ(filter.getNumRules(), 0);   // every reject rolls the half-added rule back
 }
 
@@ -4269,7 +4269,7 @@ TEST_F(FilterTest, ThrottleGetFullyLoadedRuleTruncatesAtReplyBuffer) {
 TEST_F(FilterTest, AddRejectsOverlongRegexWithoutTruncating) {
   std::string cmd = "add sender=";
   cmd += std::string(40, 'a');
-  EXPECT_EQ(cli(filter, cmd.c_str()), "Err - bad/long sender regex");
+  EXPECT_EQ(cli(filter, cmd.c_str()), "Err - value");
   EXPECT_EQ(filter.getNumRules(), 0);
 }
 
@@ -4298,23 +4298,23 @@ TEST_F(FilterTest, AddAcceptsGroupedSpellingButItDoesNotMatchAlice) {
 }
 
 TEST_F(FilterTest, AddRejectsAlternationStructure) {
-  EXPECT_EQ(cli(filter, "add sender=A|"), "Err - empty alternative in sender regex");
-  EXPECT_EQ(cli(filter, "add text=|A"), "Err - empty alternative in text regex");
-  EXPECT_EQ(cli(filter, "add sender=A||B"), "Err - empty alternative in sender regex");
+  EXPECT_EQ(cli(filter, "add sender=A|"), "Err - value");
+  EXPECT_EQ(cli(filter, "add text=|A"), "Err - value");
+  EXPECT_EQ(cli(filter, "add sender=A||B"), "Err - value");
   EXPECT_EQ(cli(filter, "add text=a|b|c|d|e|f|g|h|i"),
-            "Err - too many alternatives (max 8) in text regex");
+            "Err - value");
   EXPECT_EQ(filter.getNumRules(), 0);   // every reject rolls the half-added rule back
   // a broken branch keeps the pre-existing engine wording
-  EXPECT_EQ(cli(filter, "add sender=A|[a"), "Err - bad/long sender regex");
+  EXPECT_EQ(cli(filter, "add sender=A|[a"), "Err - value");
   EXPECT_EQ(cli(filter, "add sender=Alice\\|Bob"), "OK - rule 0 added");   // escaped pipe
   EXPECT_NE(cli(filter, "get 0").find("sender=Alice\\|Bob"), std::string::npos);
 }
 
 TEST_F(FilterTest, AddPathRejectsEmptySegments) {
   // parseHexHash needs >= 2 hex chars, so empty chain segments must fail
-  EXPECT_EQ(cli(filter, "add path=10>"), "Err - bad path spec");
-  EXPECT_EQ(cli(filter, "add path=>10"), "Err - bad path spec");
-  EXPECT_EQ(cli(filter, "add path=10>>20"), "Err - bad path spec");
+  EXPECT_EQ(cli(filter, "add path=10>"), "Err - value");
+  EXPECT_EQ(cli(filter, "add path=>10"), "Err - value");
+  EXPECT_EQ(cli(filter, "add path=10>>20"), "Err - value");
   EXPECT_EQ(filter.getNumRules(), 0);
 }
 
@@ -4330,7 +4330,7 @@ TEST_F(FilterTest, LongCommandIsTruncatedSafely) {
 
 TEST_F(FilterTest, AddRejectsWhenFull) {
   for (int i = 0; i < FILTER_MAX_RULES; i++) filter.addRule();
-  EXPECT_EQ(cli(filter, "add type=advert"), "Err - rule list full");
+  EXPECT_EQ(cli(filter, "add type=advert"), "Err - full");
 }
 
 TEST_F(FilterTest, LongTokenErrorsStayWithinReplyBuffer) {
@@ -4340,11 +4340,11 @@ TEST_F(FilterTest, LongTokenErrorsStayWithinReplyBuffer) {
   std::string long_tok(150, 'a');
   std::string reply = cli(filter, ("add " + long_tok).c_str());
   EXPECT_LE(reply.size(), (size_t)CLI_REPLY_MAX - 1);
-  EXPECT_EQ(reply.find("Err - expected key=value"), 0);
+  EXPECT_EQ(reply.find("Err - value"), 0);
 
   reply = cli(filter, ("add " + long_tok + "=x").c_str());
   EXPECT_LE(reply.size(), (size_t)CLI_REPLY_MAX - 1);
-  EXPECT_EQ(reply.find("Err - unknown param"), 0);
+  EXPECT_EQ(reply.find("Err - not found"), 0);
   EXPECT_EQ(filter.getNumRules(), 0);
 }
 
@@ -4367,8 +4367,8 @@ TEST_F(FilterTest, RuleIdxRejectsNegativeHexAndHuge) {
 }
 
 TEST_F(FilterTest, ChanAddRejectsBareHash) {
-  EXPECT_EQ(cli(filter, "chan add #"), "Err - empty chan name");
-  EXPECT_EQ(cli(filter, "chan add"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+  EXPECT_EQ(cli(filter, "chan add #"), "Err - name");
+  EXPECT_EQ(cli(filter, "chan add"), "Err - usage");
 }
 
 // ---------------------------------------------------------------- rule bookkeeping
@@ -4384,9 +4384,9 @@ TEST_F(FilterTest, GetEnableDisableDelClear) {
   EXPECT_TRUE(filter.getRule(0)->enabled);
   EXPECT_EQ(cli(filter, "get 0").find("drop type=advert"), 0);
 
-  EXPECT_EQ(cli(filter, "get 5"), "Err - no such rule");
-  EXPECT_EQ(cli(filter, "del 5"), "Err - no such rule");
-  EXPECT_EQ(cli(filter, "del"), "Err - rule index required");
+  EXPECT_EQ(cli(filter, "get 5"), "Err - not found");
+  EXPECT_EQ(cli(filter, "del 5"), "Err - not found");
+  EXPECT_EQ(cli(filter, "del"), "Err - value");
 
   expectOk(filter, "add type=txt");
   EXPECT_EQ(cli(filter, "del 0"), "OK - rule 0 deleted");
@@ -4411,10 +4411,10 @@ TEST_F(FilterTest, ListEmpty) {
 
 TEST_F(FilterTest, ListRejectsBadStart) {
   expectOk(filter, "add type=advert");
-  EXPECT_EQ(cli(filter, "list 1"), "Err - start index 1 is past the last rule (0)");
+  EXPECT_EQ(cli(filter, "list 1"), "Err - range");
   EXPECT_EQ(cli(filter, "list 99").substr(0, 5), "Err -");   // past the rule capacity
   EXPECT_EQ(cli(filter, "list -1").substr(0, 5), "Err -");
-  EXPECT_EQ(cli(filter, "list junk"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+  EXPECT_EQ(cli(filter, "list junk"), "Err - usage");
 }
 
 TEST_F(FilterTest, ListOmitsEnabledAndShowsDisabled) {
@@ -4505,7 +4505,7 @@ TEST_F(FilterTest, ListPaginatesAndTerminates) {
 // ---------------------------------------------------------------- channel store
 
 TEST_F(FilterTest, ChanAddNamedRequiresPsk) {
-  EXPECT_EQ(cli(filter, "chan add nodata"), "Err - psk required for non-# names");
+  EXPECT_EQ(cli(filter, "chan add nodata"), "Err - psk");
   // 16-byte psk, named channel
   std::string reply = cli(filter, "chan add backup 00112233445566778899aabbccddeeff");
   EXPECT_EQ(reply.find("OK - chan backup h="), 0);
@@ -4516,21 +4516,21 @@ TEST_F(FilterTest, ChanAddNamedRequiresPsk) {
 
 TEST_F(FilterTest, ChanAddErrors) {
   EXPECT_EQ(cli(filter, "chan"), cli(filter, "chan list"));   // bare = list
-  EXPECT_EQ(cli(filter, "chan add"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
-  EXPECT_EQ(cli(filter, "chan add Public"), "Err - channel exists");
-  EXPECT_EQ(cli(filter, "chan add #x deadbeef"), "Err - psk must be 32 or 64 hex chars");  // odd length
+  EXPECT_EQ(cli(filter, "chan add"), "Err - usage");
+  EXPECT_EQ(cli(filter, "chan add Public"), "Err - exists");
+  EXPECT_EQ(cli(filter, "chan add #x deadbeef"), "Err - psk");  // odd length
   std::string long_name(FILTER_CHAN_NAME_LEN, 'n');
-  EXPECT_EQ(cli(filter, ("chan add " + long_name).c_str()), "Err - name too long");
-  EXPECT_EQ(cli(filter, "chan del nosuch"), "Err - unknown channel");
+  EXPECT_EQ(cli(filter, ("chan add " + long_name).c_str()), "Err - name");
+  EXPECT_EQ(cli(filter, "chan del nosuch"), "Err - not found");
 }
 
 TEST_F(FilterTest, ChanAddRejectsBadPskLength) {
   // psk must be exactly 16 or 32 bytes of hex
-  EXPECT_EQ(cli(filter, "chan add bad1 0011"), "Err - psk must be 32 or 64 hex chars");
-  EXPECT_EQ(cli(filter, "chan add bad2 001122334455667788990011223344556677"), "Err - psk must be 32 or 64 hex chars");
-  EXPECT_EQ(cli(filter, "chan add bad3 00112233445566778899001122334455667788"), "Err - psk must be 32 or 64 hex chars");  // 33 bytes
-  EXPECT_EQ(cli(filter, "chan add bad4 0011223344556677889900112233445566778899aabb"), "Err - psk must be 32 or 64 hex chars");  // 19 bytes, odd
-  EXPECT_EQ(cli(filter, "chan add bad5 zz112233445566778899001122334455"), "Err - bad psk or store full");  // 32 chars, not hex
+  EXPECT_EQ(cli(filter, "chan add bad1 0011"), "Err - psk");
+  EXPECT_EQ(cli(filter, "chan add bad2 001122334455667788990011223344556677"), "Err - psk");
+  EXPECT_EQ(cli(filter, "chan add bad3 00112233445566778899001122334455667788"), "Err - psk");  // 33 bytes
+  EXPECT_EQ(cli(filter, "chan add bad4 0011223344556677889900112233445566778899aabb"), "Err - psk");  // 19 bytes, odd
+  EXPECT_EQ(cli(filter, "chan add bad5 zz112233445566778899001122334455"), "Err - value");  // 32 chars, not hex
   EXPECT_EQ(filter.getNumChannels(), 1);   // none of them stored anything
 }
 
@@ -4541,8 +4541,8 @@ TEST_F(FilterTest, ChanAddKeepsStoreIntactAfterRejectedKey) {
   FilterChannel before = *filter.getChannel(0);
   FilterChannel snapshot_keep = *filter.getChannel(1);
 
-  EXPECT_EQ(cli(filter, "chan add bad 00112233445566778899aabbccddeeff0011"), "Err - psk must be 32 or 64 hex chars");
-  EXPECT_EQ(cli(filter, "chan add bad 00112233445566778899aabbccddeeff00"), "Err - psk must be 32 or 64 hex chars");
+  EXPECT_EQ(cli(filter, "chan add bad 00112233445566778899aabbccddeeff0011"), "Err - psk");
+  EXPECT_EQ(cli(filter, "chan add bad 00112233445566778899aabbccddeeff00"), "Err - psk");
 
   EXPECT_EQ(filter.getNumChannels(), 2);   // no new entry either way
   EXPECT_EQ(memcmp(&before, filter.getChannel(0), sizeof(before)), 0);
@@ -4556,9 +4556,9 @@ TEST_F(FilterTest, ChanNameRejectsUnrepresentableChars) {
   // a name has to survive a chan= list, so ',', '=', '"' and control chars are
   // refused; an ordinary space is fine (quoted)
   EXPECT_EQ(cli(filter, "chan add \"a,b\" 00112233445566778899aabbccddeeff"),
-            "Err - chan name must not contain , = \" or control chars");
+            "Err - name");
   EXPECT_EQ(cli(filter, "chan add \"a=b\" 00112233445566778899aabbccddeeff"),
-            "Err - chan name must not contain , = \" or control chars");
+            "Err - name");
   EXPECT_EQ(filter.getNumChannels(), 1);   // only Public
 
   EXPECT_EQ(cli(filter, "chan add \"two words\" 00112233445566778899aabbccddeeff").substr(0, 3), "OK ");
@@ -4689,7 +4689,7 @@ TEST_F(FilterTest, ChanStoreFull) {
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
     ASSERT_EQ(cli(filter, ("chan add #full" + std::to_string(i)).c_str()).substr(0, 3), "OK ");
   }
-  EXPECT_EQ(cli(filter, "chan add #onemore"), "Err - bad psk or store full");
+  EXPECT_EQ(cli(filter, "chan add #onemore"), "Err - value");
 }
 
 TEST_F(FilterTest, AddChanAutoProvisionStoreFull) {
@@ -4698,7 +4698,7 @@ TEST_F(FilterTest, AddChanAutoProvisionStoreFull) {
   for (int i = 0; i < FILTER_MAX_CHANNELS - 1; i++) {
     ASSERT_EQ(cli(filter, ("chan add #full" + std::to_string(i)).c_str()).substr(0, 3), "OK ");
   }
-  EXPECT_EQ(cli(filter, "add chan=#overflow"), "Err - chan store full");
+  EXPECT_EQ(cli(filter, "add chan=#overflow"), "Err - full");
 }
 
 TEST_F(FilterTest, ChanDelRemapsRuleMasks) {
@@ -4785,15 +4785,15 @@ TEST_F(FilterTest, RatelimitCommands) {
   EXPECT_EQ(cli(filter, "ratelimit"), "ratelimit advert 0h; cache 0");
   EXPECT_EQ(cli(filter, "ratelimit advert 48"), "OK - advert ratelimit 48h");
   EXPECT_EQ(filter.getAdvertRatelimit(), 48);
-  EXPECT_EQ(cli(filter, "ratelimit advert 721"), "Err - hours must be 0..720 (0=off)");
-  EXPECT_EQ(cli(filter, "ratelimit advert -1"), "Err - hours must be 0..720 (0=off)");
+  EXPECT_EQ(cli(filter, "ratelimit advert 721"), "Err - range");
+  EXPECT_EQ(cli(filter, "ratelimit advert -1"), "Err - range");
   EXPECT_EQ(cli(filter, "ratelimit advert 0"), "OK - advert ratelimit 0h");
   EXPECT_EQ(filter.getAdvertRatelimit(), 0);
-  EXPECT_EQ(cli(filter, "ratelimit bogus"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+  EXPECT_EQ(cli(filter, "ratelimit bogus"), "Err - usage");
   // a non-number must not be read as 0, which would silently turn the limiter off
-  EXPECT_EQ(cli(filter, "ratelimit advert abc"), "Err - hours must be 0..720 (0=off)");
-  EXPECT_EQ(cli(filter, "ratelimit advert 12x"), "Err - hours must be 0..720 (0=off)");
-  EXPECT_EQ(cli(filter, "ratelimit advert"), "Err - hours must be 0..720 (0=off)");
+  EXPECT_EQ(cli(filter, "ratelimit advert abc"), "Err - range");
+  EXPECT_EQ(cli(filter, "ratelimit advert 12x"), "Err - range");
+  EXPECT_EQ(cli(filter, "ratelimit advert"), "Err - range");
   EXPECT_EQ(filter.getAdvertRatelimit(), 0);
 }
 
@@ -5109,7 +5109,7 @@ TEST_F(FilterTest, StashClearedOnNewSequence) {
 // ---------------------------------------------------------------- rename (logonly -> forward)
 
 TEST_F(FilterTest, LogonlyKeywordRejected) {
-  EXPECT_EQ(cli(filter, "add sender=x action=logonly"), "Err - action must be drop|forward");
+  EXPECT_EQ(cli(filter, "add sender=x action=logonly"), "Err - value");
   EXPECT_EQ(filter.getNumRules(), 0);   // rolled back, no half rule
 }
 
@@ -5163,11 +5163,11 @@ TEST_F(FilterTest, MoveForwardAndBackward) {
 }
 
 TEST_F(FilterTest, MoveRejects) {
-  EXPECT_EQ(cli(filter, "move 0 1"), "Err - no such rule");   // empty list
+  EXPECT_EQ(cli(filter, "move 0 1"), "Err - not found");   // empty list
   expectOk(filter, "add hops=1");
-  EXPECT_EQ(cli(filter, "move 0 0"), "Err - move: source and target are the same rule");   // no-op rejected
-  EXPECT_EQ(cli(filter, "move 0 1"), "Err - no such rule");
-  EXPECT_EQ(cli(filter, "move 1 0"), "Err - no such rule");
+  EXPECT_EQ(cli(filter, "move 0 0"), "Err - value");   // no-op rejected
+  EXPECT_EQ(cli(filter, "move 0 1"), "Err - not found");
+  EXPECT_EQ(cli(filter, "move 1 0"), "Err - not found");
   EXPECT_EQ(cli(filter, "move -1 0").substr(0, 5), "Err -");
   EXPECT_EQ(cli(filter, "move 0 -1").substr(0, 5), "Err -");
   EXPECT_EQ(cli(filter, "move 0x1 0").substr(0, 5), "Err -");
@@ -5258,9 +5258,9 @@ TEST_F(FilterTest, DeadPairCliDefaultsAndToggle) {
   EXPECT_EQ(cli(filter, "deadpair off"), "OK - deadpair off");
   EXPECT_FALSE(filter.isDeadPairEnabled());
   EXPECT_FALSE(filter.deadPairActive());
-  EXPECT_EQ(cli(filter, "deadpair bad"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
-  EXPECT_EQ(cli(filter, "deadpair dead"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
-  EXPECT_EQ(cli(filter, "deadpair clear junk"), "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair");
+  EXPECT_EQ(cli(filter, "deadpair bad"), "Err - usage");
+  EXPECT_EQ(cli(filter, "deadpair dead"), "Err - usage");
+  EXPECT_EQ(cli(filter, "deadpair clear junk"), "Err - usage");
 }
 
 TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {

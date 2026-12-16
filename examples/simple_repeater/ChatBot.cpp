@@ -309,8 +309,6 @@ bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
 
 // ---------------------------------------------------------------- CLI
 
-#define BOT_USAGE "Err - usage: on|off|name|chan"
-
 void botCLI(ChatBot& bot, const char* command, char* reply) {
   // "chan " + 64 hex digits is 69 bytes, so the scratch must hold at least
   // that plus the quoting/whitespace cliPrepare() may hand us.
@@ -330,18 +328,18 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
 
   bool on = false;
   if (cliOnOff(verb, on)) {
-    if (!args.noExtra(reply, BOT_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     bot.setEnabled(on);
     snprintf(reply, CLI_REPLY_MAX, "OK - bot %s", on ? "on" : "off");
   } else if (strcmp(verb, "name") == 0) {
     char* arg = args.next();
-    if (!args.noExtra(reply, BOT_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     if (arg == NULL) {
       bot.setName(NULL);
     } else {
       size_t n = strlen(arg);
       if (n < 1 || n > BOT_NAME_MAX) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - name must be 1..16 chars");
+        strcpy(reply, cliErrName);
         return;
       }
       bot.setName(arg);
@@ -349,7 +347,7 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     strcpy(reply, "OK - name set");
   } else if (strcmp(verb, "chan") == 0) {
     char* arg = args.next();
-    if (!args.noExtra(reply, BOT_USAGE)) return;
+    if (!args.noExtra(reply, cliErrUsage)) return;
     if (arg == NULL || strcmp(arg, "off") == 0) {
       bot.clearChannel();
       strcpy(reply, "OK - chan cleared");
@@ -357,17 +355,17 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       if (arg[0] == '#') {
         size_t n = strlen(arg);
         if (n < 2 || n > 15 || !validChannelName(arg)) {
-          snprintf(reply, CLI_REPLY_MAX, "Err - chan name must be 1..15 chars");
+          strcpy(reply, cliErrName);
           return;
         }
       }
       if (!bot.setChannel(arg)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - psk must be 32 or 64 hex digits");
+        strcpy(reply, cliErrPsk);
         return;
       }
       snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
     }
   } else {
-    snprintf(reply, CLI_REPLY_MAX, BOT_USAGE);
+    snprintf(reply, CLI_REPLY_MAX, cliErrUsage);
   }
 }
