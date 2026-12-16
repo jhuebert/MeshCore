@@ -371,12 +371,14 @@ These are accepted residuals, recorded so nobody re-flags them:
   code. `ForkConfig.h` owns the id allocation rules and the decoder tolerance
   contract; follow it, do not restate it here. A new top-level feature
   registers one codec (`addFeature`; `BatteryGate` is the smallest template)
-  and needs no store changes.
-- Features that still have a legacy binary record (the filter's v3 to v7 load
-  path) keep the frozen-layout rules above for that record: new persisted
-  members go after the pinned prefix (the RAM-only tail) so the old record
-  stays a byte-identical prefix, and the `static_assert`s in `PacketFilter.h`
-  remain the tripwire.
+  and needs no changes to the container or save code; a core feature still
+  adds its id and wiring where it is constructed.
+- The filter's legacy `/filter_cfg` record (the v3 to v7 load path) stays
+  frozen: its persisted payload ends where the RAM-only tail begins, which is
+  never written, and `PacketFilter.h` owns the layout, sizes and `static_assert`
+  tripwire. New persisted filter options go in the ForkConfig rule codec as a
+  new field id; changing the legacy record itself still needs a version bump
+  and a migration step in `load()`.
 - **CLI surface is compatibility too.** Never break existing command syntax,
   reply formats or index semantics (0-based, shifting on delete).
 - **Behavioral invariants are compatibility.** First-match-wins ordering,
