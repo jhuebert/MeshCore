@@ -102,16 +102,16 @@ preamble, not a raw timer value:
 The sleep period follows directly (`sleep = preamble − catch`), and the chip's
 capture cost (≈6 symbols on SX126x, ≈8 on LR11x0) is a validation floor: no
 level may ask for fewer symbols than the radio needs to latch a preamble.
-Levels run **1–8** on the guarded scale. `9` (`overdrive`) and `10`
-(`riskyWorkingMax`) run outside the datasheet's timer condition on purpose:
+Levels run **1–8** on the guarded scale. `9` (tagged `overdrive`) and `10`
+(tagged `riskyWorkingMax`) run outside the datasheet's timer condition on purpose:
 `9` is measured lossless and a few percent cheaper, `10` is the measured
 working edge and drops roughly 2 % of packets. Neither is a default.
 
 The profile has to match the *sender's* preamble length, because that is what
 the receiver can see. MeshCore sends 32 symbols at SF ≤ 8 and 16 above, so the
-level scale has a ladder per profile and the preset commands assume the
-worst case (16). `max preamble 32` and `level <N> preamble <32>` pick the
-longer, cheaper profile when the whole network is on it.
+level scale has a ladder per profile. `set radio.rxps on` assumes the worst
+case (level 3, 16-symbol profile); `level <N>` follows the spreading factor,
+and `level <N> preamble <16|32>` picks the profile explicitly.
 
 The driver stops the duty cycle to read packets, transmit, or reconfigure the
 radio, and re-arms it when receive resumes. While armed, airtime estimates use
@@ -156,31 +156,24 @@ the new bus clock; USB CDC consoles are unaffected.
 |---|---|
 | `powersaving` | Status: `on` / `off` |
 | `powersaving on` / `powersaving off` | Enable / disable light sleep |
-| `get radio.rxps` | Duty-cycle status: desired/effective, armed, supported, level, catch margin, preamble, periods |
+| `get radio.rxps` | Duty-cycle status: desired/effective, armed, supported, level, preamble, periods |
 | `set radio.rxps off` | Continuous RX |
-| `set radio.rxps on` (or `conservative`) | Level 3, 16-symbol profile |
-| `set radio.rxps balanced` | Level 6, 16-symbol profile |
-| `set radio.rxps max` | Level 8 (guarded floor), 16-symbol profile |
-| `set radio.rxps overdrive` | Level 9: lossless but outside the datasheet timer condition |
-| `set radio.rxps riskyWorkingMax` | Level 10: measured working edge, drops ~2 % |
-| `set radio.rxps level <1-10>` | Pick a level directly |
+| `set radio.rxps on` | Level 3, 16-symbol profile |
+| `set radio.rxps level <1-10>` | Pick a level directly; preamble follows the spreading factor |
 | `set radio.rxps level <1-10> preamble <16\|32>` | Pick a level and the preamble profile |
-| `set radio.rxps max preamble <16\|32>` | Preset with an explicit profile |
 | `set radio.rxps <rx_us> <sleep_us>` | Raw periods (advanced; no guard) |
 | `get cpu.freq` | Status: `> 80` or `> default` |
 | `set cpu.freq <0\|40\|80\|160\|240>` | Cap the CPU clock (`0` = board default) |
 
 `get radio.rxps` reports the levels the hardware actually runs with, not only
 the requested ones: `effective=armed` means the cycle is programmed, `err`
-is the last driver error, `fail` counts consecutive arm failures, and
-`catch=N.N` is the preamble margin the configured periods really give.
-`erx`/`eslp` report the periods the driver actually programmed, which on
-SX1262 are adjusted at arm time for its measured post-preamble timer
-(P32-sender headers are covered even when the node is set up for the
-16-symbol profile). Levels 1-9 round that window down by at most 63 timer
-ticks, so the cycle never listens longer than the level asks for; level 10
-and raw periods keep the old rounding. While duty-cycled, SX1262 also gets a
-symbol timeout, so a preamble with no packet behind it ends RX quickly
+is the last driver error, and `fail` counts consecutive arm failures. On
+SX1262 the driver adjusts the periods at arm time for its measured
+post-preamble timer (P32-sender headers are covered even when the node is set
+up for the 16-symbol profile). Levels 1-9 round that window down by at most 63
+timer ticks, so the cycle never listens longer than the level asks for; level
+10 and raw periods keep the old rounding. While duty-cycled, SX1262 also gets
+a symbol timeout, so a preamble with no packet behind it ends RX quickly
 instead of holding full receive current until the timer runs out. Long raw
 windows run without the timeout.
 
@@ -224,15 +217,15 @@ periods it was calculated with.
 
 | Situation | Setting |
 |---|---|
-| Battery/solar node, mixed network | `balanced` (level 6), the default |
-| Best battery life, mixed network, can accept a rare miss | `max` (level 8) |
+| Battery/solar node, mixed network | `set radio.rxps level 6 preamble 16`, matching the default level and profile |
+| Best battery life, mixed network, can accept a rare miss | `set radio.rxps level 8 preamble 16` |
 | Whole network on 32-symbol preambles (SF ≤ 8) | `set radio.rxps level 6 preamble 32`, much cheaper than the 16-symbol default |
 | Need every packet, radio must never sleep | `off` |
 
 Measured delivery at level 6 on a 0-hop path: **8/8** direct CLI round trips
 acknowledged. The guard math is what makes that hold at every level; the
-capture margin shrinks as the level rises, which is why 9 and 10 are named
-rather than numbered into the default scale.
+capture margin shrinks as the level rises, which is why levels 9 and 10 sit
+above the guarded scale instead of in the default ladder.
 
 ## Examples
 
@@ -241,10 +234,10 @@ rather than numbered into the default scale.
 on
 
 > get radio.rxps
-> desired=on,effective=armed,supported=yes,err=0,fail=0,level=6,catch=10.2,preamble=16,rx=25313,sleep=11882
+> desired=on,effective=armed,supported=yes,err=0,fail=0,level=6,preamble=16,rx=25313,sleep=11882
 
-> set radio.rxps balanced
-OK - on,level=6,preamble=16,rx=25313,sleep=11882
+> set radio.rxps level 6 preamble 16
+OK
 
 > set cpu.freq 80
 OK - 80 MHz

@@ -447,13 +447,13 @@ TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
 
 TEST_F(BotTest, CliStatusOnOffNameAndChan) {
   EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none)");
-  EXPECT_EQ(cli("bot on"), "OK - bot on");
-  EXPECT_EQ(cli("bot name TestBot"), "OK - name set");
-  EXPECT_EQ(cli("bot chan #bottest"), "OK - chan h=" + expectedChanHash());
+  EXPECT_EQ(cli("bot on"), "OK");
+  EXPECT_EQ(cli("bot name TestBot"), "OK");
+  EXPECT_EQ(cli("bot chan #bottest"), "OK");
   EXPECT_EQ(cli("bot"), "bot: on, name TestBot, chan h=" + expectedChanHash());
-  EXPECT_EQ(cli("bot name"), "OK - name set");
-  EXPECT_EQ(cli("bot chan off"), "OK - chan cleared");
-  EXPECT_EQ(cli("bot off"), "OK - bot off");
+  EXPECT_EQ(cli("bot name"), "OK");
+  EXPECT_EQ(cli("bot chan off"), "OK");
+  EXPECT_EQ(cli("bot off"), "OK");
 }
 
 TEST_F(BotTest, CliAcceptsAFullLength32BytePsk) {
@@ -464,9 +464,7 @@ TEST_F(BotTest, CliAcceptsAFullLength32BytePsk) {
   int key_len = 0;
   ASSERT_TRUE(cliDecodePskHex(hex64, key, sizeof(key), &key_len));
   mesh::Utils::sha256(&h, 1, key, 32);
-  char expected[24];
-  snprintf(expected, sizeof(expected), "OK - chan h=%02X", h);
-  EXPECT_EQ(cli(cmd.c_str()), expected);
+  EXPECT_EQ(cli(cmd.c_str()), "OK");
   EXPECT_EQ(bot.getPskLen(), 32);
 }
 

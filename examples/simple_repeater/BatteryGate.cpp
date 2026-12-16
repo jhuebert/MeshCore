@@ -232,11 +232,7 @@ static bool parseMilliVolts(const char* tok, uint16_t* out) {
 // why a millivolt token was refused: all digits but out of range, or not a
 // number at all (which is a usage mistake, not a value mistake)
 static void badMilliVolts(const char* tok, char* reply) {
-  if (allDigits(tok)) {
-    strcpy(reply, cliErrRange);
-  } else {
-    snprintf(reply, CLI_REPLY_MAX, "%s", cliErrUsage);
-  }
+  strcpy(reply, allDigits(tok) ? cliErrRange : cliErrUsage);
 }
 
 static void cliStatus(BatteryGate& gate, mesh::MainBoard& board, char* reply) {
@@ -260,14 +256,15 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
   CliCursor args(scratch);
   char* cmd = args.next();
+  CliVerb verb = cliVerbId(cmd);
 
-  if (cmd == NULL) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  if (cmd == NULL || verb == CLI_VERB_STATUS) {
+    if (cmd != NULL && !args.noExtra(reply)) return;
     cliStatus(gate, board, reply);
-  } else if (strcmp(cmd, "off") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  } else if (verb == CLI_VERB_OFF) {
+    if (!args.noExtra(reply)) return;
     gate.setEnabled(false);
-    snprintf(reply, CLI_REPLY_MAX, "OK - battery gate off");
+    cliReplyOk(reply);
   } else {
     uint16_t susp, res;
     if (!parseMilliVolts(cmd, &susp)) {
@@ -284,7 +281,7 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
         strcpy(reply, cliErrValue);
         return;
       }
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
     } else {
       // default hysteresis margin, computed wide enough not to wrap, and
       // rejected if it would fall outside the accepted range — never clamped
@@ -299,6 +296,6 @@ void batteryCLI(BatteryGate& gate, mesh::MainBoard& board, const char* command, 
       badMilliVolts(cmd, reply);
       return;
     }
-    snprintf(reply, CLI_REPLY_MAX, "OK - gate on; suspend <%umV; resume >=%umV", susp, res);
+    cliReplyOk(reply);
   }
 }

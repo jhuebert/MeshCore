@@ -1,3 +1,15 @@
+- **Compact fork CLI handling.** Fork-owned CLI handlers now share one
+  tokenizer, reply writer, compact error vocabulary, success reply (`OK`) and
+  common verb table. Command changes: `filter on|off <idx>` replaces
+  `enable`/`disable`; `ham chan add|del|list` replaces `channel`, `remove`,
+  `channels` and `help`; RXPS accepts `off`, `on`, `level N [preamble 16|32]`
+  or raw periods (`conservative`, `balanced`, `max`, `overdrive`,
+  `riskyWorkingMax` and `<preset> preamble` names were removed); report
+  fields (`catch=`, `erx=`, `eslp=`) were dropped; filter rule listings
+  no longer print a `..` abbreviation marker; successful mutations reply
+  `OK` without echoing values that status commands report. OTA status, wire
+  reports and observer MQTT schemas are unchanged. See FILTER.md, FLEET.md,
+  HAM.md, MQTT_OBSERVER.md, POWER.md and RADIO2.md.
 - **Dead-pair backoff for flood requests (`filter deadpair`).** A pair of
   requester and target whose flood `REQ` or `ANON_REQ` requests never get a
   reply is marked dead after 8 unanswered requests spanning at least 2 hours;

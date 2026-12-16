@@ -273,10 +273,10 @@ extern uint8_t __data_end__[];
 extern uint8_t __app_base[];
 #endif
 
-// All fixed CLI replies go through one snprintf call.
+// All fixed CLI replies are copied through one call.
 static void cliSay(char* reply, const char* text) {
   // The online core passes nullptr: it only cares about success or failure.
-  if (reply != nullptr) snprintf(reply, CLI_REPLY_MAX, "%s", text);
+  if (reply != nullptr) strcpy(reply, text);
 }
 
 static uint16_t le16(const uint8_t* p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
@@ -2185,12 +2185,8 @@ void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
   CliCursor args(scratch);
   char* cmd = args.next();
 
-  if (cmd == nullptr) {
-    ota.formatStatus(reply, CLI_REPLY_MAX);
-    return;
-  }
-  if (strcmp(cmd, "status") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  if (cmd == nullptr || cliVerbId(cmd) == CLI_VERB_STATUS) {
+    if (cmd != nullptr && !args.noExtra(reply)) return;
     ota.formatStatus(reply, CLI_REPLY_MAX);
     return;
   }
@@ -2206,15 +2202,15 @@ void otaCLI(OtaUpdate& ota, const char* sub, char* reply) {
     return;
   }
   if (strcmp(cmd, "apply") == 0) {
-    if (args.noExtra(reply, cliErrUsage)) ota.applyCommand(reply);
+    if (args.noExtra(reply)) ota.applyCommand(reply);
     return;
   }
   if (strcmp(cmd, "abort") == 0) {
-    if (args.noExtra(reply, cliErrUsage)) ota.abortCommand(reply);
+    if (args.noExtra(reply)) ota.abortCommand(reply);
     return;
   }
   if (strcmp(cmd, "rollback") == 0) {
-    if (args.noExtra(reply, cliErrUsage)) ota.rollbackCommand(reply);
+    if (args.noExtra(reply)) ota.rollbackCommand(reply);
     return;
   }
   cliSay(reply, cliErrUsage);

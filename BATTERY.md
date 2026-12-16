@@ -122,7 +122,8 @@ repaired on the next save.
 
 Thresholds are millivolts only (1..10000); the resume value must be strictly
 greater than the suspend value. A rejected command always leaves the previous
-settings untouched: an `OK` reply means the values were actually applied.
+settings untouched: an `OK` reply means the values were actually applied, and
+the `battery` status line shows the stored thresholds.
 
 ### Examples
 
@@ -131,11 +132,11 @@ settings untouched: an `OK` reply means the values were actually applied.
 batt 3950mV; gate on; forwarding; suspend <3400mV; resume >=3600mV; drops 0
 
 > battery 3300 3500
-OK - gate on; suspend <3300mV; resume >=3500mV
+OK
 
 > battery
 batt 3250mV; gate on; SUSPENDED; suspend <3300mV; resume >=3500mV; drops 42
 
 > battery off
-OK - battery gate off
+OK
 ```

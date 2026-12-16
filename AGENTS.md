@@ -164,10 +164,11 @@ documentation, not optional docs.
   alternation, structural validation (empty alternative, alternative cap), a
   thin wrapper over the vendored engine.
 - `CliUtil.h/.cpp`: shared CLI helpers (`CliCursor`, `nextToken`, `CliBuf`,
-  `cliPrepare`, `cliOnOff`, `cliCutReply`, `cliIsErrorReply`, `CLI_REPLY_MAX`
-  and the shared compact `Err - ...` constants) used by every fork-owned CLI
-  handler and the MQTT observer CLI: bounded reply writer, command entry point,
-  marked cut, and the one place that knows what a failing reply looks like.
+  `cliPrepare`, `cliOnOff`, `cliVerbId`, `cliVerbTail`, `cliReplyOk`,
+  `cliCutReply`, `cliIsErrorReply`, `CLI_REPLY_MAX` and the shared compact
+  `OK`/`Err - ...` constants) used by every fork-owned CLI handler and the
+  MQTT observer CLI: bounded reply writer, command entry point, marked cut,
+  and the one place that knows what a failing reply looks like.
 - `BatteryGate.h/.cpp`: low-battery forward suspension, `battery` CLI, RAM-only
   one-shot suspend/resume readout (`takeStateChange`).
 - `MeshClockSync.h/.cpp`, `MeshClockSyncConfig.h`, `BuildEpoch.h`: advert sample
@@ -236,8 +237,9 @@ documentation, not optional docs.
   at arm time (Dom4n's measured post-preamble timer model; `R` chosen so the
   timer covers a P32 sender's header).
 - `radiolib/RXPowerSavingCLI.h/.cpp`: `get radio.rxps` / `set radio.rxps`
-  (presets, `level N`, `preamble 16|32`, raw periods) and status report.
-  `preamble=0` means the profile follows the SF (SF<=8 maps to P32).
+  (`off`, `on`, `level N` with optional `preamble 16|32`, raw periods) and
+  status report. `preamble=0` means the profile follows the SF (SF<=8 maps to
+  P32).
 - The radio integration lives in upstream files and is the fork's largest
   upstream diff: `radiolib/RadioLibWrappers.*` (duty-cycle arming, re-arm around
   TX/receive, noise-floor calibration), `CustomSX1262*` and

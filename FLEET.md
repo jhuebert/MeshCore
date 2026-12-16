@@ -69,7 +69,7 @@ key: they are then two independent jobs.
 Check it landed:
 
 ```text
-fleet seen first-job             # → OK - key first-job seen
+fleet seen first-job             # → OK
 ```
 
 That is the entire mechanism. Everything below is working out what to put in
@@ -78,9 +78,9 @@ the jobs and when.
 ## Setting up
 
 - `fleet chan set <psk>` takes exactly **16 or 32 bytes of hex**. The reply
-  reports the derived on-air channel hash (`OK - fleet channel set h=XX (PSK
-  holder = admin)`), never the PSK itself. The same PSK must be configured on
-  every companion you drive the fleet from.
+  is `OK` and never echoes the PSK itself; `fleet` status shows the derived
+  on-air channel hash (`chan h=XX`). The same PSK must be configured on every
+  companion you drive the fleet from.
 - `fleet chan clear` disables receipt and cancels every queued, sleeping and
   armed script (seen keys and counters survive). See [Kill switches](#kill-switches).
 - Tags (below) name this repeater for targeting. A repeater with **no tags**
@@ -236,20 +236,16 @@ for byte, so the filter's own `...` marker survives untouched. The marker takes
 3 bytes of that room, so about 93 bytes of reply text are shown in the worst
 case.
 
-**What the markers mean.** A `...` at the end of the reply means *the reply was
+**What the marker means.** A `...` at the end of the reply means *the reply was
 cut here*; a `...` on a line of its own in a `filter list` reply is the
 filter's own page marker (see FILTER.md) and means the same thing: more
-follows. A `..` at the end of a line means *that line is incomplete*: the
-repeater's own listing abbreviated a rule too large for one line (FILTER.md
-marks those with `..`). The two say different things: `...` is the end of what
-you got, `..` is that rule **not shown whole**.
+follows. A long rule line may be clipped at the reply bound.
 
-The way on from a cut reply is therefore the same in both cases:
+The way on from a cut reply:
 
-- `filter get <idx>` shows that rule whole (it is the rule's own index, the
-  number before the `:` in the listing).
-- `filter list <idx+1>` shows the rules after it: send it as a new job; a
-  listing that stopped at an abbreviated rule shows the same `..` again, so
+- `filter get <idx>` shows that rule with its counters, within the reply
+  bound (it is the rule's own index, the number before the `:` in the listing).
+- `filter list <idx+1>` shows the rules after it: send it as a new job, and
   page on by index rather than by re-reading the same line.
 
 Protocol guarantees, by construction:
@@ -401,17 +397,17 @@ All commands begin with `fleet`.
 |---|---|
 | `fleet` | Status: `on, chan h=XX, tags 2/8; scripts ran:3 dup:1 noid:0 refused:0; pending 0/2; sched 0/2; seen 2/32; ackq 0/2 await 0 rtx 0; badline 0` |
 | `fleet on` / `fleet off` | Arm / idle the hooks (config preserved either way) |
-| `fleet chan set <psk-hex>` | Set/replace the one fleet channel (16 or 32 bytes hex): `OK - fleet channel set h=XX (PSK holder = admin)` |
-| `fleet chan clear` | `OK - fleet channel cleared`: receipt stops, queued and armed scripts are cancelled, seen keys and counters kept |
-| `fleet tag add <tag>` | `OK - tag xiao added (2/8)`; duplicates no-op `OK` |
-| `fleet tag del <tag>` | `OK - tag xiao deleted` / `Err - not found` |
+| `fleet chan set <psk-hex>` | Set/replace the one fleet channel (16 or 32 bytes hex): `OK`; `fleet` status shows the channel hash |
+| `fleet chan clear` | `OK`: receipt stops, queued and armed scripts are cancelled, seen keys and counters kept |
+| `fleet tag add <tag>` | `OK`; duplicates are a no-op success |
+| `fleet tag del <tag>` | `OK` / `Err - not found` |
 | `fleet tag list` | `tags: xiao siteA` or `tags: (none) - broadcast scripts only` |
-| `fleet tag clear` | `OK - tags cleared` |
-| `fleet reply [<secs>]` | Query or set the `!ack` jitter window (1–600 s; default 15) |
+| `fleet tag clear` | `OK` |
+| `fleet reply [<secs>]` | Query or set the `!ack` jitter window (1–600 s; default 15); set replies `OK` |
 | `fleet seen` | How many job keys are remembered: `seen 2/32` |
-| `fleet seen <key>` | `OK - key <key> seen` / `Err - not found`: did this job run here? |
-| `fleet forget <key>` | `OK - key forgotten`: re-arm one job for a deliberate re-run |
-| `fleet forget all` | `OK - seen table cleared`: re-arm everything |
+| `fleet seen <key>` | `OK` / `Err - not found`: did this job run here? |
+| `fleet forget <key>` | `OK`: re-arm one job for a deliberate re-run |
+| `fleet forget all` | `OK`: re-arm everything |
 
 Counter meanings:
 
@@ -529,7 +525,7 @@ filter del 2
 If you are not sure of the index, don't guess: run `filter list` with `!ack`
 and read the replies, or over a normal admin session per node, then send del
 jobs addressed to the cohorts whose layout you know. A mis-addressed `del`
-deletes the wrong rule: prefer `filter disable <idx>` first, watch the mesh
+deletes the wrong rule: prefer `filter off <idx>` first, watch the mesh
 for a day, then delete.
 
 ### Node renaming and location refresh
@@ -647,7 +643,6 @@ cli[2026-06-12-preset2-cfg] set radio 869.650,62.5,9,5
 | Job ran twice | seen-ring wrap | 33+ distinct jobs this boot evicted the key; re-send deliberately via `forget` semantics |
 | Lines missing from a run | `badline` counter | Lines over the CLI's length limit were skipped: split the job |
 | Reply ends with `...` | - | The reply did not fit one packet and was cut there; the text before the marker is everything that fitted. Page on with `filter list <idx+1>` (the first rule after the last complete one) |
-| Reply line ends in `..` | - | That rule is not shown whole: the repeater's listing abbreviated a rule too large for one line (see FILTER.md). `filter get <idx>` shows the rule whole |
 | Whole script refused, `refused` up | - | Unknown `!` directive, bad key characters, or a malformed `!tags`/`!ack`/`!at`/`!delay`; check the exact text |
 | `!at` job never fired | `sched` count; `clock` reply per node | Clock not synced (below the 2025 floor → refused), or the RTC is past it and it fired already; or a reboot wiped the armed job: re-send |
 | `!at` refused, `refused` up | - | Timestamp > 300 s in the past (stale), RTC unset, or the scheduled store was full |

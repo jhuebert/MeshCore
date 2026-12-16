@@ -336,19 +336,19 @@ TEST_F(HamTest, CliStatusAndOnOff) {
   CliReplyBuf b;
   EXPECT_EQ(cli(ham, "N0CALL Test", "ham", b), "off - all packets use normal tx power");
   EXPECT_EQ(cli(ham, "N0CALL Test", "status", b), "off - all packets use normal tx power");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "on", b), "OK - ham on");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "on", b), "OK");
   EXPECT_EQ(cli(ham, "N0CALL Test", "ham", b), "waiting - no callsign");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "callsign N0CALL", b), "OK - callsign set to N0CALL");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "callsign N0CALL", b), "OK");
   EXPECT_EQ(cli(ham, "N0CALL Test", "ham", b),
             "on - call N0CALL, ham tx 20, set tx 7, tags 0, next ID 0s");
   EXPECT_EQ(cli(ham, "Other Node", "ham", b), "waiting - node name must include N0CALL");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "off", b), "OK - ham off");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "off", b), "OK");
 }
 
 TEST_F(HamTest, CliCallsignRules) {
   CliReplyBuf b;
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign", b), "no callsign set");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "callsign n0call", b), "OK - callsign set to N0CALL");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "callsign n0call", b), "OK");
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign", b), "callsign is N0CALL");
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign AB", b),
             "Err - name");
@@ -357,21 +357,18 @@ TEST_F(HamTest, CliCallsignRules) {
   EXPECT_NE(cli(ham, "N0CALL Test", "callsign OK extra", b).find("usage"), std::string::npos);
 }
 
-TEST_F(HamTest, CliCallsignWarnsWhenNameExceedsAdvertBudget) {
+TEST_F(HamTest, CliCallsignSetReplyIsCompact) {
   CliReplyBuf b;
-  std::string r = cli(ham, "N0CALL A Very Long Node Name Over Twenty Three Bytes",
-                      "callsign N0CALL", b);
-  EXPECT_NE(r.find("OK - callsign set to N0CALL"), std::string::npos);
-  EXPECT_NE(r.find("warning"), std::string::npos);
-  EXPECT_NE(r.find("23 bytes"), std::string::npos);
+  EXPECT_EQ(cli(ham, "N0CALL A Very Long Node Name Over Twenty Three Bytes",
+                "callsign N0CALL", b), "OK");
 }
 
 TEST_F(HamTest, CliRejectsMalformedArguments) {
   CliReplyBuf b;
   // A missing mandatory argument must still produce a usage reply, not silence.
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add", b).find("usage"), std::string::npos);
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel remove", b).find("usage"), std::string::npos);
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel bogus extra", b).find("usage"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan add", b).find("usage"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan del", b).find("usage"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan bogus extra", b).find("usage"), std::string::npos);
 
   // Quoted and tabbed values are not one word, so they must be refused whole.
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign \"N0 CALL\"", b),
@@ -379,7 +376,7 @@ TEST_F(HamTest, CliRejectsMalformedArguments) {
   EXPECT_EQ(cli(ham, "N0CALL Test", "callsign N0\tCALL", b),
             "Err - name");
   EXPECT_STREQ(ham.getCallsign(), "");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "channel add \"#two words\"", b),
+  EXPECT_EQ(cli(ham, "N0CALL Test", "chan add \"#two words\"", b),
             "Err - name");
   EXPECT_EQ(ham.getTagCount(), 0);
 }
@@ -387,10 +384,10 @@ TEST_F(HamTest, CliRejectsMalformedArguments) {
 TEST_F(HamTest, CliTxShowsAndSetsOnlyPublicPower) {
   CliReplyBuf b;
   EXPECT_EQ(cli(ham, "N0CALL Test", "tx", b), "ham tx is 20 dBm");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "tx 22", b), "OK - ham tx set to 22 dBm");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "tx 22", b), "OK");
   EXPECT_EQ(ham.getHamDbm(), 22);
   EXPECT_EQ(ham.getPrivateDbm(), 7);   // set tx untouched
-  EXPECT_EQ(cli(ham, "N0CALL Test", "tx -9", b), "OK - ham tx set to -9 dBm");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "tx -9", b), "OK");
   EXPECT_EQ(cli(ham, "N0CALL Test", "tx 31", b), "Err - range");
   EXPECT_EQ(cli(ham, "N0CALL Test", "tx abc", b), "Err - range");
   // No legacy power verbs from the source fork.
@@ -400,17 +397,17 @@ TEST_F(HamTest, CliTxShowsAndSetsOnlyPublicPower) {
 
 TEST_F(HamTest, CliChannelRules) {
   CliReplyBuf b;
-  EXPECT_EQ(cli(ham, "N0CALL Test", "channels", b), "Public");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "channel add test", b), "OK - #test now uses ham power");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "channel add #Nebraska", b), "OK - #Nebraska now uses ham power");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "channels", b), "Public, #test, #Nebraska");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "chan", b), "Public");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "chan add test", b), "OK");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "chan add #Nebraska", b), "OK");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "chan", b), "Public, #test, #Nebraska");
   // Duplicate, one word, length, case sensitivity.
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add #test", b).find("Err - exists"), std::string::npos);
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add \"#two words\"", b).find("Err - name"), std::string::npos);
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add #123456789012345", b).find("Err - name"), std::string::npos);
-  EXPECT_EQ(cli(ham, "N0CALL Test", "channel add #nebraska", b), "OK - #nebraska now uses ham power");
-  EXPECT_EQ(cli(ham, "N0CALL Test", "channel remove #test", b), "OK - #test removed");
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel remove #test", b).find("Err - not found"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan add #test", b).find("Err - exists"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan add \"#two words\"", b).find("Err - name"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan add #123456789012345", b).find("Err - name"), std::string::npos);
+  EXPECT_EQ(cli(ham, "N0CALL Test", "chan add #nebraska", b), "OK");
+  EXPECT_EQ(cli(ham, "N0CALL Test", "chan del #test", b), "OK");
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan del #test", b).find("Err - not found"), std::string::npos);
   // The ham list is self-contained: no filter config file is touched.
   EXPECT_FALSE(fs.exists("/filter_cfg"));
 }
@@ -419,10 +416,10 @@ TEST_F(HamTest, CliChannelFullList) {
   CliReplyBuf b;
   for (int i = 0; i < HAM_MAX_TAGS; i++) {
     char cmd[32];
-    snprintf(cmd, sizeof(cmd), "channel add #t%d", i);
+    snprintf(cmd, sizeof(cmd), "chan add #t%d", i);
     ASSERT_NE(cli(ham, "N0CALL Test", cmd, b).find("OK"), std::string::npos);
   }
-  EXPECT_NE(cli(ham, "N0CALL Test", "channel add #ninth", b).find("full"), std::string::npos);
+  EXPECT_NE(cli(ham, "N0CALL Test", "chan add #ninth", b).find("full"), std::string::npos);
   EXPECT_EQ(ham.getTagCount(), HAM_MAX_TAGS);
 }
 

@@ -247,24 +247,6 @@ int FilterRules::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel de
   return n;
 }
 
-// Distinct secrets behind one on-air tag: aliases of a single key cost core
-// nothing, and this is what tells an admin a tag is carrying more keys than
-// core will ever try.
-static int distinctKeysOnHash(FilterRules& filter, uint8_t hash) {
-  int n = 0;
-  for (int i = 0; i < filter.getNumChannels(); i++) {
-    auto c = filter.getChannel(i);
-    if (c->hash != hash) continue;
-    bool seen = false;
-    for (int j = 0; j < i; j++) {
-      auto o = filter.getChannel(j);
-      if (o->hash == hash && memcmp(o->secret, c->secret, sizeof(c->secret)) == 0) { seen = true; break; }
-    }
-    if (!seen) n++;
-  }
-  return n;
-}
-
 // FNV-1a over the rule's stored predicate fields, the per-rule salt of the prob
 // roll (see probDecides()). It used to also be printed by `filter list` as a
 // short change-indicator digest, until the readable listing replaced that.
@@ -1456,23 +1438,23 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
 static void cliDeadPair(FilterRules& filter, CliCursor& args, char* reply) {
   DeadPairFilter& dp = filter.deadPairs();
   char* cmd = args.next();
-  bool on = false;
+  CliVerb verb = cliVerbId(cmd);
 
-  if (cmd == NULL || strcmp(cmd, "status") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  if (cmd == NULL || verb == CLI_VERB_STATUS) {
+    if (!args.noExtra(reply)) return;
     CliBuf buf(reply, CLI_REPLY_MAX);
     buf.add("%s; pairs %d/%d; dead %d; refused req %lu anon %lu; probes %lu; timed out %lu",
             dp.isEnabled() ? "on" : "off", dp.numUsed(), DeadPairFilter::SLOTS, dp.numDead(),
             (unsigned long)dp.refusedReq(), (unsigned long)dp.refusedAnon(),
             (unsigned long)dp.probes(), (unsigned long)dp.timedOut());
-  } else if (cliOnOff(cmd, on)) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    filter.setDeadPairEnabled(on);
-    snprintf(reply, CLI_REPLY_MAX, "OK - deadpair %s", on ? "on" : "off");
-  } else if (strcmp(cmd, "clear") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  } else if (verb == CLI_VERB_ON || verb == CLI_VERB_OFF) {
+    if (!args.noExtra(reply)) return;
+    filter.setDeadPairEnabled(verb == CLI_VERB_ON);
+    cliReplyOk(reply);
+  } else if (verb == CLI_VERB_CLEAR) {
+    if (!args.noExtra(reply)) return;
     dp.clear();
-    strcpy(reply, "OK - deadpair cleared");
+    cliReplyOk(reply);
   } else {
     strcpy(reply, cliErrUsage);
   }
@@ -1490,12 +1472,8 @@ static void cliStatus(FilterRules& filter, char* reply) {
           (unsigned long)filter.getBudgetAborts());
 }
 
-// List channels from `start`. A full store does not fit the 160-byte reply, and
-// `chan del` takes a NAME — so a channel that was cut off could neither be seen
-// nor reliably removed. `filter chan list <start-idx>` walks the rest, and a
-// truncated listing ends with `next=N` naming the first index not shown. Entries
-// are only ever appended whole; the bare form keeps its old format whenever
-// everything fits.
+// List channels from `start`. A full store does not fit one reply, so a
+// truncated listing ends with `next=N` naming the first index not shown.
 static void cliChanList(FilterRules& filter, int start, char* reply) {
   const int n = filter.getNumChannels();
   if (n == 0) {
@@ -1508,35 +1486,24 @@ static void cliChanList(FilterRules& filter, int start, char* reply) {
   }
 
   char entry[FILTER_CHAN_NAME_LEN + 16];   // "<idx>:<name>:<2 hex>", plus a leading space
-  // pass 1: exactly the old listing, so a store that fits is unchanged
   CliBuf buf(reply, CLI_REPLY_MAX);
   int i = start;
-  bool complete = true;
   for (; i < n; i++) {
     auto ch = filter.getChannel(i);
     snprintf(entry, sizeof(entry), "%s%d:%s:%02X", (i > start) ? " " : "", i, ch->name, ch->hash);
-    if ((int)strlen(entry) >= buf.remain()) { complete = false; break; }
+    int need = (int)strlen(entry);
+    int reserve = (i + 1 < n) ? 10 : 0;   // room for "; next=NN" + NUL when more follow
+    if (need + 1 > buf.remain() - reserve) break;
     buf.addStr(entry);
   }
-  if (complete) return;
-
-  // pass 2: re-list with room held back for the continuation marker
-  CliBuf page(reply, CLI_REPLY_MAX);   // includes room held back for "; next=NN" + NUL
-  i = start;
-  for (; i < n; i++) {
-    auto ch = filter.getChannel(i);
-    snprintf(entry, sizeof(entry), "%s%d:%s:%02X", (i > start) ? " " : "", i, ch->name, ch->hash);
-    if ((int)(strlen(entry) + 10) >= page.remain()) break;   // keep room for the marker
-    page.addStr(entry);
-  }
-  page.add("; next=%d", i);   // resume here
+  if (i < n) buf.add("; next=%d", i);
 }
 
 static void cliChanAdd(FilterRules& filter, CliCursor& args, char* reply) {
-  char* name = args.next();
+  char* name = args.nextChecked(reply);
+  if (name == NULL) return;
   char* psk = args.next();
-  if (name == NULL) { strcpy(reply, cliErrUsage); return; }
-  if (!args.noExtra(reply, cliErrUsage)) return;
+  if (!args.noExtra(reply)) return;
   if (strlen(name) >= FILTER_CHAN_NAME_LEN) { strcpy(reply, cliErrName); return; }
   if (name[0] == '#' && name[1] == 0) { strcpy(reply, cliErrName); return; }
   if (!validChannelName(name)) {
@@ -1554,30 +1521,23 @@ static void cliChanAdd(FilterRules& filter, CliCursor& args, char* reply) {
     strcpy(reply, cliErrPsk);
     return;
   }
-  auto ch = filter.addChannel(name, psk);
-  if (ch == NULL) { strcpy(reply, cliErrValue); return; }
-  // Core tries at most four distinct keys per on-air tag (Mesh.cpp). Aliases of
-  // one key are free, but a tag carrying more distinct keys than that has
-  // channels that will silently never decrypt here — say so instead.
-  int distinct = distinctKeysOnHash(filter, ch->hash);
-  snprintf(reply, CLI_REPLY_MAX, "OK - chan %s h=%02X%s%s", ch->name, ch->hash,
-           psk == NULL ? " (derived)" : "",
-           distinct > 1 ? " (multiple keys on this hash; core tries 4)" : "");
+  if (filter.addChannel(name, psk) == NULL) { strcpy(reply, cliErrValue); return; }
+  cliReplyOk(reply);
 }
 
 static void cliChanDel(FilterRules& filter, CliCursor& args, char* reply) {
-  char* name = args.next();
-  if (name == NULL) { strcpy(reply, cliErrUsage); return; }
-  if (!args.noExtra(reply, cliErrUsage)) return;
+  char* name = args.nextChecked(reply);
+  if (name == NULL) return;
+  if (!args.noExtra(reply)) return;
   int idx = filter.indexOfChannel(name);
   if (idx < 0) { strcpy(reply, cliErrNotFound); return; }
   filter.delChannel(idx);
-  snprintf(reply, CLI_REPLY_MAX, "OK - chan %s deleted", name);
+  cliReplyOk(reply);
 }
 
 // Undo a rejected `filter add`: the half-built rule plus any channel `chan=`
-// auto-provisioned while parsing. A stored '#' key is not inert — it makes the
-// repeater a decryption candidate for that channel — so it must not outlive a
+// auto-provisioned while parsing. A stored '#' key is not inert: it makes the
+// repeater a decryption candidate for that channel, so it must not outlive a
 // failed add. Auto-provisioned names are appended, so dropping the tail is safe.
 static void rollbackAdd(FilterRules& filter, int idx, int chans_before) {
   filter.delRule(idx);
@@ -1615,126 +1575,72 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, cha
     rollbackAdd(filter, idx, chans_before);
     return;
   }
-  snprintf(reply, CLI_REPLY_MAX, "OK - rule %d added", idx);
+  cliReplyOk(reply);
 }
 
 // Room held back on a `filter list` page so a trailing "\n..." continuation
 // line always fits: 3 dots + newline + NUL.
 #define FILTER_LIST_MARKER 5
 
-// Worst-case single predicate field: the `chan=` name list (up to
-// FILTER_MAX_CHANNELS names, separators and quotes). Every field is rendered
-// whole into a local buffer before it is appended, so a `filter list` line cut
-// for space never shows a partial value.
-#define FILTER_PRED_FIELD_MAX (FILTER_MAX_CHANNELS * FILTER_CHAN_NAME_LEN + 16)
-
-// Append an already-rendered predicate field only when it fits with its NUL;
-// returns false (leaving the builder untouched) when it does not.
-static bool addField(CliBuf& buf, const char* field) {
-  int n = (int)strlen(field);
-  if (n + 1 > buf.remain()) return false;
-  buf.addStr(field);
-  return true;
+static void formatStringField(CliBuf& buf, const char* name, const char* value) {
+  if (strchr(value, ' ')) buf.add(" %s=\"%s\"", name, value);
+  else buf.add(" %s=%s", name, value);
 }
 
-// Close a rule body cut at a field boundary: two dots, deliberately distinct
-// from the three-dot end-of-page marker. Returns false for the caller to relay.
-static bool abbreviateRuleBody(CliBuf& buf) {
-  buf.addStr("..");
-  return false;
-}
-
-// Append a formatted piece to a field buffer that is being built up: the
-// snprintf return value is the length it *would* have written, so a truncated
-// write must be caught here — the caller would otherwise compute a negative
-// room and write past the buffer.
-static bool appendField(char* field, size_t cap, int* used, const char* fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  int n = vsnprintf(field + *used, cap - (size_t)*used, fmt, ap);
-  va_end(ap);
-  if (n < 0 || (size_t)(*used + n) >= cap) return false;
-  *used += n;
-  return true;
-}
-
-// "[disabled ]<drop|forward> <predicates>" — one rule in `filter add` syntax,
-// the readable form shared by `filter get` and `filter list`. Appends to the
-// builder and returns true when the whole body fit. Otherwise it stops at the
-// first predicate field that would not fit, appends ".." at that field
-// boundary, and returns false.
-static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf) {
-  // State and action first: enabled is the default and stays silent, and an
-  // abbreviated line must still say what the rule does.
+// "[disabled ]<drop|forward> <predicates>": one rule in `filter add` syntax,
+// the readable form shared by `filter get` and `filter list`. The builder
+// clips at the reply bound; callers detect truncation from the remaining room.
+static void formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf) {
+  // State and action first: enabled is the default and stays silent.
   buf.add("%s%s", r->enabled ? "" : "disabled ",
           r->action == FILTER_ACT_DROP ? "drop" : "forward");
 
-  char field[FILTER_PRED_FIELD_MAX];
-
   const uint16_t type_all = ruleTypeMask(r);
   if (type_all) {
-    int n = 0;
-    if (!appendField(field, sizeof(field), &n, " type=")) return abbreviateRuleBody(buf);
+    buf.addStr(" type=");
     const char* sep = "";
     for (unsigned i = 0; i < FILTER_TYPE_NAME_COUNT; i++) {
       if (type_all & (1 << FILTER_TYPE_NAMES[i].type)) {
-        if (!appendField(field, sizeof(field), &n, "%s%s", sep, FILTER_TYPE_NAMES[i].name)) {
-          return abbreviateRuleBody(buf);
-        }
+        buf.add("%s%s", sep, FILTER_TYPE_NAMES[i].name);
         sep = ",";
       }
     }
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->route_mask) {
-    snprintf(field, sizeof(field), " route=%s", (r->route_mask & FILTER_ROUTE_FLOOD) ? "flood" : "direct");
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+    buf.add(" route=%s", (r->route_mask & FILTER_ROUTE_FLOOD) ? "flood" : "direct");
   }
   char ivs[24];
   if (r->hops.flags) {
     formatInterval(r->hops, ivs, sizeof(ivs), IV_UNSIGNED);
-    snprintf(field, sizeof(field), " hops=%s", ivs);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+    buf.add(" hops=%s", ivs);
   }
   if (r->len.flags) {
     formatInterval(r->len, ivs, sizeof(ivs), IV_UNSIGNED);
-    snprintf(field, sizeof(field), " len=%s", ivs);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+    buf.add(" len=%s", ivs);
   }
   if (r->snr.flags) {
     formatInterval(r->snr, ivs, sizeof(ivs), IV_SNR_DB);
-    snprintf(field, sizeof(field), " snr=%s", ivs);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+    buf.add(" snr=%s", ivs);
   }
   if (r->path.count) {
-    int n = 0;
-    if (!appendField(field, sizeof(field), &n, " path=%s", (r->path.pos & FILTER_PATH_FIRST) ? "^" : "")) {
-      return abbreviateRuleBody(buf);
-    }
+    buf.add(" path=%s", (r->path.pos & FILTER_PATH_FIRST) ? "^" : "");
     for (int e = 0; e < r->path.count; e++) {
-      if (!appendField(field, sizeof(field), &n, "%s", e ? ">" : "")) return abbreviateRuleBody(buf);
+      if (e) buf.addStr(">");
       for (int b = 0; b < r->path.len[e]; b++) {
-        if (!appendField(field, sizeof(field), &n, "%02X", r->path.bytes[e][b])) {
-          return abbreviateRuleBody(buf);
-        }
+        buf.add("%02X", r->path.bytes[e][b]);
       }
     }
-    if (!appendField(field, sizeof(field), &n, "%s", (r->path.pos & FILTER_PATH_LAST) ? "$" : "")) {
-      return abbreviateRuleBody(buf);
-    }
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+    if (r->path.pos & FILTER_PATH_LAST) buf.addStr("$");
   }
   if (r->hash_size_mask) {
-    int n = 0;
-    if (!appendField(field, sizeof(field), &n, " hsize=")) return abbreviateRuleBody(buf);
+    buf.addStr(" hsize=");
     const char* sep = "";
     for (int s = 1; s <= 4; s++) {
       if (r->hash_size_mask & (1 << (s - 1))) {
-        if (!appendField(field, sizeof(field), &n, "%s%d", sep, s)) return abbreviateRuleBody(buf);
+        buf.add("%s%d", sep, s);
         sep = ",";
       }
     }
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->chan_flags & FILTER_CHANFLG_MASK_SET) {
     // quote the whole value when a referenced name contains a space: nextToken
@@ -1744,49 +1650,24 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
     for (int c = 0; c < filter.getNumChannels(); c++) {
       if ((r->chan_mask & (1u << c)) && strchr(filter.getChannel(c)->name, ' ')) quote = true;
     }
-    int n = 0;
-    if (!appendField(field, sizeof(field), &n, " chan=%s", quote ? "\"" : "")) {
-      return abbreviateRuleBody(buf);
-    }
+    buf.add(" chan=%s", quote ? "\"" : "");
     const char* sep = "";
     for (int c = 0; c < filter.getNumChannels(); c++) {
       if (r->chan_mask & (1u << c)) {
-        if (!appendField(field, sizeof(field), &n, "%s%s", sep, filter.getChannel(c)->name)) {
-          return abbreviateRuleBody(buf);
-        }
+        buf.add("%s%s", sep, filter.getChannel(c)->name);
         sep = ",";
       }
     }
-    if (!appendField(field, sizeof(field), &n, "%s", quote ? "\"" : "")) return abbreviateRuleBody(buf);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+    if (quote) buf.addStr("\"");
   }
   if (r->chan_flags & FILTER_CHANFLG_HASH_SET) {
-    snprintf(field, sizeof(field), " chanhash=%02X", r->chan_hash);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+    buf.add(" chanhash=%02X", r->chan_hash);
   }
-  if (r->regions[0]) {
-    snprintf(field, sizeof(field), " region=%s", r->regions);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
-  }
-  if (r->sender[0]) {
-    if (strchr(r->sender, ' ')) snprintf(field, sizeof(field), " sender=\"%s\"", r->sender);
-    else snprintf(field, sizeof(field), " sender=%s", r->sender);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
-  }
-  if (r->text[0]) {
-    if (strchr(r->text, ' ')) snprintf(field, sizeof(field), " text=\"%s\"", r->text);
-    else snprintf(field, sizeof(field), " text=%s", r->text);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
-  }
-  if (r->prob) {
-    snprintf(field, sizeof(field), " prob=%u", r->prob);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
-  }
-  if (r->throttle) {
-    snprintf(field, sizeof(field), " throttle=%u", r->throttle);
-    if (!addField(buf, field)) return abbreviateRuleBody(buf);
-  }
-  return true;
+  if (r->regions[0]) formatStringField(buf, "region", r->regions);
+  if (r->sender[0]) formatStringField(buf, "sender", r->sender);
+  if (r->text[0]) formatStringField(buf, "text", r->text);
+  if (r->prob) buf.add(" prob=%u", r->prob);
+  if (r->throttle) buf.add(" throttle=%u", r->throttle);
 }
 
 // The per-rule counter tail (`filter get` only), appended after the body.
@@ -1797,18 +1678,17 @@ static void formatRuleStats(const FilterRule* r, CliBuf& buf) {
 }
 
 // One `filter list` line: "<idx>: " + the rule body, bounded so the whole line
-// fits `entry_sz` (NUL included). Returns formatRuleBody()'s result (false =
-// the body was cut at a field boundary with "..").
+// fits `entry_sz` (NUL included). Returns false when the line was clipped.
 static bool formatListEntry(FilterRules& filter, int idx, char* entry, size_t entry_sz) {
-  int pfx = snprintf(entry, entry_sz, "%d: ", idx);
-  CliBuf buf(entry + pfx, entry_sz - (size_t)pfx);
-  return formatRuleBody(filter, filter.getRule(idx), buf);
+  CliBuf buf(entry, entry_sz);
+  buf.add("%d: ", idx);
+  formatRuleBody(filter, filter.getRule(idx), buf);
+  return buf.remain() > 0;
 }
 
 // List rules from `start`, one "<idx>: <body>" line each. A page that runs out
 // of room ends with a standalone "..." line: run `filter list <last-index + 1>`
-// to continue. A single rule too large for a page is shown abbreviated at a
-// field boundary with "..", never a partial value, so the walk always advances.
+// to continue. A line clipped at the reply bound still advances the walk.
 static void cliList(FilterRules& filter, int start, char* reply) {
   const int n = filter.getNumRules();
   if (n == 0) { strcpy(reply, "no rules"); return; }
@@ -1822,14 +1702,12 @@ static void cliList(FilterRules& filter, int start, char* reply) {
   int i = start;
   for (; i < n; i++) {
     int sep = (i > start) ? 1 : 0;
-    // every entry must leave the marker line's room intact, so a cut-off page
-    // can always name where to resume
     int cap = buf.remain() - sep - FILTER_LIST_MARKER;   // chars this entry may use
-    if (cap < 8) break;                            // not enough left for a line: cut here
+    if (cap < 8) break;
     bool whole = formatListEntry(filter, i, entry, (size_t)cap + 1);   // cap chars + NUL
-    if (!whole && i != start) break;   // needs a full line, and the page is not empty
+    if (!whole && i != start) break;
     buf.add("%s%s", sep ? "\n" : "", entry);
-    if (!whole) { i++; break; }   // an oversized first rule: show the ".." cut, then stop
+    if (!whole) { i++; break; }
   }
   if (i < n) buf.add("\n...");
 }
@@ -1858,10 +1736,11 @@ static void cliStats(FilterRules& filter, char* reply) {
 }
 
 static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
-  if (arg == NULL || arg[0] < '0' || arg[0] > '9') { strcpy(reply, cliErrValue); return false; }
-  char* end;
-  long v = strtol(arg, &end, 10);   // full token must be consumed ("0x10" is not an index)
-  if (*end != 0 || v < 0 || v >= filter.getNumRules()) { strcpy(reply, cliErrNotFound); return false; }
+  long v;
+  if (!parseIntRange(arg, 0, filter.getNumRules() - 1, &v)) {
+    strcpy(reply, (arg != NULL && arg[0] >= '0' && arg[0] <= '9') ? cliErrNotFound : cliErrValue);
+    return false;
+  }
   idx = (int)v;
   return true;
 }
@@ -1874,17 +1753,31 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
   CliCursor args(scratch);
   char* cmd = args.next();
-  bool on = false;
+  CliVerb verb = cliVerbId(cmd);
 
-  if (cmd == NULL) {
+  if (cmd == NULL || verb == CLI_VERB_STATUS) {
+    if (cmd != NULL && !args.noExtra(reply)) return;
     cliStatus(filter, reply);
-  } else if (cliOnOff(cmd, on)) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    filter.setEnabled(on);
-    snprintf(reply, CLI_REPLY_MAX, "OK - filter %s", on ? "on" : "off");
+  } else if (verb == CLI_VERB_ON || verb == CLI_VERB_OFF) {
+    const bool on = (verb == CLI_VERB_ON);
+    char* tok = args.next();
+    if (tok == NULL) {
+      if (!args.noExtra(reply)) return;
+      filter.setEnabled(on);
+      cliReplyOk(reply);
+    } else {
+      int idx;
+      if (cliRuleIdx(filter, tok, idx, reply)) {
+        if (!args.noExtra(reply)) return;
+        filter.getRule(idx)->enabled = on;
+        filter.markDirty();
+        cliReplyOk(reply);
+      }
+    }
   } else if (strcmp(cmd, "chan") == 0) {
     char* sub = args.next();
-    if (sub == NULL || strcmp(sub, "list") == 0) {
+    CliVerb sv = cliVerbId(sub);
+    if (sub == NULL || sv == CLI_VERB_LIST) {
       char* tok = args.next();
       int start = 0;
       if (tok != NULL) {
@@ -1895,18 +1788,18 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
         }
         start = (int)v;
       }
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
       cliChanList(filter, start, reply);
-    } else if (strcmp(sub, "add") == 0) {
+    } else if (sv == CLI_VERB_ADD) {
       cliChanAdd(filter, args, reply);
-    } else if (strcmp(sub, "del") == 0) {
+    } else if (sv == CLI_VERB_DEL) {
       cliChanDel(filter, args, reply);
     } else {
       strcpy(reply, cliErrUsage);
     }
-  } else if (strcmp(cmd, "add") == 0) {
+  } else if (verb == CLI_VERB_ADD) {
     cliAdd(filter, regions, args, reply);
-  } else if (strcmp(cmd, "list") == 0) {
+  } else if (verb == CLI_VERB_LIST) {
     char* tok = args.next();
     int start = 0;
     if (tok != NULL) {
@@ -1917,78 +1810,74 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
       }
       start = (int)v;
     }
-    if (!args.noExtra(reply, cliErrUsage)) return;
+    if (!args.noExtra(reply)) return;
     cliList(filter, start, reply);
-  } else if (strcmp(cmd, "get") == 0) {
+  } else if (verb == CLI_VERB_GET) {
     int idx;
     if (cliRuleIdx(filter, args.next(), idx, reply)) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
       cliGet(filter, idx, reply);
-    }
-  } else if (strcmp(cmd, "enable") == 0 || strcmp(cmd, "disable") == 0) {
-    const bool enable = (strcmp(cmd, "enable") == 0);
-    int idx;
-    if (cliRuleIdx(filter, args.next(), idx, reply)) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
-      filter.getRule(idx)->enabled = enable;
-      filter.markDirty();
-      snprintf(reply, CLI_REPLY_MAX, "OK - rule %d %s", idx, enable ? "enabled" : "disabled");
     }
   } else if (strcmp(cmd, "move") == 0) {
     int from, to;
     if (cliRuleIdx(filter, args.next(), from, reply) &&
         cliRuleIdx(filter, args.next(), to, reply)) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
       if (from == to) {
         strcpy(reply, cliErrValue);   // no-op move is rejected
       } else {
         filter.moveRule(from, to);
-        snprintf(reply, CLI_REPLY_MAX, "OK - rule %d moved to %d", from, to);
+        cliReplyOk(reply);
       }
     }
-  } else if (strcmp(cmd, "del") == 0) {
+  } else if (verb == CLI_VERB_DEL) {
     int idx;
     if (cliRuleIdx(filter, args.next(), idx, reply)) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
+      if (!args.noExtra(reply)) return;
       filter.delRule(idx);
-      snprintf(reply, CLI_REPLY_MAX, "OK - rule %d deleted", idx);
+      cliReplyOk(reply);
     }
-  } else if (strcmp(cmd, "clear") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
+  } else if (verb == CLI_VERB_CLEAR) {
+    if (!args.noExtra(reply)) return;
     filter.clearRules();
-    strcpy(reply, "OK - rules cleared (chans kept)");
+    cliReplyOk(reply);
   } else if (strcmp(cmd, "ratelimit") == 0) {
     char* sub = args.next();
-    if (sub == NULL) {
-      snprintf(reply, CLI_REPLY_MAX, "ratelimit advert %uh; cache %d", filter.getAdvertRatelimit(),
+    CliVerb sv = cliVerbId(sub);
+    if (sub == NULL || sv == CLI_VERB_STATUS) {
+      if (sub != NULL && !args.noExtra(reply)) return;
+      CliBuf buf(reply, CLI_REPLY_MAX);
+      buf.add("ratelimit advert %uh; cache %d", filter.getAdvertRatelimit(),
               filter.getAdvertCacheCount());
     } else if (strcmp(sub, "advert") == 0) {
       long v;
       if (!parseIntRange(args.next(), 0, FILTER_ADVERT_HOURS_MAX, &v)) {
         strcpy(reply, cliErrRange);
-      } else if (!args.noExtra(reply, cliErrUsage)) {
+      } else if (!args.noExtra(reply)) {
         return;
       } else {
         filter.setAdvertRatelimit((uint16_t)v);
-        snprintf(reply, CLI_REPLY_MAX, "OK - advert ratelimit %ldh", v);
+        cliReplyOk(reply);
       }
-    } else if (strcmp(sub, "clear") == 0) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
+    } else if (sv == CLI_VERB_CLEAR) {
+      if (!args.noExtra(reply)) return;
       filter.clearAdvertCache();
-      strcpy(reply, "OK - advert cache cleared");
+      cliReplyOk(reply);
     } else {
       strcpy(reply, cliErrUsage);
     }
   } else if (strcmp(cmd, "stats") == 0) {
     char* sub = args.next();
-    if (sub == NULL) {
+    CliVerb sv = cliVerbId(sub);
+    if (sub == NULL || sv == CLI_VERB_STATUS) {
+      if (sub != NULL && !args.noExtra(reply)) return;
       cliStats(filter, reply);
-    } else if (strcmp(sub, "reset") == 0) {
-      if (!args.noExtra(reply, cliErrUsage)) return;
+    } else if (sv == CLI_VERB_RESET) {
+      if (!args.noExtra(reply)) return;
       // counters only: the advert history and every rule's rate budget survive,
       // so a stats reset can never hand a throttled rule a free pass
       filter.resetStats();
-      strcpy(reply, "OK - filter stats reset");
+      cliReplyOk(reply);
     } else {
       strcpy(reply, cliErrUsage);
     }

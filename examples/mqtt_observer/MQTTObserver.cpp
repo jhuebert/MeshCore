@@ -1213,7 +1213,7 @@ bool MQTTObserver::handleCommand(char* command, char* reply) {
     // Diagnostic/manual recovery: rejoin the Wi-Fi station so both slots get
     // fresh TCP/TLS state without rebooting the repeater.
     _recover_requested.store(true, std::memory_order_relaxed);
-    snprintf(reply, CLI_REPLY_MAX, "OK - Wi-Fi reset requested");
+    cliReplyOk(reply);
     return true;
   }
 #if defined(ADMIN_PASSWORD) && !defined(DISABLE_WIFI_OTA)   // matches ESP32Board's OTA gate

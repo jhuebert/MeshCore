@@ -1814,29 +1814,17 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // observer configuration and status commands
   }
 #endif
-  else if (memcmp(command, "filter", 6) == 0 && (command[6] == ' ' || command[6] == 0)) {
-    const char* sub = command + 6;
-    while (*sub == ' ') sub++;
+  else if (const char* sub = cliVerbTail(command, "filter")) {
     filterCLI(filter, sub, reply, &region_map);
-  } else if (memcmp(command, "battery", 7) == 0 && (command[7] == ' ' || command[7] == 0)) {
-    const char* sub = command + 7;
-    while (*sub == ' ') sub++;
+  } else if (const char* sub = cliVerbTail(command, "battery")) {
     batteryCLI(battGate, board, sub, reply);
-  } else if (memcmp(command, "ham", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
+  } else if (const char* sub = cliVerbTail(command, "ham")) {
     hamCLI(ham, hamAdvertName(), sub, reply);
-  } else if (memcmp(command, "fleet", 5) == 0 && (command[5] == ' ' || command[5] == 0)) {
-    const char* sub = command + 5;
-    while (*sub == ' ') sub++;
+  } else if (const char* sub = cliVerbTail(command, "fleet")) {
     fleetCLI(fleet, sub, reply);
-  } else if (memcmp(command, "bot", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
+  } else if (const char* sub = cliVerbTail(command, "bot")) {
     botCLI(bot, sub, reply);
-  } else if (memcmp(command, "radio2", 6) == 0 && (command[6] == 0 || command[6] == ' ')) {
-    const char* sub = command + 6;
-    while (*sub == ' ') sub++;
+  } else if (const char* sub = cliVerbTail(command, "radio2")) {
     // Preset/off changes wait for a temporary primary to revert; read-only and
     // policy/advert commands are safe at any time.
     bool changes_rf = (*sub != 0 && strcmp(sub, "off") == 0) || strchr(sub, ',') != NULL;
@@ -1851,34 +1839,26 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // radio.rxps and radio2 are mutually exclusive; turning RXPS off stays
     // available so the operator can recover, and `get radio.rxps` is read-only.
     strcpy(reply, "Err - radio2 is on; set radio2 off first");
-#ifndef WITH_MQTT_OBSERVER
-  } else if ((memcmp(command, "ota fetch", 9) == 0 &&
-              (command[9] == ' ' || command[9] == 0)) ||
-             strcmp(command, "ota net") == 0) {
-    strcpy(reply, "Err - unsupported");
-#endif
+  } else if (const char* sub = cliVerbTail(command, "ota")) {
 #ifdef WITH_MQTT_OBSERVER
-  } else if ((memcmp(command, "ota fetch", 9) == 0 &&
-              (command[9] == ' ' || command[9] == 0)) ||
-             strcmp(command, "ota net") == 0) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-    onlineOtaCLI(onlineOta, sub, reply);
+    if (cliVerbTail(sub, "fetch") || strcmp(sub, "net") == 0) {
+      onlineOtaCLI(onlineOta, sub, reply);
+    } else {
+      // The frozen reply comes from otaCLI; the online job must be dropped too.
+      if (strcmp(sub, "abort") == 0) onlineOta.abort();
+      otaCLI(ota, sub, reply);
+    }
+#else
+    if (cliVerbTail(sub, "fetch") || strcmp(sub, "net") == 0) {
+      strcpy(reply, cliErrUnsupported);
+    } else {
+      otaCLI(ota, sub, reply);
+    }
 #endif
-  } else if (memcmp(command, "ota", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-#ifdef WITH_MQTT_OBSERVER
-    // The frozen reply comes from otaCLI; the online job must be dropped too.
-    if (strcmp(sub, "abort") == 0) onlineOta.abort();
-#endif
-    otaCLI(ota, sub, reply);
-  } else if (memcmp(command, "clock mesh", 10) == 0 && (command[10] == 0 || command[10] == ' ')) {
+  } else if (const char* sub = cliVerbTail(command, "clock mesh")) {
     // before the common CLI's bare "clock" prefix match, which would swallow it
     char now[32];
     formatIsoTime(getRTCClock()->getCurrentTime(), now, sizeof(now));
-    const char* sub = command + 10;
-    while (*sub == ' ') sub++;
     meshClockCLI(meshClock, now, sub, reply);
   } else if (memcmp(command, "set tx ", 7) == 0) {
     // CommonRadioPrefs writes the radio directly and only updates the prefs
