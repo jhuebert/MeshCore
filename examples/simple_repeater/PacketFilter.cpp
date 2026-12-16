@@ -1525,14 +1525,11 @@ static void cliDeadPair(FilterRules& filter, char* params, char* reply, uint32_t
             dp.isEnabled() ? "on" : "off", dp.numUsed(), DeadPairFilter::SLOTS, dp.numDead(),
             (unsigned long)dp.refusedReq(), (unsigned long)dp.refusedAnon(),
             (unsigned long)dp.probes(), (unsigned long)dp.timedOut());
-  } else if (strcmp(cmd, "on") == 0) {
+  } else if (strcmp(cmd, "on") == 0 || strcmp(cmd, "off") == 0) {
+    const bool on = strcmp(cmd, "on") == 0;
     if (!cliNoExtra(p, reply, DEADPAIR_USAGE)) return;
-    filter.setDeadPairEnabled(true);
-    strcpy(reply, "OK - deadpair on");
-  } else if (strcmp(cmd, "off") == 0) {
-    if (!cliNoExtra(p, reply, DEADPAIR_USAGE)) return;
-    filter.setDeadPairEnabled(false);
-    strcpy(reply, "OK - deadpair off");
+    filter.setDeadPairEnabled(on);
+    snprintf(reply, CLI_REPLY_MAX, "OK - deadpair %s", on ? "on" : "off");
   } else if (strcmp(cmd, "clear") == 0) {
     if (!cliNoExtra(p, reply, "Err - usage: deadpair clear")) return;
     dp.clear();

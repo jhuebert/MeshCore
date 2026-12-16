@@ -4,6 +4,7 @@
 #include "DeadPairFilter.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using mesh::Packet;
 
@@ -14,8 +15,7 @@ DeadPairFilter::DeadPairFilter() {
 }
 
 void DeadPairFilter::reset() {
-  clearTable();
-  resetCounters();
+  clear();
   enabled = false;
   _clock_started = false;
   _last_advance_ms = 0;
@@ -40,19 +40,6 @@ void DeadPairFilter::expireAll() {
     if (_slots[i].flags & F_USED) _timed_out++;
   }
   clearTable();
-}
-
-bool DeadPairFilter::isAddressedTo(const Packet* pkt, uint8_t self_hash) {
-  switch (pkt->getPayloadType()) {
-  case PAYLOAD_TYPE_REQ:
-  case PAYLOAD_TYPE_RESPONSE:
-  case PAYLOAD_TYPE_TXT_MSG:
-  case PAYLOAD_TYPE_PATH:
-  case PAYLOAD_TYPE_ANON_REQ:
-    return pkt->payload_len >= 1 && pkt->payload[0] == self_hash;
-  default:
-    return false;
-  }
 }
 
 DeadPairFilter::Slot* DeadPairFilter::find(bool anon, const uint8_t* key, uint8_t dst) {
@@ -157,7 +144,7 @@ bool DeadPairFilter::checkRequest(const Packet* pkt, uint64_t now_ms, uint8_t se
   } else {
     return false;
   }
-  if (isAddressedTo(pkt, self_hash)) return false;
+  if (pkt->payload[0] == self_hash) return false;
 
   advance(now_ms);
   uint16_t now = (uint16_t)(now_ms / 60000ULL);

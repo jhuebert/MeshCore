@@ -18,7 +18,6 @@
 #include <Arduino.h>
 #include <Mesh.h>
 #include <stdint.h>
-#include <string.h>
 #include "PacketFilterConfig.h"
 
 class DeadPairFilter {
@@ -88,7 +87,6 @@ private:
   uint64_t _next_hour_ms = 0;
   uint32_t _refused_req = 0, _refused_anon = 0, _probes = 0, _timed_out = 0;
 
-  static bool isAddressedTo(const mesh::Packet* pkt, uint8_t self_hash);
   static uint16_t age(uint16_t now, uint16_t t) { return (uint16_t)(now - t); }
   void advance(uint64_t now_ms);
   void clearTable();
