@@ -26,7 +26,7 @@ using WifiOtaOpsPolicy::kMaxOpsHex;
 void handleStage(AsyncWebServerRequest* req, OtaUpdate* ota) {
   if (!req->hasParam("size", true) || !req->hasParam("sha", true) ||
       !req->hasParam("ver", true)) {
-    req->send(400, "text/plain", cliErrValue);
+    req->send(400, "text/plain", "Err - size, sha and ver are required");
     return;
   }
   String size = req->getParam("size", true)->value();
@@ -39,19 +39,19 @@ void handleStage(AsyncWebServerRequest* req, OtaUpdate* ota) {
 
 void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
   if (!req->hasParam("ops", true)) {
-    req->send(400, "text/plain", cliErrValue);
+    req->send(400, "text/plain", "Err - ops field is required");
     return;
   }
   String hex = req->getParam("ops", true)->value();
   if (hex.length() == 0 || hex.length() > kMaxOpsHex) {
-    req->send(400, "text/plain", cliErrValue);
+    req->send(400, "text/plain", "Err - ops field is empty or too large");
     return;
   }
   // Heap holds one window only. Checking the cap before decoding keeps a
   // bad field from touching flash.
   auto* batch = new (std::nothrow) uint8_t[kMaxBatchBytes];
   if (batch == nullptr) {
-    req->send(503, "text/plain", cliErrFailed);
+    req->send(503, "text/plain", "Err - out of memory");
     return;
   }
   size_t batch_len = 0;
@@ -59,7 +59,7 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
                                              kMaxBatchBytes, &batch_len);
   if (!decoded) {
     delete[] batch;
-    req->send(400, "text/plain", cliErrValue);
+    req->send(400, "text/plain", "Err - ops field is not hex");
     return;
   }
   size_t off = 0;
@@ -72,12 +72,12 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
     if (!WifiOtaOpsPolicy::nextFrame(batch, batch_len, off, &frame_off,
                                      &frame_len, &next)) {
       delete[] batch;
-      req->send(400, "text/plain", cliErrValue);
+      req->send(400, "text/plain", "Err - bad ops framing");
       return;
     }
     if (count >= kMaxFramesPerBatch) {
       delete[] batch;
-      req->send(400, "text/plain", cliErrFull);
+      req->send(400, "text/plain", "Err - too many frames in one window");
       return;
     }
     // No report is returned for stream ops. The ask after the batch reads
@@ -88,7 +88,7 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
   }
   delete[] batch;
   if (count == 0) {
-    req->send(400, "text/plain", cliErrNotFound);
+    req->send(400, "text/plain", "Err - no frames in window");
     return;
   }
   // One ask after the batch yields next_expected for the app's window

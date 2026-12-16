@@ -350,7 +350,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
 | `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, dead-pair refusals in airtime saved, and total saved airtime with percentage (see below) |
-| anything else | Usage line listing the commands |
+| anything else | Error reply (`Err - usage`) |
 
 Notes:
 
@@ -1229,7 +1229,7 @@ filter stats
 
 | Symptom | Check |
 |---|---|
-| Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with a usage line and changes nothing |
+| Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with `Err - usage` and changes nothing |
 | A channel is missing from `filter chan list` | The store holds more than fits one reply: the listing ends with `next=N`; run `filter chan list N` for the rest |
 | `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A reply the fleet cut to fit one packet ends with `...` too. See [FLEET.md](./FLEET.md) |
 | Rule gets no hits | Is the filter on (`filter on`)? Is the rule enabled? Did an earlier rule match first? |

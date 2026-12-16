@@ -254,7 +254,7 @@ after the temporary settings revert.
 |---|---|
 | `Err - usage` | The command form was not recognised. |
 | `Err - value` | Check the preset tuple (four comma-separated values), the policy names (`same\|other\|both\|drop`), the advert value (`primary\|both`), and that the pair fits together and can be scanned. |
-| `Err - state` | Turn off conflicting `radio.rxps` or `extra.sf` settings, move the preset away from the primary, or wait for a temporary radio change to revert. |
+| `Err - state` | Turn off conflicting `radio.rxps` or `extra.sf` settings, or move the preset away from the primary. |
 | `Err - radio2 is on; set radio2 off first` | Turn radio2 off before turning `radio.rxps` on or changing its level. |
 | `Err - tempradio active; wait for it to revert` | Wait for the temporary radio preset to revert. |
 

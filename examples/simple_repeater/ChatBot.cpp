@@ -366,6 +366,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
     }
   } else {
-    snprintf(reply, CLI_REPLY_MAX, cliErrUsage);
+    strcpy(reply, cliErrUsage);
   }
 }

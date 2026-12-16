@@ -203,7 +203,6 @@ extern const char cliErrUsage[];
 extern const char cliErrValue[];
 extern const char cliErrRange[];
 extern const char cliErrName[];
-extern const char cliErrKey[];
 extern const char cliErrPsk[];
 extern const char cliErrSha[];
 extern const char cliErrFull[];

@@ -8,7 +8,6 @@ const char cliErrUsage[] = "Err - usage";
 const char cliErrValue[] = "Err - value";
 const char cliErrRange[] = "Err - range";
 const char cliErrName[] = "Err - name";
-const char cliErrKey[] = "Err - key";
 const char cliErrPsk[] = "Err - psk";
 const char cliErrSha[] = "Err - sha";
 const char cliErrFull[] = "Err - full";

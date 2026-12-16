@@ -256,10 +256,7 @@ bool handleSetCommand(MQTTObserverConfig& config, const char* command, char* rep
         (validation == EMAIL && !MQTTObserverConfigCodec::validEmail(setting))) {
       // an unknown placeholder would publish the whole feed to a topic nobody
       // reads, so the template is checked before it is stored
-      if (validation == TOPIC_TEMPLATE && *setting)
-        strcpy(reply, cliErrValue);
-      else
-        strcpy(reply, cliErrValue);
+      strcpy(reply, cliErrValue);
       return true;
     }
     *changed = strcmp(field, setting) != 0;

@@ -934,9 +934,9 @@ void FilterRules::save(FILESYSTEM* fs) {
 
 // --- unified fork-store codec (see ForkConfig.h) ---
 // Field ids: message 1 enabled, 2 advert hours, 3 channel (repeated),
-// 4 rule (repeated). Channel: 1 name, 2 secret. Rule fields are the
-// FilterRule members flattened in declaration order; RAM-only tail state
-// (hits, airtime, throttle stamps) is never written.
+// 4 rule (repeated), 5 dead-pair enabled. Channel: 1 name, 2 secret.
+// Rule fields are the FilterRule members flattened in declaration order;
+// RAM-only tail state (hits, airtime, throttle stamps) is never written.
 
 static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
   return out.strf(1, c.name, sizeof(c.name)) &&
@@ -1263,19 +1263,15 @@ static bool parsePath(const char* tok, FilterRule* r) {
 
 // Store a sender=/text= pattern: reject a value too long for this rule's
 // storage (never truncate a regex) or one the pattern wrapper refuses, then
-// copy it verbatim. `field` names the pattern in the reply.
-static bool setPattern(char* dest, size_t dest_sz, const char* pattern, const char* field,
-                       char* reply) {
-  // zeroed: a too-long pattern short-circuits patternValid(), so why stays
-  // empty and the reply falls back to the length wording below
+// copy it verbatim.
+static bool setPattern(char* dest, size_t dest_sz, const char* pattern, char* reply) {
   char why[PATTERN_ERR_MAX] = {0};
   bool ok = strlen(pattern) < dest_sz && patternValid(pattern, why, sizeof(why));
   if (ok) {
     strcpy(dest, pattern);
     return true;
   }
-  if (why[0]) strcpy(reply, cliErrValue);
-  else strcpy(reply, cliErrValue);
+  strcpy(reply, cliErrValue);
   return false;
 }
 
@@ -1425,7 +1421,7 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     const bool is_sender = (strcmp(key, "sender") == 0);
     return setPattern(is_sender ? r->sender : r->text,
                       is_sender ? FILTER_SENDER_PATTERN_LEN : FILTER_TEXT_PATTERN_LEN,
-                      val, key, reply);
+                      val, reply);
   }
   if (strcmp(key, "action") == 0) {
     if (strcmp(val, "drop") == 0) r->action = FILTER_ACT_DROP;
