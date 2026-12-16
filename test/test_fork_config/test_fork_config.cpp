@@ -306,6 +306,35 @@ TEST(ForkConfig, ClockTrustedFieldRejectionResetsOnlyClock) {
   }
 }
 
+TEST(ForkConfig, DeadPairFlagPersistsAndDefaultsOff) {
+  Fixture a;
+  a.filter.setDeadPairEnabled(true);
+  {
+    ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+    forkA.save(&a.fs);
+  }
+  Fixture b;
+  b.copyFilesFrom(a);
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  EXPECT_TRUE(b.filter.isDeadPairEnabled());
+  EXPECT_EQ(b.filter.deadPairs().numUsed(), 0);   // learned table is RAM-only
+
+  // An older filter message without field 5 loads with deadpair off.
+  std::vector<uint8_t> msg;
+  appendField(msg, 1, { 1 });   // filter enabled
+  appendField(msg, 2, u16le(0));   // advert ratelimit off
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+  Fixture c;
+  c.fs.files["/fork_cfg"] = file;
+  ForkConfig forkC(c.filter, c.batt, c.fleet, c.bot, c.clock, c.radio2, c.ham);
+  forkC.begin(&c.fs);
+  EXPECT_TRUE(forkC.loaded());
+  EXPECT_TRUE(c.filter.isEnabled());
+  EXPECT_FALSE(c.filter.isDeadPairEnabled());
+}
+
 TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {
   Fixture a;
   setSomeValues(a);

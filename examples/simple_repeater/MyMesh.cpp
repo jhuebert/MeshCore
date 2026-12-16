@@ -626,6 +626,10 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
       return false;
     }
   }
+  // Dead-pair backoff runs after every stock check so only requests that would
+  // otherwise be relayed are counted. Its refusals bill the filter's saved airtime.
+  if (filter.deadPairActive() &&
+      filter.checkDeadPairRequest(packet, millis(), self_id.pub_key[0], filter_air_ms)) return false;
   // Every stock check passed, so this packet will be relayed: start the origin's
   // advert window now. Doing it here rather than in checkPacket() is what keeps a
   // refused advert from consuming a node's 48 h budget.
@@ -828,6 +832,8 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   } else {
     recv_pkt_region = NULL;
   }
+  // Replies revive dead request pairs before dedup and independent of forwarding.
+  if (filter.deadPairActive()) filter.noteDeadPairReply(pkt, millis());
   // Bracket ONE receive operation: the content verdict stashed by onGroupDataRecv()
   // belongs to the packet being processed right now, and to no other. Clearing
   // on both sides means a verdict cannot survive into a later packet, whatever

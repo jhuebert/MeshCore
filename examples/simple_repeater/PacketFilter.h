@@ -33,6 +33,7 @@
 #include "PatternMatch.h"
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
+#include "DeadPairFilter.h"
 
 // actions
 #define FILTER_ACT_ALLOW     0
@@ -227,6 +228,7 @@ class FilterRules {
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
+  DeadPairFilter dead_pair;    // unanswered flood-request pair backoff (RAM-only)
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
   // 1 s, so a repeater left up long enough would spuriously rate-limit a rule or
@@ -318,6 +320,16 @@ public:
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
+
+  // dead-pair backoff (state lives in DeadPairFilter, RAM-only)
+  DeadPairFilter& deadPairs() { return dead_pair; }
+  const DeadPairFilter& deadPairs() const { return dead_pair; }
+  bool isDeadPairEnabled() const { return dead_pair.isEnabled(); }
+  void setDeadPairEnabled(bool on);
+  bool deadPairActive() const { return enabled && dead_pair.isEnabled(); }
+  bool checkDeadPairRequest(const mesh::Packet* pkt, uint32_t now_millis, uint8_t self_hash,
+                            uint32_t est_air_ms = 0);
+  void noteDeadPairReply(const mesh::Packet* pkt, uint32_t now_millis);
 
   // advert rate limiter (state lives in AdvertRateLimiter)
   void setAdvertRatelimit(uint16_t hours) { limiter.setHours(hours); markDirty(); }

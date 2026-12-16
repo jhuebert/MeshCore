@@ -42,7 +42,9 @@ Two honest limits on what "every packet" means:
   match it here even when you have the key. Use packet-level conditions
   (`route=`, `type=`, `chanhash=`) for that traffic.
 
-Everything is saved on the repeater and survives reboots.
+Rules, channels and settings are saved on the repeater and survive reboots.
+Runtime state (counters, advert cache and the dead-pair table) is RAM-only and
+starts fresh after a reboot.
 
 ## Quick start
 
@@ -290,6 +292,37 @@ outside the window. Changing the window clears the advert history, since the
 slice length changes with it. The history is RAM-only and starts empty after a
 reboot.
 
+## Dead-pair backoff (unanswered requests)
+
+Another adaptive part of the filter, off by default: `filter deadpair on`.
+It learns flood request pairs whose target never replies and backs them off.
+
+- `REQ` pairs are keyed by requester byte and target byte; `ANON_REQ` pairs by
+  the first 4 bytes of the sender key and target byte.
+- After 8 unanswered requests spanning at least 2 hours the pair is dead and
+  only one probe per 60 minutes is forwarded. A `RESPONSE`, `PATH` or `TXT_MSG`
+  from the target revives the pair.
+- Direct, group, advert, ACK and other traffic are never tracked; requests
+  addressed to this repeater are never tracked or refused. Tracking runs after
+  every other forwarding check, so requests dropped by rules, region, hop limit,
+  loop detection, battery or radio2 policy do not count.
+- The 128-slot table and its counters are RAM-only and start empty after a
+  reboot. Only the on/off flag is saved in the filter config.
+- Refusals add their estimated airtime to the airtime-saved total shown by
+  `filter stats`. `filter stats reset` zeroes the dead-pair counters but keeps
+  the learned table; `filter deadpair clear` empties both.
+
+```text
+filter deadpair on       # opt in (filter must also be on)
+filter deadpair status
+filter deadpair dead     # dead pairs, refusal count and last-heard age
+filter deadpair clear
+```
+
+See [DEADPAIR.md](./DEADPAIR.md) for limits, pairing collisions and examples.
+Adapted from ZephCore's dead-pair filter (`liquidraver/ZephCore`, ADR 0018,
+MIT). Thresholds are fixed constants in `PacketFilterConfig.h`.
+
 ## Command reference
 
 All commands begin with `filter`. They work identically over serial and remote
@@ -302,7 +335,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
 | `filter list [<start-idx>]` | One readable line per rule, e.g. `0: drop advert`; a listing cut for space ends with a `...` line: re-run with the index it implies (see below). State and rule count come from `filter`, per-rule counters from `filter stats` |
 | `filter stats` | Totals: limiter drops, regex aborts, airtime saved, and a per-rule hit count |
-| `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts). Rate state is **not** reset: a throttled rule gets no free pass, and advert history is kept |
+| `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts, dead-pair counters). Rate state is **not** reset: a throttled rule gets no free pass, advert history is kept, and the learned dead-pair table is kept |
 | `filter get <idx>` | Full detail of one rule, including its `throttle=`/`pass=` rate gate, hit count and saved-airtime stat |
 | `filter enable <idx>` / `filter disable <idx>` | Toggle a single rule |
 | `filter move <from> <to>` | Move a rule so it ends up **at** index `<to>` (the rules in between shift; hit counters travel with the rule) |
@@ -314,7 +347,11 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit` | Show the advert ratelimit window and live admission count |
 | `filter ratelimit advert <hours>` | Set the window (0–720 h; 0 = off) |
 | `filter ratelimit clear` | Empty the advert cache |
-| `filter stats` | Per-rule hit counters, limiter/abort counters, and total saved airtime with percentage (see below) |
+| `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
+| `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
+| `filter deadpair dead [<start-idx>]` | List dead pairs, most refused first; a cut-off listing ends with `next=N` |
+| `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
+| `filter stats` | Per-rule hit counters, limiter/abort counters, dead-pair refusals in airtime saved, and total saved airtime with percentage (see below) |
 | anything else | Usage line listing the commands |
 
 Notes:
@@ -354,9 +391,11 @@ Notes:
   rules 2 and 3 become 1 and 2. Re-check `filter list` after deletions.
 - The repeater replies with short lines; `filter get <idx>` gives the most
   detail about a rule.
-- Counters (`filter stats`) and per-rule rate state reset to zero on reboot:
-  the rate state means each [`throttle=`](#throttle) rule grants one free pass
-  after a reboot; the rules themselves do not.
+- Counters (`filter stats`), the advert cache, the dead-pair table and per-rule
+  rate state reset to zero on reboot: the rate state means each
+  [`throttle=`](#throttle) rule grants one free pass after a reboot; the rules
+  themselves do not. `filter stats reset` keeps the advert cache, rate state and
+  dead-pair table.
 - `filter list` and `filter get` changed shape in 2026-10: the packed
   `<idx><e|d><D|F><digest>` listing and the `r0 en`/`r0 dis` prefix are gone,
   and a rule's digest is no longer printed anywhere. Rule indexes are unchanged,
@@ -869,6 +908,7 @@ is only needed for initial flashing and emergencies.
 | Text pattern length | 63 characters |
 | Alternatives per pattern | 8 (`\|`-separated) |
 | Advert rate-limit window | 0–720 hours (0 = off) |
+| Dead-pair table | 128 pairs (RAM-only) |
 | CLI reply length | one short line; use `filter get <idx>` for detail |
 
 - Overly long or complex patterns are **rejected with an error**, not silently
@@ -877,8 +917,8 @@ is only needed for initial flashing and emergencies.
   `sender=` fits about four short exact names (`^Alice$|^Bob$|^Carol$|^Dan$` is
   28 of 31 characters) and `text=` about eight. Need more? Add a second rule, or
   use one broader alternative such as `^Bot`.
-- Rules, channels, and settings survive reboots. Counters and the advert cache
-  do not: they start fresh after every reboot.
+- Rules, channels, and settings survive reboots. Counters, the advert cache and
+  the dead-pair table do not: they start fresh after every reboot.
 - An edit is written to flash about **3 seconds** after you make it (a burst of
   commands costs one write, not one each). Power the repeater off within that
   window and that edit is lost, everything before it is safe.
@@ -961,6 +1001,9 @@ you write firmware or tooling that touches the file.
   sequence of fields in the same shape (u16le id, u16le length, raw
   primitive bytes); a channel or rule is a nested message. No stored value
   is ever a whole struct image: each persisted member is its own field.
+  In the filter message, field 1 is the filter enabled flag, field 2 the
+  advert window, repeated fields 3 and 4 are channels and rules, and field 5
+  is the dead-pair enable flag. Learned dead-pair state is never stored.
 - Field ids are append-only within each message scope and are never
   reused; names do not exist on disk, so renaming a field in code/docs
   changes nothing in the file. Unknown fields are skipped by length, so a

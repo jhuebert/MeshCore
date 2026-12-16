@@ -56,6 +56,7 @@ void FilterRules::resetToDefaults() {
   uptime_ms = 0;
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
+  dead_pair.reset();
   budget_aborts = 0;
   air_saved_ms = 0;
   air_evaluated_ms = 0;
@@ -80,7 +81,8 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // Keep the monotonic clock moving even when nothing else does: an idle
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
-  uptimeMillis(millis());
+  uint64_t now_ms = uptimeMillis(millis());
+  if (deadPairActive()) dead_pair.loop(now_ms);
   if (!fork_managed && save_flag.due()) save(fs);
 }
 
@@ -105,8 +107,29 @@ void FilterRules::onForwardAllowed(const mesh::Packet* pkt, uint32_t now_millis)
   limiter.recordForward(pkt, uptimeMillis(now_millis));
 }
 
+void FilterRules::setDeadPairEnabled(bool on) {
+  if (dead_pair.isEnabled() != on) {
+    dead_pair.setEnabled(on);
+    markDirty();
+  }
+}
+
+bool FilterRules::checkDeadPairRequest(const mesh::Packet* pkt, uint32_t now_millis,
+                                       uint8_t self_hash, uint32_t est_air_ms) {
+  if (!deadPairActive()) return false;
+  if (!dead_pair.checkRequest(pkt, uptimeMillis(now_millis), self_hash)) return false;
+  billSaved(est_air_ms);
+  return true;
+}
+
+void FilterRules::noteDeadPairReply(const mesh::Packet* pkt, uint32_t now_millis) {
+  if (!deadPairActive()) return;
+  dead_pair.noteReply(pkt, uptimeMillis(now_millis));
+}
+
 void FilterRules::resetStats() {
   limiter.resetDrops();
+  dead_pair.resetCounters();
   budget_aborts = 0;
   air_saved_ms = 0;
   air_evaluated_ms = 0;
@@ -945,6 +968,7 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
 bool FilterRules::forkWrite(ForkWriter& out) {
   if (!out.boolf(1, enabled)) return false;
   if (!out.u16f(2, getAdvertRatelimit())) return false;
+  if (!out.boolf(5, dead_pair.isEnabled())) return false;
   for (int i = 0; i < num_channels; i++) {
     if (!out.composite(3, forkWriteChannel, channels[i])) return false;
   }
@@ -1019,6 +1043,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   if (apply) resetToDefaults();
   bool enabledLocal = true;
   uint16_t advertLocal = 0;
+  bool deadPairLocal = false;
   bool wholeInvalid = false;
   bool badChans = false;
   bool badRules = false;
@@ -1075,6 +1100,9 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         }
         break;
       }
+      case 5:
+        if (!in.boolValue(len, deadPairLocal, wholeInvalid)) wholeInvalid = true;
+        break;
       default:
         if (!in.skip(len)) wholeInvalid = true;
         break;
@@ -1087,6 +1115,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   }
   if (apply) {
     enabled = enabledLocal;
+    dead_pair.setEnabled(deadPairLocal);
     limiter.setHours(advertLocal);
     num_channels = nchans;
     num_rules = nrules;
@@ -1420,6 +1449,110 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   }
   snprintf(reply, CLI_REPLY_MAX, "Err - unknown param '%s'", key);   // key is a raw command token
   return false;
+}
+
+// ---------------------------------------------------------------- dead-pair CLI
+
+#define DEADPAIR_USAGE "Err - usage: deadpair [on|off|status|dead [<start>]|clear]"
+
+static int nextDeadSlot(const DeadPairFilter& dp, const bool shown[]) {
+  int best = -1;
+  for (int i = 0; i < DeadPairFilter::SLOTS; i++) {
+    const DeadPairFilter::Slot& s = dp.slot(i);
+    if (shown[i] || (s.flags & (DeadPairFilter::F_USED | DeadPairFilter::F_DEAD)) !=
+                        (DeadPairFilter::F_USED | DeadPairFilter::F_DEAD)) {
+      continue;
+    }
+    if (best < 0 || s.refused > dp.slot(best).refused) best = i;
+  }
+  return best;
+}
+
+// Dead pairs, most refused first: "b1>80 r47 5m". A page that does not fit
+// reserves room for the continuation marker and ends with next=N.
+static void cliDeadList(DeadPairFilter& dp, int start, uint64_t now_ms, char* reply) {
+  dp.update(now_ms);
+  const int total = dp.numDead();
+  if (total == 0) {
+    strcpy(reply, "no dead pairs");
+    return;
+  }
+  if (start >= total) {
+    snprintf(reply, CLI_REPLY_MAX, "Err - start index %d is past the last dead pair (%d)",
+             start, total - 1);
+    return;
+  }
+
+  bool shown[DeadPairFilter::SLOTS] = {};
+  CliBuf buf(reply, CLI_REPLY_MAX);
+  const uint16_t now_min = (uint16_t)(now_ms / 60000ULL);
+  int emitted = 0;
+  int next_rank = start;
+  int rank = 0;
+  while (rank < total) {
+    const int best = nextDeadSlot(dp, shown);
+    if (best < 0) break;
+    shown[best] = true;
+    if (rank >= start) {
+      const DeadPairFilter::Slot& s = dp.slot(best);
+      char pair[16], ago[8], item[40];
+      DeadPairFilter::formatPair(pair, sizeof(pair), s);
+      DeadPairFilter::formatAge(ago, sizeof(ago), (uint16_t)(now_min - s.t_use));
+      snprintf(item, sizeof(item), "%s r%u %s", pair, (unsigned)s.refused, ago);
+      const int need = (emitted ? 1 : 0) + (int)strlen(item) + 1;
+      const int reserve = (rank + 1 < total) ? 20 : 0;  // room for "; next=NNN"
+      if (buf.remain() < need + reserve) break;
+      buf.add("%s%s", emitted ? " " : "", item);
+      emitted++;
+      next_rank = rank + 1;
+    }
+    rank++;
+  }
+  if (next_rank < total) buf.add("; next=%d", next_rank);
+}
+
+static void cliDeadPair(FilterRules& filter, char* params, char* reply, uint32_t now_millis) {
+  const uint64_t now_ms = filter.uptimeMillis(now_millis);
+  DeadPairFilter& dp = filter.deadPairs();
+  char* p = params;
+  char* cmd = nextToken(&p);
+
+  if (cmd == NULL || strcmp(cmd, "status") == 0) {
+    if (!cliNoExtra(p, reply, DEADPAIR_USAGE)) return;
+    dp.update(now_ms);
+    CliBuf buf(reply, CLI_REPLY_MAX);
+    buf.add("%s; pairs %d/%d; dead %d; refused req %lu anon %lu; probes %lu; timed out %lu",
+            dp.isEnabled() ? "on" : "off", dp.numUsed(), DeadPairFilter::SLOTS, dp.numDead(),
+            (unsigned long)dp.refusedReq(), (unsigned long)dp.refusedAnon(),
+            (unsigned long)dp.probes(), (unsigned long)dp.timedOut());
+  } else if (strcmp(cmd, "on") == 0) {
+    if (!cliNoExtra(p, reply, DEADPAIR_USAGE)) return;
+    filter.setDeadPairEnabled(true);
+    strcpy(reply, "OK - deadpair on");
+  } else if (strcmp(cmd, "off") == 0) {
+    if (!cliNoExtra(p, reply, DEADPAIR_USAGE)) return;
+    filter.setDeadPairEnabled(false);
+    strcpy(reply, "OK - deadpair off");
+  } else if (strcmp(cmd, "clear") == 0) {
+    if (!cliNoExtra(p, reply, "Err - usage: deadpair clear")) return;
+    dp.clear();
+    strcpy(reply, "OK - deadpair cleared");
+  } else if (strcmp(cmd, "dead") == 0) {
+    char* tok = nextToken(&p);
+    int start = 0;
+    if (tok != NULL) {
+      long v;
+      if (!parseIntRange(tok, 0, DeadPairFilter::SLOTS - 1, &v)) {
+        strcpy(reply, "Err - usage: deadpair dead [<start>]");
+        return;
+      }
+      start = (int)v;
+    }
+    if (!cliNoExtra(p, reply, "Err - usage: deadpair dead [<start>]")) return;
+    cliDeadList(dp, start, now_ms, reply);
+  } else {
+    strcpy(reply, DEADPAIR_USAGE);
+  }
 }
 
 // ---------------------------------------------------------------- CLI commands
@@ -1813,7 +1946,7 @@ static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
   return true;
 }
 
-#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats"
+#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats|deadpair"
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
   // An oversized command is refused whole rather than acted on as a prefix, and
@@ -1945,6 +2078,8 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     } else {
       strcpy(reply, "Err - usage: stats [reset]");
     }
+  } else if (strcmp(cmd, "deadpair") == 0) {
+    cliDeadPair(filter, p, reply, millis());
   } else {
     strcpy(reply, FILTER_USAGE);
   }
