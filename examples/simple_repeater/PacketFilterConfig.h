@@ -74,4 +74,8 @@ static_assert(FILTER_ADVERT_HASHES >= 1, "advert limiter needs at least one hash
   #define FILTER_PATH_HASH_SLOTS 4     // path chain hashes per rule (4 B each)
 #endif
 
+#ifndef FILTER_SRC_MAX
+  #define FILTER_SRC_MAX 4             // src= hash entries per rule (1 B each)
+#endif
+
 #endif // _PACKET_FILTER_CONFIG_H

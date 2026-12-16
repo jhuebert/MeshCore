@@ -407,7 +407,7 @@ static uint16_t ruleTypeMask(const FilterRule* r) {
 
 // Evaluate the packet-level predicates of one rule (shared by both phases).
 static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type,
-                              const RegionEntry* region) {
+                              const RegionEntry* region, int16_t rssi_dbm) {
   uint16_t type_all = ruleTypeMask(r);
   if (type_all != 0 && !(type_all & (1 << payload_type))) return false;
 
@@ -431,6 +431,22 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
   if (r->snr.flags != 0 && !intervalMatches(r->snr, (int16_t)lroundf(pkt->getSNR() * 4.0f))) return false;
 
+  if (r->rssi.flags != 0 && !intervalMatches(r->rssi, rssi_dbm)) return false;
+
+  if (r->src_count > 0) {               // src= predicate: match the src-hash byte
+    // payload[1] is the src hash only on these types; everywhere else (and on
+    // ANON_REQ, whose payload[1] is the ephemeral pub_key) the condition passes
+    bool applicable = (payload_type == PAYLOAD_TYPE_REQ || payload_type == PAYLOAD_TYPE_RESPONSE ||
+                       payload_type == PAYLOAD_TYPE_TXT_MSG || payload_type == PAYLOAD_TYPE_PATH);
+    if (applicable) {
+      if (pkt->payload_len < 2) return false;
+      bool hit = false;
+      for (int i = 0; i < r->src_count; i++)
+        if (r->src[i] == pkt->payload[1]) { hit = true; break; }
+      if (!hit) return false;
+    }
+  }
+
   if (r->hash_size_mask != 0 &&
       !(r->hash_size_mask & (1 << (pkt->getPathHashSize() - 1)))) return false;
 
@@ -445,7 +461,7 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 }
 
 uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                                 uint32_t est_air_ms) {
+                                 uint32_t est_air_ms, int16_t rssi_dbm) {
   if (!enabled) return FILTER_ACT_ALLOW;
 
   // one hash for this packet, shared by the stash guard and any prob roll below
@@ -477,7 +493,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   for (int i = 0; i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
-    if (!ruleMatchesPacket(r, pkt, payload_type, region)) continue;
+    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi_dbm)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
   }
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
@@ -512,7 +528,7 @@ bool FilterRules::regexMatches(const char* pattern, const char* subject) {
 
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
-                                  uint32_t est_air_ms) {
+                                  uint32_t est_air_ms, int16_t rssi_dbm) {
   // A disabled filter or non-group traffic reaches no content scan. That must
   // not carry a verdict over from an earlier sequence in this same receive, so
   // drop any stash before returning rather than leaving it to answer later.
@@ -542,7 +558,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   for (int i = 0; i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled) continue;
-    if (!ruleMatchesPacket(r, pkt, type, region)) continue;
+    if (!ruleMatchesPacket(r, pkt, type, region, rssi_dbm)) continue;
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
     if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
@@ -660,13 +676,15 @@ static bool validRule(const FilterRule* r) {
   // inverted (lo > hi can never be satisfied)
   const uint8_t iv_bits = FILTER_IV_LO_INC | FILTER_IV_HI_INC | FILTER_IV_LO_ANY |
                           FILTER_IV_HI_ANY | FILTER_IV_SET;
-  const Interval* ivs[3] = { &r->hops, &r->len, &r->snr };
-  for (int i = 0; i < 3; i++) {
+  const Interval* ivs[4] = { &r->hops, &r->len, &r->snr, &r->rssi };
+  for (int i = 0; i < 4; i++) {
     if (ivs[i]->flags & ~iv_bits) return false;
     if (!(ivs[i]->flags & (FILTER_IV_LO_ANY | FILTER_IV_LO_INC)) &&
         !(ivs[i]->flags & (FILTER_IV_HI_ANY | FILTER_IV_HI_INC)) &&
         (int32_t)ivs[i]->lo > (int32_t)ivs[i]->hi) return false;
   }
+
+  if (r->src_count > FILTER_SRC_MAX) return false;
 
   // path: a chain shorter than its slot count, entries no wider than a hash,
   // and an anchor this firmware knows
@@ -912,8 +930,9 @@ void FilterRules::save(FILESYSTEM* fs) {
 // --- unified fork-store codec (see ForkConfig.h) ---
 // Field ids: message 1 enabled, 2 advert hours, 3 channel (repeated),
 // 4 rule (repeated). Channel: 1 name, 2 secret. Rule fields are the
-// FilterRule members flattened in declaration order; RAM-only tail state
-// (hits, airtime, throttle stamps) is never written.
+// FilterRule members flattened in declaration order; the RAM-only tail is
+// written except for its stats (hits, airtime, throttle stamps), so the
+// RAM-only predicates src and rssi persist here and never in the v7 record.
 
 static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
   return out.strf(1, c.name, sizeof(c.name)) &&
@@ -939,7 +958,10 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
          out.strf(24, r.text, sizeof(r.text)) &&
          out.strf(25, r.regions, sizeof(r.regions)) &&
          out.u8f(26, r.prob) &&
-         out.u16f(27, r.throttle);
+         out.u16f(27, r.throttle) &&
+         out.u8f(28, r.src_count) &&
+         out.bytesf(29, r.src, r.src_count) &&
+         out.u16f(30, r.rssi.lo) && out.u16f(31, r.rssi.hi) && out.u8f(32, r.rssi.flags);
 }
 
 bool FilterRules::forkWrite(ForkWriter& out) {
@@ -1009,6 +1031,13 @@ static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& inva
       case 25: if (!in.stringValue(len, r.regions, sizeof(r.regions), invalid)) return false; break;
       case 26: if (!in.u8Value(len, r.prob)) return false; break;
       case 27: if (!in.u16Value(len, r.throttle)) return false; break;
+      case 28: if (!in.u8Value(len, r.src_count)) return false; break;
+      case 29:
+        if (!in.bytesValue(len, r.src, sizeof(r.src), invalid)) return false;
+        break;
+      case 30: if (!in.u16Value(len, r.rssi.lo)) return false; break;
+      case 31: if (!in.u16Value(len, r.rssi.hi)) return false; break;
+      case 32: if (!in.u8Value(len, r.rssi.flags)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
@@ -1100,10 +1129,11 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
 // Which scale an Interval's endpoints are written in (FilterRule::snr stores
 // quarter-dB steps in the same int16 pair hops/len use as plain counts).
 enum IvUnit { IV_UNSIGNED,   // hops, len: plain decimal
-              IV_SNR_DB };    // snr: signed dB, snapped to the quarter-dB grid
+              IV_SNR_DB,     // snr: signed dB, snapped to the quarter-dB grid
+              IV_DBM };      // rssi: signed whole dBm, no snapping
 
 // interval value: hops/len = unsigned decimal; snr = signed dB (snapped to the
-// quarter-dB grid, stored as quarter-dB int)
+// quarter-dB grid, stored as quarter-dB int); rssi = signed whole dBm
 static bool parseIvNum(const char* s, IvUnit unit, uint16_t* out) {
   if (unit == IV_SNR_DB) {
     char* end;
@@ -1112,6 +1142,10 @@ static bool parseIvNum(const char* s, IvUnit unit, uint16_t* out) {
     int32_t q = (int32_t)lroundf(f * 4.0f);
     if (q < -32768 || q > 32767) return false;
     *out = (uint16_t)(int16_t)q;
+  } else if (unit == IV_DBM) {
+    long v;
+    if (!parseIntRange(s, -32768, 32767, &v)) return false;
+    *out = (uint16_t)(int16_t)v;
   } else {
     long v;
     if (!parseIntRange(s, 0, 32767, &v)) return false;   // endpoints are compared as int16
@@ -1171,9 +1205,11 @@ static void formatInterval(const Interval& iv, char* dest, size_t sz, IvUnit uni
   char lo[16], hi[16];
   if (iv.flags & FILTER_IV_LO_ANY) strcpy(lo, "*");
   else if (unit == IV_SNR_DB) snprintf(lo, sizeof(lo), "%.2f", (float)(int16_t)iv.lo / 4.0f);
+  else if (unit == IV_DBM) snprintf(lo, sizeof(lo), "%d", (int16_t)iv.lo);
   else snprintf(lo, sizeof(lo), "%u", iv.lo);
   if (iv.flags & FILTER_IV_HI_ANY) strcpy(hi, "*");
   else if (unit == IV_SNR_DB) snprintf(hi, sizeof(hi), "%.2f", (float)(int16_t)iv.hi / 4.0f);
+  else if (unit == IV_DBM) snprintf(hi, sizeof(hi), "%d", (int16_t)iv.hi);
   else snprintf(hi, sizeof(hi), "%u", iv.hi);
   snprintf(dest, sz, "%c%s,%s%c",
            (iv.flags & FILTER_IV_LO_INC) ? '[' : '(',
@@ -1303,6 +1339,33 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     r->chan_flags |= FILTER_CHANFLG_HASH_SET;
     return true;
   }
+  if (strcmp(key, "src") == 0) {
+    // comma list of 2-hex-char src-hash bytes, walked in place like chan=;
+    // decoded into a local list and committed at the end, so a rejected entry
+    // never leaves a half-built one on the rule
+    uint8_t list[FILTER_SRC_MAX];
+    uint8_t count = 0;
+    const char* np = val;
+    while (true) {
+      const char* comma = strchr(np, ',');
+      size_t n = comma ? (size_t)(comma - np) : strlen(np);
+      if (n != 2 || !cliDecodeHex(np, n, &list[count], 1)) {
+        strcpy(reply, "Err - src entries must be 2 hex chars");
+        return false;
+      }
+      count++;
+      if (comma == NULL) break;
+      np = comma + 1;
+      if (count >= FILTER_SRC_MAX) {
+        snprintf(reply, CLI_REPLY_MAX, "Err - src list max %u entries", FILTER_SRC_MAX);
+        return false;
+      }
+    }
+    // a repeated src= replaces the earlier list rather than accumulating it
+    r->src_count = count;
+    memcpy(r->src, list, count);
+    return true;
+  }
   if (strcmp(key, "type") == 0) {
     char vals[80];   // room for the whole name list, comma-separated
     if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, "Err - bad type"); return false; }
@@ -1332,10 +1395,16 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     else { strcpy(reply, "Err - route must be flood|direct"); return false; }
     return true;
   }
-  if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0) {
-    const bool is_snr = (strcmp(key, "snr") == 0);
-    Interval* iv = is_snr ? &r->snr : (strcmp(key, "hops") == 0 ? &r->hops : &r->len);
-    if (!parseInterval(val, *iv, is_snr ? IV_SNR_DB : IV_UNSIGNED)) {
+  if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0 ||
+      strcmp(key, "rssi") == 0) {
+    const IvUnit unit = strcmp(key, "snr") == 0 ? IV_SNR_DB
+                        : strcmp(key, "rssi") == 0 ? IV_DBM
+                                                   : IV_UNSIGNED;
+    Interval* iv = strcmp(key, "hops") == 0 ? &r->hops
+                   : strcmp(key, "len") == 0 ? &r->len
+                   : strcmp(key, "snr") == 0 ? &r->snr
+                                             : &r->rssi;
+    if (!parseInterval(val, *iv, unit)) {
       snprintf(reply, CLI_REPLY_MAX, "Err - bad %s interval", key);
       return false;
     }
@@ -1709,6 +1778,23 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
   }
   if (r->chan_flags & FILTER_CHANFLG_HASH_SET) {
     snprintf(field, sizeof(field), " chanhash=%02X", r->chan_hash);
+    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+  }
+  if (r->src_count) {
+    int n = 0;
+    if (!appendField(field, sizeof(field), &n, " src=")) return abbreviateRuleBody(buf);
+    const char* sep = "";
+    for (int i = 0; i < r->src_count; i++) {
+      if (!appendField(field, sizeof(field), &n, "%s%02X", sep, r->src[i])) {
+        return abbreviateRuleBody(buf);
+      }
+      sep = ",";
+    }
+    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+  }
+  if (r->rssi.flags) {
+    formatInterval(r->rssi, ivs, sizeof(ivs), IV_DBM);
+    snprintf(field, sizeof(field), " rssi=%s", ivs);
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->regions[0]) {

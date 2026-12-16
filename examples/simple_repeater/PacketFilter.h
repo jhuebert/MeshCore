@@ -155,6 +155,13 @@ struct FilterRule {
                             // repeater's 64-bit monotonic clock (never persisted)
   uint32_t throttle_pass;    // within-budget passes (slipped past the rule)
   bool     throttle_seen;    // a pass has been stamped (first match = free pass)
+  // src/rssi: packet-level predicates, but the frozen v7 record ended at
+  // `hits`, so they live in the RAM-only tail and ride the fork-store codec
+  // (ids 28-32), never the on-disk record
+  uint8_t  src_count;        // entries in src[] (0 = unset); FILTER_SRC_MAX max
+  uint8_t  src[FILTER_SRC_MAX]; // src-hash bytes to match (payload[1]; REQ/
+                                // RESPONSE/TXT_MSG/PATH only)
+  Interval rssi;             // received signal, plain dBm endpoints (int16)
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -291,15 +298,17 @@ public:
 
   // For a packet whose verdict was stashed by checkContent() (same buffer and
   // content hash): return that verdict without rescanning. Otherwise
-  // match packet-level predicates (type/route/region/hops/len/snr/chanhash/
-  // path/hashsize; content rules are skipped) and apply the advert rate
-  // limiter — it runs unless the verdict is DROP, so it still applies after a
-  // forward verdict. `region` is the region the packet arrived in (NULL =
-  // direct-routed or unknown transport code). `est_air_ms` is the estimated
-  // time-on-air of retransmitting the packet (ms), billed to airtime telemetry
-  // on DROP decisions (0 = unknown: nothing billed). Returns FILTER_ACT_*.
+  // match packet-level predicates (type/route/region/hops/len/snr/rssi/
+  // src/chanhash/path/hashsize; content rules are skipped) and apply the
+  // advert rate limiter, which runs unless the verdict is DROP, so it still
+  // applies after a forward verdict. `region` is the region the packet
+  // arrived in (NULL = direct-routed or unknown transport code).
+  // `est_air_ms` is the estimated time-on-air of retransmitting the packet
+  // (ms), billed to airtime telemetry on DROP decisions (0 = unknown: nothing
+  // billed). `rssi_dbm` is the received signal in dBm for rssi= matching
+  // (pass the radio's last-RSSI reading). Returns FILTER_ACT_*.
   uint8_t checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                      uint32_t est_air_ms = 0);
+                      uint32_t est_air_ms = 0, int16_t rssi_dbm = 0);
 
   // Commit a forwarding decision that actually succeeded: starts an advert's
   // rate-limit window. Called from the end of allowPacketForward(), never from
@@ -311,10 +320,10 @@ public:
   // sender / text), in listed order; first enabled match decides (first match
   // wins) and its verdict — allow, forward or drop — is stashed for
   // checkPacket(). Caller drops the packet if this returns FILTER_ACT_DROP.
-  // `est_air_ms`: see checkPacket().
+  // `est_air_ms`: see checkPacket(). `rssi_dbm`: see checkPacket().
   uint8_t checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                        const uint8_t* data, size_t len, const RegionEntry* region,
-                       uint32_t est_air_ms = 0);
+                       uint32_t est_air_ms = 0, int16_t rssi_dbm = 0);
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);

@@ -1,3 +1,12 @@
+- **Filter rules can match source hash and received signal level.** `src=`
+  matches up to 4 source-hash bytes (2 hex digits each) on `req`, `response`,
+  `msg` and `path` packets; other packet types pass the condition (including
+  `anonreq`, whose second payload byte is an ephemeral key), so pair `src=`
+  with `type=` when a rule should only target those four types. `rssi=` is a
+  plain signed whole-dBm interval (`rssi=-80`, `rssi=[*,-100]`) evaluated
+  against the radio's received signal level, using the same bracket syntax as
+  `snr=` without the quarter-dB steps. Both fields persist in `/fork_cfg` with
+  the rest of the rule. See [FILTER.md](./FILTER.md).
 - **Mesh clock sync gains trusted-key mode.** Pin up to 3 GPS or NTP-backed
   nodes by public key (`clock mesh trusted add`, `clock mesh mode
   trusted|auto`) and take time from their adverts as truth, like selecting an

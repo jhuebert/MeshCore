@@ -602,7 +602,8 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   // only when the filter is enabled; with `filter off` nothing about the
   // receive path is spent on it (the value would never be read).
   const uint32_t filter_air_ms = filter.isEnabled() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
-  if (filter.checkPacket(packet, millis(), recv_pkt_region, filter_air_ms) == FILTER_ACT_DROP) return false;   // packet filter rules + advert rate limiter
+  const int16_t filter_rssi_dbm = filter.isEnabled() ? (int16_t)_radio->getLastRSSI() : 0;   // rssi= only; off means no radio read
+  if (filter.checkPacket(packet, millis(), recv_pkt_region, filter_air_ms, filter_rssi_dbm) == FILTER_ACT_DROP) return false;   // packet filter rules + advert rate limiter
   if (_prefs.disable_fwd) return false;
   if (packet->isRouteFlood()
       && mesh::isFloodHopLimitExceeded(packet, _prefs.flood_max, _prefs.flood_max_unscoped, _prefs.flood_max_advert)) {
@@ -662,8 +663,9 @@ void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::Gro
   if (battGate.isSuspended()) return;
 
   const uint32_t filter_air_ms = filter.isEnabled() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
+  const int16_t filter_rssi_dbm = filter.isEnabled() ? (int16_t)_radio->getLastRSSI() : 0;   // rssi= only; off means no radio read
   const bool filter_dropped =
-      filter.checkContent(packet, type, channel, data, len, recv_pkt_region, filter_air_ms)
+      filter.checkContent(packet, type, channel, data, len, recv_pkt_region, filter_air_ms, filter_rssi_dbm)
       == FILTER_ACT_DROP;
   if (filter_dropped) {
     MESH_DEBUG_PRINTLN("filter: dropping group packet by content rule");
