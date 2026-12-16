@@ -383,10 +383,10 @@ TEST_F(ClockTest, CliSurface) {
   EXPECT_STREQ(reply, "on mode=mesh src=mesh samples=0/33 last=idle slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
 
   meshClockCLI(clock, NOW_TEXT, "bogus", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
 
   meshClockCLI(clock, NOW_TEXT, "on extra", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   EXPECT_TRUE(clock.isEnabled());   // a refused command changed nothing
 
   meshClockCLI(clock, NOW_TEXT, "off", reply);
@@ -617,23 +617,23 @@ TEST_F(ClockTest, CliSlotsSetsAndPersists) {
 TEST_F(ClockTest, CliSlotsValidation) {
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "slots", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "slots 15", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "slots 15 10 3", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "slots 2 2", reply);
-  EXPECT_STREQ(reply, "Err - slots must be 3..33");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "slots 34 22", reply);
-  EXPECT_STREQ(reply, "Err - slots must be 3..33");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "slots 15 16", reply);
-  EXPECT_STREQ(reply, "Err - min-agree must be 2..15");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "slots 15 1", reply);
-  EXPECT_STREQ(reply, "Err - min-agree must be 2..15");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "slots banana 10", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "slots 15 banana", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   EXPECT_EQ(clock.getSlots(), MESHCLOCK_SLOTS);   // nothing was applied
 }
 
@@ -654,19 +654,19 @@ TEST_F(ClockTest, CliToleranceSetsAndPersists) {
 TEST_F(ClockTest, CliToleranceValidation) {
   char reply[CLI_REPLY_MAX];
   meshClockCLI(clock, NOW_TEXT, "tolerance", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "tolerance 300", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "tolerance 0 60", reply);
-  EXPECT_STREQ(reply, "Err - tolerance must be 1..65535 seconds");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "tolerance 65536 60", reply);
-  EXPECT_STREQ(reply, "Err - tolerance must be 1..65535 seconds");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "tolerance 60 65536", reply);
-  EXPECT_STREQ(reply, "Err - min-diff must be 0..65535 seconds");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "tolerance 300 300 1", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "tolerance banana 300", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   EXPECT_EQ(clock.getToleranceSecs(), MESHCLOCK_TOLERANCE_SECS);   // untouched
 }
 
@@ -1005,16 +1005,16 @@ TEST_F(ClockTest, CliModeAndTimeout) {
   EXPECT_STREQ(reply, "OK - mesh clock mode trusted");
   EXPECT_EQ(clock.getMode(), MeshClockSync::MODE_TRUSTED);
   meshClockCLI(clock, NOW_TEXT, "mode banana", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   meshClockCLI(clock, NOW_TEXT, "timeout 36", reply);
   EXPECT_STREQ(reply, "OK - mesh clock timeout 36h");
   EXPECT_EQ(clock.getTimeoutHours(), 36);
   meshClockCLI(clock, NOW_TEXT, "timeout 0", reply);
-  EXPECT_STREQ(reply, "Err - timeout must be 1..168 hours");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "timeout 169", reply);
-  EXPECT_STREQ(reply, "Err - timeout must be 1..168 hours");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "timeout banana", reply);
-  EXPECT_STREQ(reply, "Err - clock mesh takes on|off|slots|tolerance|mode|timeout|trusted|stats");
+  EXPECT_STREQ(reply, "Err - usage");
   EXPECT_EQ(clock.getTimeoutHours(), 36);   // nothing applied on a bad value
   meshClockCLI(clock, NOW_TEXT, "", reply);
   EXPECT_STREQ(reply, "off mode=trusted src=none slots=22/33 tol=60/60 timeout=36h now=2026-11-01T14:05:00Z");
@@ -1039,14 +1039,14 @@ TEST_F(ClockTest, CliTrustedListAddDelClear) {
   char cmd[96];
   snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
   meshClockCLI(clock, NOW_TEXT, cmd, reply);
-  EXPECT_STREQ(reply, "Err - trusted key already present");
+  EXPECT_STREQ(reply, "Err - exists");
   makeKeyHex(4, hex);
   snprintf(cmd, sizeof(cmd), "trusted add %s", hex);
   meshClockCLI(clock, NOW_TEXT, cmd, reply);
-  EXPECT_STREQ(reply, "Err - trusted list is full");
+  EXPECT_STREQ(reply, "Err - full");
   // Bad hex.
   meshClockCLI(clock, NOW_TEXT, "trusted add xyz", reply);
-  EXPECT_STREQ(reply, "Err - pubkey must be 64 hex chars");
+  EXPECT_STREQ(reply, "Err - value");
   // List paginates: 66 chars per entry, only two fit one reply.
   meshClockCLI(clock, NOW_TEXT, "trusted list", reply);
   EXPECT_NE(strstr(reply, "; next=2"), nullptr) << reply;
@@ -1063,7 +1063,7 @@ TEST_F(ClockTest, CliTrustedListAddDelClear) {
   snprintf(expected, sizeof(expected), "2:%s", hex3);
   EXPECT_STREQ(reply, expected);
   meshClockCLI(clock, NOW_TEXT, "trusted list 3", reply);
-  EXPECT_STREQ(reply, "Err - start index 3 is past the last trusted key (2)");
+  EXPECT_STREQ(reply, "Err - range");
   // Delete shifts, clear empties.
   meshClockCLI(clock, NOW_TEXT, "trusted del 0", reply);
   EXPECT_STREQ(reply, "OK - mesh clock trusted deleted 0");
@@ -1071,7 +1071,7 @@ TEST_F(ClockTest, CliTrustedListAddDelClear) {
   makeKey(key, 2);
   EXPECT_EQ(memcmp(clock.getTrustedKey(0), key, PUB_KEY_SIZE), 0);
   meshClockCLI(clock, NOW_TEXT, "trusted del 9", reply);
-  EXPECT_STREQ(reply, "Err - trusted index must be 0..1");
+  EXPECT_STREQ(reply, "Err - range");
   meshClockCLI(clock, NOW_TEXT, "trusted clear", reply);
   EXPECT_STREQ(reply, "OK - mesh clock trusted cleared");
   EXPECT_EQ(clock.getTrustedCount(), 0);

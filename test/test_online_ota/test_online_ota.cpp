@@ -258,11 +258,11 @@ TEST_F(OnlineTest, ThreeCommandsArmAndTheReplyShapesAreStable) {
 TEST_F(OnlineTest, StartRequiresBothInputsAndRefusesBadSha) {
   char reply[160];
   EXPECT_FALSE(core.start(reply));
-  EXPECT_NE(std::string(reply).find("set ver and sha first"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - state"), std::string::npos);
   ASSERT_TRUE(core.setVersion(kVersion, reply));
   EXPECT_FALSE(core.start(reply));
   EXPECT_FALSE(core.setSha("sha256:not-hex", reply));
-  EXPECT_NE(std::string(reply).find("64 hex chars"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - sha"), std::string::npos);
   EXPECT_EQ(core.phase(), OnlineOtaCore::Phase::Idle);
 }
 
@@ -281,18 +281,28 @@ TEST_F(OnlineTest, FullDownloadReachesReadyAndReleasesTheStation) {
   EXPECT_STREQ(reply, "OK - applied; rebooting");
 }
 
+TEST_F(OnlineTest, StartRefusesWhileBatterySuspended) {
+  char reply[160];
+  ASSERT_TRUE(core.setVersion(kVersion, reply));
+  ASSERT_TRUE(core.setSha(kSha, reply));
+  suspendBattery();
+  EXPECT_FALSE(core.start(reply));
+  EXPECT_NE(std::string(reply).find("Err - battery"), std::string::npos);
+  EXPECT_EQ(core.phase(), OnlineOtaCore::Phase::Idle);
+}
+
 TEST_F(OnlineTest, SecondStartIsRefusedWhileAJobIsActive) {
   auto image = imageBytes();
   ASSERT_TRUE(arm(image));
   char reply[160];
   EXPECT_FALSE(core.start(reply));
-  EXPECT_NE(std::string(reply).find("already active"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - busy"), std::string::npos);
   EXPECT_EQ(core.phase(), OnlineOtaCore::Phase::Wifi);
   EXPECT_FALSE(core.setVersion("9.9.9", reply));   // inputs are frozen once armed
   EXPECT_FALSE(core.setSha(kSha, reply));
   core.abort();
   EXPECT_FALSE(core.start(reply));   // abort cleared ver and sha
-  EXPECT_NE(std::string(reply).find("set ver and sha first"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - state"), std::string::npos);
 }
 
 TEST_F(OnlineTest, ErrorIsTerminalAndDoesNotSleepOrChangeReason) {
@@ -338,7 +348,7 @@ TEST_F(OnlineTest, ErrorIsReArmableAndReadyRefusesRestart) {
   ASSERT_EQ(core.phase(), OnlineOtaCore::Phase::Ready);
   char reply[160];
   EXPECT_FALSE(core.start(reply));
-  EXPECT_NE(std::string(reply).find("staging active"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - busy"), std::string::npos);
 }
 
 TEST_F(OnlineTest, StationClockHeapAndTlsFailuresMapToTheirCodes) {
@@ -403,11 +413,11 @@ TEST_F(OnlineTest, NetReplyAndFeatureBitFollowTheFrozenSurface) {
   onlineOtaCLI(core, "net", reply);
   EXPECT_STREQ(reply, "net=idle ver= sha=00000000 got=0 size=0 err=0");
   onlineOtaCLI(core, "fetch ver", reply);
-  EXPECT_NE(std::string(reply).find("Usage: ota"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - usage"), std::string::npos);
   onlineOtaCLI(core, "fetch start extra", reply);
-  EXPECT_NE(std::string(reply).find("Usage: ota"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - usage"), std::string::npos);
   onlineOtaCLI(core, "bogus", reply);
-  EXPECT_NE(std::string(reply).find("Usage: ota"), std::string::npos);
+  EXPECT_NE(std::string(reply).find("Err - usage"), std::string::npos);
   ASSERT_LT(strlen(reply), (size_t)CLI_REPLY_MAX);
 
   uint8_t report[OTA_REPORT_MAX];

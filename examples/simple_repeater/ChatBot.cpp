@@ -314,8 +314,8 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
   // that plus the quoting/whitespace cliPrepare() may hand us.
   char scratch[96];
   if (!cliPrepare(command, scratch, sizeof(scratch), reply)) return;
-  char* p = scratch;
-  char* verb = nextToken(&p);
+  CliCursor args(scratch);
+  char* verb = args.next();
   if (verb == NULL) {
     const char* nm = bot.getName()[0] ? bot.getName() : "(node)";
     char chan[16];
@@ -326,29 +326,28 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     return;
   }
 
-  if (strcmp(verb, "on") == 0 || strcmp(verb, "off") == 0) {
-    if (!cliNoExtra(p, reply, "Err - usage: bot on|off")) return;
-    bool on = (verb[1] == 'n');
+  bool on = false;
+  if (cliOnOff(verb, on)) {
+    if (!args.noExtra(reply, cliErrUsage)) return;
     bot.setEnabled(on);
     snprintf(reply, CLI_REPLY_MAX, "OK - bot %s", on ? "on" : "off");
   } else if (strcmp(verb, "name") == 0) {
-    char* arg = nextToken(&p);
-    if (!cliNoExtra(p, reply, "Err - usage: bot name [<text>]")) return;
+    char* arg = args.next();
+    if (!args.noExtra(reply, cliErrUsage)) return;
     if (arg == NULL) {
       bot.setName(NULL);
     } else {
       size_t n = strlen(arg);
       if (n < 1 || n > BOT_NAME_MAX) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - name must be 1..16 chars");
+        strcpy(reply, cliErrName);
         return;
       }
       bot.setName(arg);
     }
     strcpy(reply, "OK - name set");
   } else if (strcmp(verb, "chan") == 0) {
-    char* arg = nextToken(&p);
-    const char* usage = "Err - usage: chan #<name>|<psk-hex> | chan off";
-    if (!cliNoExtra(p, reply, usage)) return;
+    char* arg = args.next();
+    if (!args.noExtra(reply, cliErrUsage)) return;
     if (arg == NULL || strcmp(arg, "off") == 0) {
       bot.clearChannel();
       strcpy(reply, "OK - chan cleared");
@@ -356,17 +355,17 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       if (arg[0] == '#') {
         size_t n = strlen(arg);
         if (n < 2 || n > 15 || !validChannelName(arg)) {
-          snprintf(reply, CLI_REPLY_MAX, "Err - chan name must be 1..15 chars");
+          strcpy(reply, cliErrName);
           return;
         }
       }
       if (!bot.setChannel(arg)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - psk must be 32 or 64 hex digits");
+        strcpy(reply, cliErrPsk);
         return;
       }
       snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
     }
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan");
+    strcpy(reply, cliErrUsage);
   }
 }
