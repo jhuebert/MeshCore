@@ -689,17 +689,18 @@ TEST_F(FilterTest, SrcPredicateMatchesApplicableTypes) {
 TEST_F(FilterTest, SrcPredicateRequiresApplicableType) {
   expectOk(filter, "add src=A7");
   // ANON_REQ payload[1] is the ephemeral pub_key, not a src hash: a matching
-  // byte there must not satisfy src=
-  auto anon = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ANON_REQ);
-  anon.payload[1] = 0xA7;
-  // types without a src hash never match the condition
-  auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
-  adv.payload[1] = 0xA7;
-  auto grp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
-  grp.payload[1] = 0xA7;
-  EXPECT_EQ(filter.checkPacket(&anon, 0, nullptr), FILTER_ACT_ALLOW);
-  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_ALLOW);
-  EXPECT_EQ(filter.checkPacket(&grp, 0, nullptr), FILTER_ACT_ALLOW);
+  // byte there must not satisfy src=, and every other type without a source
+  // hash byte must also leave the condition unmet
+  const uint8_t other_types[] = {
+    PAYLOAD_TYPE_ACK,      PAYLOAD_TYPE_ADVERT,    PAYLOAD_TYPE_GRP_TXT,
+    PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_ANON_REQ,  PAYLOAD_TYPE_TRACE,
+    PAYLOAD_TYPE_MULTIPART, PAYLOAD_TYPE_CONTROL,  PAYLOAD_TYPE_RAW_CUSTOM,
+  };
+  for (uint8_t type : other_types) {
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, type);
+    pkt.payload[1] = 0xA7;
+    EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW) << "type " << (int)type;
+  }
 }
 
 TEST_F(FilterTest, SrcPredicateShortPayloadDoesNotMatch) {
@@ -762,9 +763,30 @@ TEST_F(FilterTest, RssiUsesPerPacketReceiveReading) {
   filter.noteRxRssi(&b, -40.0f);
   EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_DROP);
   EXPECT_EQ(filter.checkPacket(&b, 0, nullptr), FILTER_ACT_ALLOW);
+  // an explicit value overrides the captured reading
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr, 0, -40), FILTER_ACT_ALLOW);
   // clearing the receive-bracket record makes the packet unknown again
   filter.clearRxRssi(&a);
   EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, RssiContentUsesRecordedReading) {
+  auto payload = makeGroupText("Alice", "hello world");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  expectOk(filter, "add text=hello rssi=[*,-70]");
+  filter.noteRxRssi(&pkt, -75.0f);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_DROP);
+  filter.noteRxRssi(&pkt, -60.0f);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_ALLOW);
+  filter.clearRxRssi(&pkt);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_ALLOW);
 }
 
 TEST_F(FilterTest, RssiRoundsRadioReading) {
