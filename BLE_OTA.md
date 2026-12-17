@@ -160,8 +160,11 @@ kept initialized and stops advertising on `ota abort` or the 120 second idle
 timeout. The NimBLE host keeps BLE OTA inside the `min_spiffs` app slot
 alongside WiFi, MQTT and the sensor features on the C3 and original ESP32
 repeater families. TLora V2.1 still sets `DISABLE_BLE_OTA_OPS=1` because its
-full sensor, display and WiFi OTA build exceeds the slot with the stack; the
-flag remains the opt-out for any target that cannot hold BLE. WiFi OTA on
-ESP32 also gains the read-only `POST /ota/query` endpoint (form field `frame`
-as hex, reply report as hex); `start ota` keeps its existing behavior and bare
-`start ota` never starts BLE.
+full sensor, display and WiFi OTA build exceeds the slot with the stack. The
+Tbeam SX1262 and SX1276 observer builds also set it because NimBLE plus the
+MQTT observer stack overflows their classic ESP32 static DRAM; they keep WiFi
+OTA and observer downloads, while the plain Tbeam repeater builds keep BLE
+OTA. The flag remains the opt-out for any target that cannot hold BLE. WiFi
+OTA on ESP32 also gains the read-only `POST /ota/query` endpoint (form field
+`frame` as hex, reply report as hex); `start ota` keeps its existing behavior
+and bare `start ota` never starts BLE.

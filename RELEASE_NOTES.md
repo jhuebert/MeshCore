@@ -36,7 +36,10 @@
 - **ESP32 BLE OTA ops and read-only ops queries.** ESP32 repeater and observer
   builds serve the BLE GATT ops service with NimBLE-Arduino after
   `start ota ble`, leaving WiFi, MQTT and the update page untouched; TLora V2.1
-  opts out with `DISABLE_BLE_OTA_OPS=1` to fit `min_spiffs`. BLE command 3 and
+  opts out with `DISABLE_BLE_OTA_OPS=1` to fit `min_spiffs`, and the Tbeam
+  SX1262 and SX1276 observer builds opt out because NimBLE plus the MQTT
+  observer stack overflows classic ESP32 static DRAM (they keep WiFi OTA and
+  observer downloads). BLE command 3 and
   WiFi `POST /ota/query` add read-only `OP_INFO`, `OP_STATUS`, `OP_PING`,
   `OP_BLOCK_HASH`, `OP_BLOCK_FIND` and `OP_STAGED_HASH` queries under the new
   `OTA_FEAT_OPS_QUERY` (`0x800`) bit so the app can read block hashes before
