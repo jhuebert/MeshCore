@@ -46,6 +46,21 @@ inline bool hexDecode(const char* hex, size_t hex_len, uint8_t* out,
   return true;
 }
 
+// Encode bytes as lowercase hex plus a NUL terminator. The output buffer must
+// hold 2 * len + 1 bytes.
+inline bool hexEncode(const uint8_t* bytes, size_t len, char* out,
+                      size_t cap) {
+  static const char kHex[] = "0123456789abcdef";
+  if (bytes == nullptr || out == nullptr) return false;
+  if (len > (size_t)(-1) / 2 || cap < len * 2 + 1) return false;
+  for (size_t i = 0; i < len; i++) {
+    out[i * 2] = kHex[bytes[i] >> 4];
+    out[i * 2 + 1] = kHex[bytes[i] & 0x0F];
+  }
+  out[len * 2] = 0;
+  return true;
+}
+
 // Read the next length-prefixed frame in a decoded batch. On success it
 // reports the frame offset and length and the offset just past it.
 inline bool nextFrame(const uint8_t* batch, size_t batch_len, size_t off,

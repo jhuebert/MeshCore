@@ -199,6 +199,30 @@ void processRequest(uint32_t now) {
   char reply[OTA_OPS_REPLY_MAX];
   reply[0] = 0;
 
+  if (cmd == kCmdQuery) {
+    // Raw read-only query frame in, raw report frame out. A failed query
+    // answers with ASCII text so the client can fail fast and fall back.
+    uint8_t report[OTA_REPORT_MAX];
+    size_t report_len = 0;
+    if (rlen <= sizeof(s_rx_buf)) {
+      report_len = OtaOpsCore::processQuery(s_ota, s_rx_buf, rlen, report,
+                                            sizeof(report));
+    }
+    s_last_activity = now;
+    s_tx_seq = seq;
+    s_tx_off = 0;
+    if (report_len > 0 && report_len <= sizeof(s_tx_buf)) {
+      memcpy(s_tx_buf, report, report_len);
+      s_tx_len = (uint16_t)report_len;
+    } else {
+      const char* err = "Err - query failed";
+      const size_t n = strlen(err);
+      memcpy(s_tx_buf, err, n);
+      s_tx_len = (uint16_t)n;
+    }
+    return;
+  }
+
   if (cmd == kCmdCli) {
     if (rlen > kMaxCliBody || memchr(s_rx_buf, 0, rlen) != nullptr) {
       snprintf(reply, sizeof(reply), "Err - command too long or malformed");

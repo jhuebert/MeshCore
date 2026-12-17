@@ -150,6 +150,12 @@ credentials, or when the station does not associate, the command falls back to
 the usual hotspot. Note that `start ota` waits for that association, so the
 loop is busy for a few seconds while it runs.
 
+`start ota ble` serves the BLE OTA GATT service instead without touching the
+WiFi station, broker slots or update page, so the observer keeps reporting
+while a nearby phone updates it over Bluetooth. BLE and WiFi share the radio:
+coexistence works with lower throughput, and the observer heap must be able to
+hold the BLE stack. See [BLE_OTA.md](./BLE_OTA.md).
+
 The observer gets UTC from NTP before it connects anywhere. The default server
 is `pool.ntp.org` with `time.google.com` and `time.cloudflare.com` as fallbacks;
 an invalid clock means no TLS and no JWT, so it retries time every 30 s until

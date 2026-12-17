@@ -1895,6 +1895,17 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // new private power.
     _cli.handleCommand(sender_timestamp, command, reply);
     ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
+  } else if (strcmp(command, "start ota ble") == 0) {
+#ifdef OTA_HAS_BLE_OTA
+#if defined(ESP32)
+    if (!bleOps.start(_prefs.node_name, reply)) strcpy(reply, "Error");
+#else
+    // NRF52Board::startOTAUpdate owns the board's OTA BLE name.
+    _cli.handleCommand(sender_timestamp, command, reply);
+#endif
+#else
+    strcpy(reply, "Error");
+#endif
   } else if (strcmp(command, "start ota") == 0) {
     _cli.handleCommand(sender_timestamp, command, reply);
     // The common CLI started ElegantOTA and the WiFi address. Start the

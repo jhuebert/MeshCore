@@ -156,18 +156,22 @@ repeater flips back on its own. ESP32 fork builds also serve the same op
 stream over WiFi HTTP after `start ota` (ElegantOTA stays on port 80, the
 ops server is on port 8080), so a nearby phone can run the verified pipeline
 without LoRa airtime; the app prefers that when the firmware advertises it
-and falls back to the update page otherwise.
+and falls back to the update page otherwise. Newer firmware adds a read-only
+query endpoint so the app can diff the running image and compress the stream
+before sending. ESP32 repeater and observer builds also serve the same op
+stream over BLE GATT after `start ota ble`, without touching WiFi or MQTT.
 
 nRF52 repeaters are also supported through `*_repeater_ota` builds: external
 QSPI staging on boards with external flash, and a stripped dual slot on boards
 without it. Boards without a supported slot report the feature unsupported.
-`start ota` on these builds serves the same verified op stream over BLE GATT
-instead of the old seed-incompatible DFU service, so a nearby phone can update
-without LoRa airtime; plain non-OTA nRF52 repeaters keep DFU. The `ota status`,
-`ota abort` and `ota rollback` CLI commands are for diagnostics.
+`start ota` (or `start ota ble`) on these builds serves the same verified op
+stream over BLE GATT instead of the old seed-incompatible DFU service, so a
+nearby phone can update without LoRa airtime; plain non-OTA nRF52 repeaters
+keep DFU. The `ota status`, `ota abort` and `ota rollback` CLI commands are
+for diagnostics.
 
 → Full guide: **[OTA.md](./OTA.md)** and
-**[BLE_OTA.md](./BLE_OTA.md)** for nRF52 BLE updates.
+**[BLE_OTA.md](./BLE_OTA.md)** for BLE updates on nRF52 and ESP32.
 
 > **Partition change:** the 28 ESP32 repeaters still using `default.csv`, and
 > the other roles on those boards, need a full erase and merged reflash for OTA

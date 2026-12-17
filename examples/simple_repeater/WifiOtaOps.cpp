@@ -23,6 +23,11 @@ namespace {
 using OtaOpsPolicy::kMaxBatchBytes;
 using OtaOpsPolicy::kMaxOpsHex;
 
+// One raw read-only query frame and its report. The largest query is an
+// OP_BLOCK_FIND with 12 blocks (114 bytes); the largest report is 158 bytes.
+constexpr size_t kMaxQueryFrame = 256;
+constexpr size_t kMaxQueryHex = kMaxQueryFrame * 2;
+
 void serviceWatchdogIfDue() {
   static uint32_t last_service = 0;
   const uint32_t now = millis();
@@ -77,6 +82,40 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
   req->send(ok ? 200 : 400, "text/plain", body);
 }
 
+void handleQuery(AsyncWebServerRequest* req, OtaUpdate* ota) {
+  if (!req->hasParam("frame", true)) {
+    req->send(400, "text/plain", "Err - frame field is required");
+    return;
+  }
+  String hex = req->getParam("frame", true)->value();
+  if (hex.length() == 0 || hex.length() > kMaxQueryHex) {
+    req->send(400, "text/plain", "Err - frame field is empty or too large");
+    return;
+  }
+  uint8_t frame[kMaxQueryFrame];
+  size_t frame_len = 0;
+  if (!OtaOpsPolicy::hexDecode(hex.c_str(), hex.length(), frame,
+                               sizeof(frame), &frame_len)) {
+    req->send(400, "text/plain", "Err - frame field is not hex");
+    return;
+  }
+  uint8_t report[OTA_REPORT_MAX];
+  otaServiceWatchdog();
+  const size_t report_len = OtaOpsCore::processQuery(
+      ota, frame, frame_len, report, sizeof(report));
+  otaServiceWatchdog();
+  if (report_len == 0) {
+    req->send(400, "text/plain", "Err - query failed");
+    return;
+  }
+  char out[kMaxQueryHex + 1];
+  if (!OtaOpsPolicy::hexEncode(report, report_len, out, sizeof(out))) {
+    req->send(500, "text/plain", "Err - query report too large");
+    return;
+  }
+  req->send(200, "text/plain", out);
+}
+
 void handleStatus(AsyncWebServerRequest* req, OtaUpdate* ota) {
   char reply[CLI_REPLY_MAX];
   otaServiceWatchdog();
@@ -113,6 +152,8 @@ void WifiOtaOps::start() {
              [this](AsyncWebServerRequest* req) { handleStage(req, _ota); });
   server->on("/ota/ops", HTTP_POST,
              [this](AsyncWebServerRequest* req) { handleOps(req, _ota); });
+  server->on("/ota/query", HTTP_POST,
+             [this](AsyncWebServerRequest* req) { handleQuery(req, _ota); });
   server->on("/ota/apply", HTTP_POST,
              [this](AsyncWebServerRequest* req) { handleApply(req, _ota); });
   server->on("/ota/abort", HTTP_POST,

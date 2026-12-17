@@ -34,6 +34,19 @@ TEST(OtaOpsPolicy, HexRejectsBadInput) {
   EXPECT_EQ(n, 0u);
 }
 
+TEST(OtaOpsPolicy, HexEncodeRoundTrip) {
+  const uint8_t bytes[] = {0x00, 0xFF, 0x4F, 0x54, 0x0A};
+  char hex[11];
+  EXPECT_TRUE(OtaOpsPolicy::hexEncode(bytes, sizeof(bytes), hex, sizeof(hex)));
+  EXPECT_STREQ(hex, "00ff4f540a");
+  EXPECT_FALSE(OtaOpsPolicy::hexEncode(bytes, sizeof(bytes), hex, 10));
+  uint8_t decoded[5];
+  size_t n = 0;
+  EXPECT_TRUE(hexDecode(hex, 10, decoded, sizeof(decoded), &n));
+  EXPECT_EQ(n, 5u);
+  for (size_t i = 0; i < 5; i++) EXPECT_EQ(decoded[i], bytes[i]);
+}
+
 TEST(OtaOpsPolicy, BatchEncodeAndSplit) {
   uint8_t batch[32];
   const uint8_t f1[] = {0x4F, 0x54, 0x01, 0x00, 0x00};
@@ -84,6 +97,9 @@ TEST(BleOtaOpsPolicy, RequestHeaderRoundTrip) {
   EXPECT_FALSE(BleOtaOpsPolicy::parseRequestChunk(bad, sizeof(bad), &h));
   bad[2] = 0;
   EXPECT_TRUE(BleOtaOpsPolicy::parseRequestChunk(bad, sizeof(bad), &h));
+  bad[0] = BleOtaOpsPolicy::kCmdQuery;
+  EXPECT_TRUE(BleOtaOpsPolicy::parseRequestChunk(bad, sizeof(bad), &h));
+  EXPECT_EQ(h.cmd, BleOtaOpsPolicy::kCmdQuery);
 }
 
 TEST(BleOtaOpsPolicy, BuildChunks) {
