@@ -1,4 +1,4 @@
-# BLE OTA ops (nRF52 and ESP32 repeater builds)
+# BLE OTA ops (nRF52 and ESP32 repeater and observer builds)
 
 BLE OTA ops serves the same LoRa OTA op stream directly over a BLE GATT
 connection on nRF52 `*_repeater_ota` builds and on ESP32 repeater and observer

@@ -63,6 +63,14 @@ void fillMacReply(char* reply) {
            b[5], b[4], b[3], b[2], b[1], b[0]);
 }
 
+void serviceWatchdogIfDue() {
+  static uint32_t last_service = 0;
+  const uint32_t now = millis();
+  if ((uint32_t)(now - last_service) < 250u) return;
+  otaServiceWatchdog();
+  last_service = now;
+}
+
 void stopAdvertising() {
   if (s_server != nullptr && s_server->getAdvertising() != nullptr) {
     s_server->getAdvertising()->stop();
@@ -80,9 +88,18 @@ void finishStop() {
   s_tx_off = 0;
 }
 
-void handleConnect(uint16_t conn_handle) {
-  // Single client only.
-  if (s_connected && s_conn_handle != conn_handle) return;
+void handleConnect(NimBLEServer* server, uint16_t conn_handle) {
+  // Single client only: refuse a second peer or one that arrives after stop.
+  if (!s_active) {
+    if (server != nullptr) server->disconnect(conn_handle);
+    return;
+  }
+  if (s_connected) {
+    if (s_conn_handle != conn_handle && server != nullptr) {
+      server->disconnect(conn_handle);
+    }
+    return;
+  }
   s_conn_handle = conn_handle;
   s_connected = true;
   s_rx_state = kRxIdle;
@@ -93,7 +110,8 @@ void handleConnect(uint16_t conn_handle) {
   stopAdvertising();
 }
 
-void handleDisconnect() {
+void handleDisconnect(uint16_t conn_handle) {
+  if (!s_connected || s_conn_handle != conn_handle) return;
   s_connected = false;
   s_rx_state = kRxIdle;
   s_tx_len = 0;
@@ -105,20 +123,19 @@ void handleDisconnect() {
 
 class OtaServerCallbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) override {
-    (void)server;
-    handleConnect(connInfo.getConnHandle());
+    handleConnect(server, connInfo.getConnHandle());
   }
   void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo,
                     int reason) override {
     (void)server;
-    (void)connInfo;
     (void)reason;
-    handleDisconnect();
+    handleDisconnect(connInfo.getConnHandle());
   }
   void onMTUChange(uint16_t mtu, NimBLEConnInfo& connInfo) override {
     (void)mtu;
-    (void)connInfo;
-    s_last_activity = millis();
+    if (connInfo.getConnHandle() == s_conn_handle) {
+      s_last_activity = millis();
+    }
   }
 };
 
@@ -126,8 +143,8 @@ class OtaRequestCallbacks : public NimBLECharacteristicCallbacks {
   // Runs in the NimBLE host callback task. Keep it to header validation and a
   // bounded memcpy; loop() processes the assembled request.
   void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo& connInfo) override {
-    (void)connInfo;
     if (!s_active || s_stopping || chr == nullptr) return;
+    if (!s_connected || connInfo.getConnHandle() != s_conn_handle) return;
     const NimBLEAttValue& value = chr->getValue();
     const uint8_t* data = value.data();
     const size_t len = value.size();
@@ -187,16 +204,22 @@ bool beginService(const char* name) {
   if (!s_server->start()) return false;
   NimBLEAdvertising* adv = s_server->getAdvertising();
   if (adv == nullptr) return false;
+  adv->enableScanResponse(true);
+  adv->setName(dev_name);
   adv->addServiceUUID(kServiceUuid);
   return true;
 }
 
-void startAdvertising() {
-  if (s_server == nullptr) return;
+bool startAdvertising() {
+  if (s_server == nullptr) return false;
   NimBLEAdvertising* adv = s_server->getAdvertising();
-  if (adv == nullptr) return;
-  adv->start();
+  if (adv == nullptr) return false;
+  if (!adv->start()) {
+    s_adv_restart_at = millis() + 200;
+    return false;
+  }
   s_adv_restart_at = 0;
+  return true;
 }
 
 void finishResponse(uint32_t now) {
@@ -236,8 +259,8 @@ void sendResponseChunk(uint32_t now) {
     finishResponse(now);
     return;
   }
-  s_response->notify(chunk, n, s_conn_handle);
   s_last_tx = now;
+  if (!s_response->notify(chunk, n, s_conn_handle)) return;
   s_tx_off = (uint16_t)(s_tx_off + take);
   if (s_tx_off >= s_tx_len) finishResponse(now);
 }
@@ -261,6 +284,7 @@ void processRequest(uint32_t now) {
     s_last_activity = now;
     s_tx_seq = seq;
     s_tx_off = 0;
+    s_last_tx = now - 5u;
     if (report_len > 0 && report_len <= sizeof(s_tx_buf)) {
       memcpy(s_tx_buf, report, report_len);
       s_tx_len = (uint16_t)report_len;
@@ -290,7 +314,8 @@ void processRequest(uint32_t now) {
       }
     }
   } else if (cmd == kCmdOps) {
-    (void)OtaOpsCore::processBatch(s_ota, s_rx_buf, rlen, reply, sizeof(reply));
+    (void)OtaOpsCore::processBatch(s_ota, s_rx_buf, rlen, reply, sizeof(reply),
+                                   serviceWatchdogIfDue);
   } else {
     snprintf(reply, sizeof(reply), "Err - unknown BLE OTA request");
   }
@@ -298,6 +323,7 @@ void processRequest(uint32_t now) {
   s_last_activity = now;
   s_tx_seq = seq;
   s_tx_off = 0;
+  s_last_tx = now - 5u;
   const size_t reply_len = strlen(reply);
   if (reply_len == 0 || reply_len > sizeof(s_tx_buf)) {
     s_tx_len = 0;
@@ -332,7 +358,10 @@ bool BleOtaOps::start(const char* name, char* reply) {
   s_tx_off = 0;
   s_active = true;
   s_last_activity = millis();
-  if (!s_connected) startAdvertising();
+  if (!s_connected && !startAdvertising()) {
+    finishStop();
+    return false;
+  }
   fillMacReply(reply);
   return true;
 }
@@ -357,8 +386,7 @@ void BleOtaOps::loop() {
     return;
   }
   if (s_rx_state == kRxReady) processRequest(now);
-  if (s_tx_off < s_tx_len &&
-      (s_tx_off == 0 || (uint32_t)(now - s_last_tx) >= 5u)) {
+  if (s_tx_off < s_tx_len && (uint32_t)(now - s_last_tx) >= 5u) {
     sendResponseChunk(now);
   }
   if (s_stopping) {
