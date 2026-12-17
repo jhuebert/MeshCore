@@ -85,7 +85,7 @@ void onRequestWrite(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data,
                     uint16_t len) {
   (void)conn_hdl;
   (void)chr;
-  if (s_stopping) return;
+  if (!s_active || s_stopping) return;
   ChunkHeader h;
   if (!parseRequestChunk(data, len, &h)) return;
   const uint8_t st = s_rx_state;
@@ -110,6 +110,7 @@ void onRequestWrite(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data,
   }
   if (plen > 0) memcpy(s_rx_buf + cur, data + kRequestHeaderLen, plen);
   s_rx_len = (uint16_t)(cur + plen);
+  s_last_activity = millis();
   if (h.flags & kFlagEnd) {
     __DMB();
     s_rx_state = kRxReady;
@@ -294,7 +295,8 @@ void BleOtaOps::loop() {
     s_rx_state = kRxIdle;
     s_tx_len = 0;
     s_tx_off = 0;
-    if (s_stopping && conn == BLE_CONN_HANDLE_INVALID) {
+    if ((s_stopping || s_stop_after_reply) &&
+        conn == BLE_CONN_HANDLE_INVALID) {
       finishStop();
       return;
     }
