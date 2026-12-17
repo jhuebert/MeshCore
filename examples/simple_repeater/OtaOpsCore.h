@@ -72,10 +72,6 @@ inline bool processBatch(OtaUpdate* ota, const uint8_t* batch, size_t batch_len,
     count++;
     if (service != nullptr) service();
   }
-  if (count == 0) {
-    snprintf(reply, reply_cap, "Err - no frames in window");
-    return false;
-  }
   // One ask after the batch yields next_expected for the app's window
   // repair. An idle or ready node answers nothing, so state stays the
   // authority and next only mirrors the report when one exists.
