@@ -61,6 +61,10 @@ model.
 
 On ESP32, `start ota ble` does not open the WiFi update page, start the WiFi
 station or pause MQTT. Bare `start ota` keeps its existing WiFi behavior there.
+Because ESP-IDF coexistence requires WiFi modem sleep whenever the BT
+controller is active, starting the service switches a live WiFi link from
+`wifi.powersave none` to minimum modem sleep for the rest of the boot; the
+stored preference is unchanged and applies again after a reboot.
 The service stops advertising and drops the link on:
 
 - `ota abort` (the staged session is discarded; the LoRa CLI `ota abort` also

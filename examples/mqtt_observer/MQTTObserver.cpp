@@ -3,6 +3,7 @@
 #include "MQTTObserver.h"
 #include "MQTTObserverFormat.h"
 #include "MQTTObserverRecord.h"
+#include "../simple_repeater/BleOtaOps.h"
 #include "../simple_repeater/CliUtil.h"
 #include "../simple_repeater/ForkConfig.h"
 #include <Utils.h>
@@ -813,10 +814,13 @@ void MQTTObserver::worker() {
       continue;
     }
 
-    if (active_wifi_power_save != _work_config.wifi_power_save) {
-      wifi_ps_type_t power_save = _work_config.wifi_power_save == 1 ? WIFI_PS_NONE :
-                                  _work_config.wifi_power_save == 2 ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM;
-      if (esp_wifi_set_ps(power_save) == ESP_OK) active_wifi_power_save = _work_config.wifi_power_save;
+    const uint8_t wanted_power_save =
+        MQTTObserverPowerPolicy::effectiveWifiPowerSave(
+            _work_config.wifi_power_save, BleOtaOps::coexistenceActive());
+    if (active_wifi_power_save != wanted_power_save) {
+      wifi_ps_type_t power_save = wanted_power_save == 1 ? WIFI_PS_NONE :
+                                  wanted_power_save == 2 ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM;
+      if (esp_wifi_set_ps(power_save) == ESP_OK) active_wifi_power_save = wanted_power_save;
     }
 
     const char* ntp_server = _work_config.ntp_server[0] ? _work_config.ntp_server : "pool.ntp.org";

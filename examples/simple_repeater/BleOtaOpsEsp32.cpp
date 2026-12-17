@@ -9,6 +9,7 @@
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <esp_wifi.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,6 +37,7 @@ NimBLECharacteristic* s_request = nullptr;
 NimBLECharacteristic* s_response = nullptr;
 
 bool s_ble_ready = false;
+volatile bool s_coex_active = false;
 bool s_active = false;
 bool s_stopping = false;
 bool s_stop_after_reply = false;
@@ -55,6 +57,18 @@ uint32_t s_last_tx = 0;
 uint32_t s_last_activity = 0;
 uint32_t s_disconnect_at = 0;
 uint32_t s_adv_restart_at = 0;
+
+// ESP-IDF's software coexistence aborts when the BT controller is enabled
+// while WiFi modem sleep is off (WIFI_PS_NONE). The observer defaults to
+// powersave "none"; switch the live WiFi driver to minimum modem sleep before
+// NimBLE starts, leaving the stored preference unchanged. The observer worker
+// keeps it clamped while coexistenceActive() is true.
+void ensureWifiModemSleepForCoexistence() {
+  wifi_ps_type_t ps = WIFI_PS_NONE;
+  if (esp_wifi_get_ps(&ps) == ESP_OK && ps == WIFI_PS_NONE) {
+    (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+  }
+}
 
 void fillMacReply(char* reply) {
   NimBLEAddress addr = NimBLEDevice::getAddress();
@@ -346,6 +360,8 @@ bool BleOtaOps::start(const char* name, char* reply) {
     return true;
   }
   if (!s_ble_ready) {
+    s_coex_active = true;
+    ensureWifiModemSleepForCoexistence();
     if (!beginService(name)) return false;
     s_ble_ready = true;
   }
@@ -374,6 +390,8 @@ void BleOtaOps::stop() {
 }
 
 bool BleOtaOps::needsAwake() const { return s_active; }
+
+bool BleOtaOps::coexistenceActive() { return s_coex_active; }
 
 void BleOtaOps::loop() {
   if (!s_active) return;

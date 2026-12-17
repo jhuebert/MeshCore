@@ -309,6 +309,8 @@ void BleOtaOps::stop() {
 
 bool BleOtaOps::needsAwake() const { return s_active; }
 
+bool BleOtaOps::coexistenceActive() { return false; }
+
 void BleOtaOps::loop() {
   if (!s_active) return;
   const uint32_t now = millis();

@@ -67,6 +67,18 @@ inline bool keepStation(bool hold, bool have_credentials) {
 
 }  // namespace MQTTObserverOtaStationPolicy
 
+// ESP-IDF's software coexistence aborts when the BT controller is enabled
+// while WiFi modem sleep is off (WIFI_PS_NONE). The observer's "none" setting
+// is value 1; while BLE OTA has initialized the controller, clamp it to "min"
+// (value 0) for this boot without changing the stored preference.
+namespace MQTTObserverPowerPolicy {
+
+inline uint8_t effectiveWifiPowerSave(uint8_t requested, bool ble_active) {
+  return requested == 1 && ble_active ? 0 : requested;
+}
+
+}  // namespace MQTTObserverPowerPolicy
+
 namespace MQTTObserverConnectionPolicy {
 
 inline bool jwtNeedsRenewal(int64_t epoch, uint32_t expiry) {

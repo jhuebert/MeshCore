@@ -27,6 +27,9 @@ public:
   void stop();
   // True while the armed session needs the loop awake.
   bool needsAwake() const;
+  // True once this boot has initialized the BLE controller (NimBLE) so WiFi
+  // coexistence must keep modem sleep on. Always false off ESP32.
+  static bool coexistenceActive();
 };
 
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
@@ -47,6 +50,7 @@ public:
   void loop() {}
   void stop() {}
   bool needsAwake() const { return false; }
+  static bool coexistenceActive() { return false; }
 };
 
 #endif
