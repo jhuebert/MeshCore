@@ -58,6 +58,7 @@ struct FakeSlotIo : OtaSlotIo {
   std::vector<uint8_t> source;   // running-slot contents
   std::vector<uint8_t> staged;   // image bytes written so far
   uint32_t image_size = 0;
+  size_t source_read_bytes = 0;
   bool begin_ok = true, write_ok = true, end_ok = true, read_ok = true;
   bool set_boot_ok = true;
   bool aborted = false, set_boot_called = false;
@@ -83,6 +84,7 @@ struct FakeSlotIo : OtaSlotIo {
     if (!read_ok) return false;
     if ((uint64_t)off + n > source.size()) return false;
     memcpy(out, source.data() + off, n);
+    source_read_bytes += n;
     return true;
   }
   bool readStaged(uint32_t off, uint8_t* out, size_t n) override {
@@ -657,6 +659,9 @@ TEST_F(OtaTest, InfoReportHashesTheRunningImageBytes) {
   uint8_t expect[32];
   mockSha256(image, expect);   // the whole .bin, digest included
   EXPECT_EQ(memcmp(report.data() + 3 + OTA_INFO_RUNNING_SHA_OFF, expect, 32), 0);
+  // One pass over the image plus the appended digest check; reading the image
+  // twice for the digest verification would double source_read_bytes.
+  EXPECT_EQ(slot.source_read_bytes, image.size() + 32u);
 }
 
 TEST_F(OtaTest, InfoReportHashesImageWithoutAppendedDigest) {

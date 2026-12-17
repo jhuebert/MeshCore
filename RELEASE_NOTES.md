@@ -1,3 +1,13 @@
+- **Filter rules can match source hash and received signal level.** `src=`
+  matches up to 4 source-hash bytes (2 hex digits each) on `req`, `response`,
+  `msg` and `path` packets; other packet types (including `anonreq`, whose
+  second payload byte is an ephemeral key) do not match it. `rssi=` is a plain
+  signed whole-dBm interval (`rssi=-80`, `rssi=[*,-100]`) using the same
+  bracket syntax as `snr=` without the quarter-dB steps. The radio reading is
+  rounded to whole dBm and captured per packet at receive time, so delayed
+  flood processing still sees the signal level of the packet that arrived.
+  Both fields persist in `/fork_cfg` with the rest of the rule. See
+  [FILTER.md](./FILTER.md).
 - **Dead-pair backoff for flood requests (`filter deadpair`).** A pair of
   requester and target whose flood `REQ` or `ANON_REQ` requests never get a
   reply is marked dead after 8 unanswered requests spanning at least 2 hours;

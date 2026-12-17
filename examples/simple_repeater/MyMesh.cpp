@@ -703,6 +703,9 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 }
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
+  // rssi= needs the receive-time reading: a delayed flood packet may be
+  // processed after the radio has moved on to another packet.
+  if (filter.needsRssi()) filter.noteRxRssi(pkt, _radio->getLastRSSI());
   if (radio2.isScanning()) {
     // logRx() runs before onRecvPacket(): stamp and count the profile recvRaw()
     // just read from, so the observer and later hooks see the origin. The stamp
@@ -854,6 +857,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   }
 
   filter.clearContentVerdict();
+  filter.clearRxRssi(pkt);
 
   if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
       action != ACTION_RELEASE && action != ACTION_MANUAL_HOLD) {

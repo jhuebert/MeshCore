@@ -41,7 +41,8 @@ inline size_t buildAskFrame(uint8_t out[5]) {
 // frame-count error writes the user-facing error and returns false so the
 // transport adapter can report a 4xx or error reply.
 inline bool processBatch(OtaUpdate* ota, const uint8_t* batch, size_t batch_len,
-                         char* reply, size_t reply_cap) {
+                         char* reply, size_t reply_cap,
+                         void (*service)() = nullptr) {
   if (reply == nullptr || reply_cap == 0) return false;
   reply[0] = 0;
   if (ota == nullptr || batch == nullptr || batch_len == 0) {
@@ -69,6 +70,7 @@ inline bool processBatch(OtaUpdate* ota, const uint8_t* batch, size_t batch_len,
     (void)ota->onFrame(batch + frame_off, frame_len, report, sizeof(report));
     off = next;
     count++;
+    if (service != nullptr) service();
   }
   if (count == 0) {
     snprintf(reply, reply_cap, "Err - no frames in window");
@@ -80,6 +82,7 @@ inline bool processBatch(OtaUpdate* ota, const uint8_t* batch, size_t batch_len,
   int next_expected = -1;
   uint8_t ask[5];
   buildAskFrame(ask);
+  if (service != nullptr) service();
   size_t rlen = ota->onFrame(ask, sizeof(ask), report, sizeof(report));
   if (rlen != 0) {
     next_expected = OtaOpsPolicy::nextExpectedFromReport(report, rlen);

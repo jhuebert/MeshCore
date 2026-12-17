@@ -678,4 +678,9 @@ private:
 // CLI verb handler: everything after "ota" (see MyMesh::handleCommand).
 void otaCLI(OtaUpdate& ota, const char* sub, char* reply);
 
+// Reset the current task's TWDT when it is subscribed and yield to the idle
+// task. Long OTA work calls this periodically so neither task trips the 5 s
+// TWDT on ESP32.
+void otaServiceWatchdog();
+
 #endif // _OTA_UPDATE_H

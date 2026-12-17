@@ -23,6 +23,14 @@ namespace {
 using OtaOpsPolicy::kMaxBatchBytes;
 using OtaOpsPolicy::kMaxOpsHex;
 
+void serviceWatchdogIfDue() {
+  static uint32_t last_service = 0;
+  const uint32_t now = millis();
+  if ((uint32_t)(now - last_service) < 250u) return;
+  otaServiceWatchdog();
+  last_service = now;
+}
+
 void handleStage(AsyncWebServerRequest* req, OtaUpdate* ota) {
   if (!req->hasParam("size", true) || !req->hasParam("sha", true) ||
       !req->hasParam("ver", true)) {
@@ -63,20 +71,24 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
     return;
   }
   char body[OTA_OPS_REPLY_MAX];
-  bool ok = OtaOpsCore::processBatch(ota, batch, batch_len, body, sizeof(body));
+  bool ok = OtaOpsCore::processBatch(ota, batch, batch_len, body, sizeof(body),
+                                     serviceWatchdogIfDue);
   delete[] batch;
   req->send(ok ? 200 : 400, "text/plain", body);
 }
 
 void handleStatus(AsyncWebServerRequest* req, OtaUpdate* ota) {
   char reply[CLI_REPLY_MAX];
+  otaServiceWatchdog();
   ota->formatStatus(reply, sizeof(reply));
   req->send(200, "text/plain", reply);
 }
 
 void handleApply(AsyncWebServerRequest* req, OtaUpdate* ota) {
   char reply[CLI_REPLY_MAX];
+  otaServiceWatchdog();
   bool ok = ota->applyCommand(reply);
+  otaServiceWatchdog();
   req->send(ok ? 200 : 400, "text/plain", reply);
 }
 
