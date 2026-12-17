@@ -11,7 +11,7 @@ On nRF52 OTA builds this replaces the old `BLEDfu` service: a seed-installed
 nRF52 OTA image uses the Stage0 slot layout, which the Adafruit DFU service
 cannot update. Plain non-OTA nRF52 repeaters keep DFU. Both OTA storage tracks
 (the dual slot and the QSPI single slot) support BLE OTA ops. ESP32 builds use
-the framework's built-in BLE stack and keep their WiFi update path unchanged.
+the NimBLE-Arduino BLE stack and keep their WiFi update path unchanged.
 
 ## Using it
 
@@ -150,16 +150,14 @@ request as well.
 
 ## ESP32 builds
 
-ESP32 repeaters and observer builds serve the same GATT service with the
-framework's Bluedroid stack when `start ota ble` runs. The service starts on
-first use, is kept initialized and stops advertising on `ota abort` or the
-120 second idle timeout. `DISABLE_BLE_OTA_OPS=1` opts a target out when the
-BLE stack does not fit its app slot or heap budget. The min_spiffs C3 and
-original ESP32 repeater families (Xiao C3, Tenstar C3, Heltec CT62, Generic
-E22, Meshadventurer, TBeam and TLora V2.1) set it because Bluedroid exceeds
-their 1920 KiB app slot, and the min_spiffs
-`LilyGo_T3S3_sx1262_repeater_observer` build sets it because MQTT and
-Bluedroid together exceed that slot. S3, C6 and larger-partition targets
-keep BLE. WiFi OTA on ESP32 also gains the read-only `POST /ota/query`
-endpoint (form field `frame` as hex, reply report as hex); `start ota` keeps
-its existing behavior and bare `start ota` never starts BLE.
+ESP32 repeaters and observer builds serve the same GATT service with
+NimBLE-Arduino when `start ota ble` runs. The service starts on first use, is
+kept initialized and stops advertising on `ota abort` or the 120 second idle
+timeout. The NimBLE host keeps BLE OTA inside the `min_spiffs` app slot
+alongside WiFi, MQTT and the sensor features on the C3 and original ESP32
+repeater families. TLora V2.1 still sets `DISABLE_BLE_OTA_OPS=1` because its
+full sensor, display and WiFi OTA build exceeds the slot with the stack; the
+flag remains the opt-out for any target that cannot hold BLE. WiFi OTA on
+ESP32 also gains the read-only `POST /ota/query` endpoint (form field `frame`
+as hex, reply report as hex); `start ota` keeps its existing behavior and bare
+`start ota` never starts BLE.

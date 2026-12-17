@@ -1,5 +1,5 @@
 // BleOtaOpsEsp32.cpp: BLE GATT adapter for OtaUpdate on ESP32 repeaters and
-// observers using the framework's Bluedroid BLE stack. See BleOtaOps.h and
+// observers using the NimBLE-Arduino BLE stack. See BleOtaOps.h and
 // BleOtaOpsPolicy.h for the shared transport framing. Request callbacks only
 // assemble bytes; every CLI/op batch/query is processed in loop().
 
@@ -8,8 +8,7 @@
 #if defined(ESP32) && !defined(DISABLE_BLE_OTA_OPS)
 
 #include <Arduino.h>
-#include <BLEDevice.h>
-#include <BLE2902.h>
+#include <NimBLEDevice.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -31,17 +30,17 @@ enum RxState : uint8_t {
 
 OtaUpdate* s_ota = nullptr;
 
-BLEServer* s_server = nullptr;
-BLEService* s_service = nullptr;
-BLECharacteristic* s_request = nullptr;
-BLECharacteristic* s_response = nullptr;
+NimBLEServer* s_server = nullptr;
+NimBLEService* s_service = nullptr;
+NimBLECharacteristic* s_request = nullptr;
+NimBLECharacteristic* s_response = nullptr;
 
 bool s_ble_ready = false;
 bool s_active = false;
 bool s_stopping = false;
 bool s_stop_after_reply = false;
 volatile bool s_connected = false;
-volatile uint16_t s_conn_id = 0;
+volatile uint16_t s_conn_handle = 0;
 volatile uint8_t s_rx_state = kRxIdle;
 uint8_t s_rx_cmd = 0;
 uint8_t s_rx_seq = 0;
@@ -58,10 +57,10 @@ uint32_t s_disconnect_at = 0;
 uint32_t s_adv_restart_at = 0;
 
 void fillMacReply(char* reply) {
-  BLEAddress addr = BLEDevice::getAddress();
-  const uint8_t* b = (const uint8_t*)addr.getNative();
+  NimBLEAddress addr = NimBLEDevice::getAddress();
+  const uint8_t* b = addr.getVal();
   snprintf(reply, 64, "OK - mac: %02X:%02X:%02X:%02X:%02X:%02X",
-           b[0], b[1], b[2], b[3], b[4], b[5]);
+           b[5], b[4], b[3], b[2], b[1], b[0]);
 }
 
 void stopAdvertising() {
@@ -81,9 +80,10 @@ void finishStop() {
   s_tx_off = 0;
 }
 
-void handleConnect(uint16_t conn_id) {
-  if (s_connected && s_conn_id != conn_id) return;   // single client only
-  s_conn_id = conn_id;
+void handleConnect(uint16_t conn_handle) {
+  // Single client only.
+  if (s_connected && s_conn_handle != conn_handle) return;
+  s_conn_handle = conn_handle;
   s_connected = true;
   s_rx_state = kRxIdle;
   s_tx_len = 0;
@@ -103,39 +103,34 @@ void handleDisconnect() {
   }
 }
 
-class OtaServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* server) override {
+class OtaServerCallbacks : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) override {
     (void)server;
-    handleConnect(server != nullptr ? server->getConnId() : 0);
+    handleConnect(connInfo.getConnHandle());
   }
-  void onConnect(BLEServer* server, esp_ble_gatts_cb_param_t* param) override {
+  void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo,
+                    int reason) override {
     (void)server;
-    handleConnect(param->connect.conn_id);
-  }
-  void onDisconnect(BLEServer* server) override {
-    (void)server;
+    (void)connInfo;
+    (void)reason;
     handleDisconnect();
   }
-  void onDisconnect(BLEServer* server, esp_ble_gatts_cb_param_t* param) override {
-    (void)server;
-    (void)param;
-    handleDisconnect();
-  }
-  void onMtuChanged(BLEServer* server, esp_ble_gatts_cb_param_t* param) override {
-    (void)server;
-    (void)param;
+  void onMTUChange(uint16_t mtu, NimBLEConnInfo& connInfo) override {
+    (void)mtu;
+    (void)connInfo;
     s_last_activity = millis();
   }
 };
 
-class OtaRequestCallbacks : public BLECharacteristicCallbacks {
-  // Runs in the Bluedroid callback task. Keep it to header validation and a
+class OtaRequestCallbacks : public NimBLECharacteristicCallbacks {
+  // Runs in the NimBLE host callback task. Keep it to header validation and a
   // bounded memcpy; loop() processes the assembled request.
-  void onWrite(BLECharacteristic* chr, esp_ble_gatts_cb_param_t* param) override {
-    (void)param;
+  void onWrite(NimBLECharacteristic* chr, NimBLEConnInfo& connInfo) override {
+    (void)connInfo;
     if (!s_active || s_stopping || chr == nullptr) return;
-    const uint8_t* data = chr->getData();
-    const size_t len = chr->getLength();
+    const NimBLEAttValue& value = chr->getValue();
+    const uint8_t* data = value.data();
+    const size_t len = value.size();
     ChunkHeader h;
     if (!parseRequestChunk(data, len, &h)) return;
     const uint8_t st = s_rx_state;
@@ -174,24 +169,23 @@ bool beginService(const char* name) {
   char dev_name[29];
   snprintf(dev_name, sizeof(dev_name), "%s",
            (name != nullptr && name[0] != 0) ? name : "MeshCore-OTA");
-  BLEDevice::init(dev_name);
-  BLEDevice::setMTU(247);
-  s_server = BLEDevice::createServer();
+  if (!NimBLEDevice::init(dev_name)) return false;
+  if (!NimBLEDevice::setMTU(247)) return false;
+  s_server = NimBLEDevice::createServer();
   if (s_server == nullptr) return false;
   s_server->setCallbacks(new OtaServerCallbacks());
   s_service = s_server->createService(kServiceUuid);
   if (s_service == nullptr) return false;
   s_request = s_service->createCharacteristic(
-      kRequestUuid, BLECharacteristic::PROPERTY_WRITE |
-                        BLECharacteristic::PROPERTY_WRITE_NR);
+      kRequestUuid,
+      NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
   if (s_request == nullptr) return false;
   s_request->setCallbacks(&s_request_callbacks);
-  s_response = s_service->createCharacteristic(
-      kResponseUuid, BLECharacteristic::PROPERTY_NOTIFY);
+  s_response = s_service->createCharacteristic(kResponseUuid,
+                                               NIMBLE_PROPERTY::NOTIFY);
   if (s_response == nullptr) return false;
-  s_response->addDescriptor(new BLE2902());
-  s_service->start();
-  BLEAdvertising* adv = s_server->getAdvertising();
+  if (!s_server->start()) return false;
+  NimBLEAdvertising* adv = s_server->getAdvertising();
   if (adv == nullptr) return false;
   adv->addServiceUUID(kServiceUuid);
   return true;
@@ -199,7 +193,7 @@ bool beginService(const char* name) {
 
 void startAdvertising() {
   if (s_server == nullptr) return;
-  BLEAdvertising* adv = s_server->getAdvertising();
+  NimBLEAdvertising* adv = s_server->getAdvertising();
   if (adv == nullptr) return;
   adv->start();
   s_adv_restart_at = 0;
@@ -225,7 +219,7 @@ void sendResponseChunk(uint32_t now) {
     finishResponse(now);
     return;
   }
-  uint16_t mtu = s_server->getPeerMTU(s_conn_id);
+  uint16_t mtu = s_server->getPeerMTU(s_conn_handle);
   if (mtu == 0) mtu = 23;
   const size_t cap = responseChunkCapacity(mtu);
   if (cap == 0) {
@@ -242,8 +236,7 @@ void sendResponseChunk(uint32_t now) {
     finishResponse(now);
     return;
   }
-  s_response->setValue(chunk, n);
-  s_response->notify();
+  s_response->notify(chunk, n, s_conn_handle);
   s_last_tx = now;
   s_tx_off = (uint16_t)(s_tx_off + take);
   if (s_tx_off >= s_tx_len) finishResponse(now);
@@ -347,7 +340,7 @@ bool BleOtaOps::start(const char* name, char* reply) {
 void BleOtaOps::stop() {
   if (!s_active) return;
   stopAdvertising();
-  if (s_connected && s_server != nullptr) s_server->disconnect(s_conn_id);
+  if (s_connected && s_server != nullptr) s_server->disconnect(s_conn_handle);
   finishStop();
 }
 
@@ -370,7 +363,8 @@ void BleOtaOps::loop() {
   }
   if (s_stopping) {
     if (s_disconnect_at != 0 && (int32_t)(now - s_disconnect_at) >= 0) {
-      if (s_connected && s_server != nullptr) s_server->disconnect(s_conn_id);
+      if (s_connected && s_server != nullptr)
+        s_server->disconnect(s_conn_handle);
       finishStop();
     }
     return;

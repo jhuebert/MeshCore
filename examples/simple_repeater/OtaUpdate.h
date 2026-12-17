@@ -315,8 +315,8 @@
 #endif
 
 // BLE OTA ops are nRF52 OTA builds and ESP32 repeater/observer builds. On
-// nRF52 the transport replaces BLEDfu; ESP32 uses the built-in BLE stack.
-// The policy stays Arduino-free and host-tested.
+// nRF52 the transport replaces BLEDfu; ESP32 uses NimBLE-Arduino. The policy
+// stays Arduino-free and host-tested.
 #if ((defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)) || defined(ESP32)) && \
     !defined(DISABLE_BLE_OTA_OPS)
 #define OTA_HAS_BLE_OTA 1

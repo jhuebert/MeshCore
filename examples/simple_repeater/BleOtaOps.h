@@ -5,9 +5,9 @@
 // replaces the old BLE DFU service (which cannot update a Stage0 seed
 // layout): `start ota` brings up Bluefruit and advertises this GATT service
 // instead, so the app can run the verified LoRa pipeline (stage, op batches,
-// SHA gate, apply and rollback) over BLE. ESP32 builds use the built-in BLE
-// stack and start the service with `start ota ble`. Builds without the
-// feature keep a stub so MyMesh compiles unchanged.
+// SHA gate, apply and rollback) over BLE. ESP32 builds use NimBLE-Arduino
+// and start the service with `start ota ble`. Builds without the feature keep
+// a stub so MyMesh compiles unchanged.
 
 #include "OtaUpdate.h"
 
