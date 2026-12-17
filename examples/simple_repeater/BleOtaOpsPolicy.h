@@ -11,8 +11,11 @@
 // payload has both bits set. The logical request body for cmd=kCmdCli is an
 // `ota` CLI subcommand (for example "stage ...", "status", "apply",
 // "abort"); for cmd=kCmdOps it is one raw batch of length-prefixed OTA frames
-// exactly as used by the WiFi ops adapter. One request-response exchange at a
-// time keeps the reassembly buffer bounded.
+// exactly as used by the WiFi ops adapter; for cmd=kCmdQuery it is one raw
+// read-only OTA frame (OP_INFO, OP_STATUS, OP_PING, OP_BLOCK_HASH,
+// OP_BLOCK_FIND or OP_STAGED_HASH) and the response body is the raw report
+// frame bytes. One request-response exchange at a time keeps the reassembly
+// buffer bounded.
 
 #ifndef _BLE_OTA_OPS_POLICY_H
 #define _BLE_OTA_OPS_POLICY_H
@@ -48,6 +51,7 @@ constexpr uint8_t kFlagMask = kFlagStart | kFlagEnd;
 
 constexpr uint8_t kCmdCli = 1;
 constexpr uint8_t kCmdOps = 2;
+constexpr uint8_t kCmdQuery = 3;
 
 struct ChunkHeader {
   uint8_t cmd;
@@ -56,7 +60,7 @@ struct ChunkHeader {
 };
 
 inline bool validCmd(uint8_t cmd) {
-  return cmd == kCmdCli || cmd == kCmdOps;
+  return cmd == kCmdCli || cmd == kCmdOps || cmd == kCmdQuery;
 }
 
 inline bool validFlags(uint8_t flags) {

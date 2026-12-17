@@ -41,6 +41,10 @@ and releases the request when the job finishes. With no broker and no request,
 the node still powers WiFi down as before. A download is refused while the
 battery gate is suspended and is aborted if suspension starts mid-download.
 
+BLE OTA on an observer is separate: `start ota ble` brings up the GATT service
+without changing the WiFi station or MQTT slots, so the observer can keep
+publishing while the phone transfers over Bluetooth.
+
 ## Setup
 
 1. Flash a `*_repeater_observer` target. See

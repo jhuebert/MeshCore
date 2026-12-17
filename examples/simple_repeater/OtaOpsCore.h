@@ -91,6 +91,29 @@ inline bool processBatch(OtaUpdate* ota, const uint8_t* batch, size_t batch_len,
   return true;
 }
 
+// True for the read-only ops a transport may expose through the raw query
+// path. Staging ops must keep going through the request/ask batch path.
+inline bool isQueryOp(uint8_t op) {
+  return op == OTA_OP_INFO || op == OTA_OP_STATUS || op == OTA_OP_PING ||
+         op == OTA_OP_BLOCK_HASH || op == OTA_OP_BLOCK_FIND ||
+         op == OTA_OP_STAGED_HASH;
+}
+
+// Process one raw read-only query frame and return the raw report frame bytes
+// in `report`. Returns 0 when the frame is malformed, the op is not a query op
+// or the engine has no report for it.
+inline size_t processQuery(OtaUpdate* ota, const uint8_t* frame,
+                           size_t frame_len, uint8_t* report,
+                           size_t report_cap) {
+  if (ota == nullptr || frame == nullptr || frame_len < 5 ||
+      report == nullptr || report_cap == 0) {
+    return 0;
+  }
+  if (frame[0] != OTA_MAGIC0 || frame[1] != OTA_MAGIC1) return 0;
+  if (!isQueryOp(frame[2])) return 0;
+  return ota->onFrame(frame, frame_len, report, report_cap);
+}
+
 }  // namespace OtaOpsCore
 
 #endif  // _OTA_OPS_CORE_H

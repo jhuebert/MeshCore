@@ -17,6 +17,7 @@
 #include <SHA256.h>       // test mock (deterministic, non-cryptographic)
 #include <Utils.h>        // mesh::Utils::sha256 for expected digests (mock)
 #include "OtaUpdate.h"
+#include "OtaOpsCore.h"
 #include "BatteryGate.h"
 #include "NrfOtaLayout.h"
 
@@ -649,6 +650,53 @@ static std::vector<uint8_t> syntheticImage(bool with_digest, uint8_t fill = 0x5A
     img.insert(img.end(), digest, digest + 32);
   }
   return img;
+}
+
+TEST_F(OtaTest, ProcessQueryAnswersReadOnlyOpsOnly) {
+  uint8_t report[OTA_REPORT_MAX];
+  auto info = infoFrame();
+  size_t n = OtaOpsCore::processQuery(&ota, info.data(), info.size(), report,
+                                     sizeof(report));
+  ASSERT_EQ(n, OTA_INFO_REPORT_LEN);
+  EXPECT_EQ(report[0], OTA_MAGIC0);
+  EXPECT_EQ(report[2], OTA_OP_INFO_REPORT);
+
+  auto status = bodyFrame(OTA_OP_STATUS, {});
+  n = OtaOpsCore::processQuery(&ota, status.data(), status.size(), report,
+                               sizeof(report));
+  ASSERT_EQ(n, OTA_STATUS_REPORT_LEN);
+  EXPECT_EQ(report[2], OTA_OP_STATUS_REPORT);
+  auto ping = bodyFrame(OTA_OP_PING, {0x11, 0x22});
+  n = OtaOpsCore::processQuery(&ota, ping.data(), ping.size(), report,
+                               sizeof(report));
+  ASSERT_EQ(n, 3u + 2u + 2u);
+  EXPECT_EQ(report[2], OTA_OP_PING_REPORT);
+  auto block = bodyFrame(OTA_OP_BLOCK_HASH, {0});
+  n = OtaOpsCore::processQuery(&ota, block.data(), block.size(), report,
+                               sizeof(report));
+  ASSERT_EQ(n, OTA_HASH_META_LEN);
+  EXPECT_EQ(report[2], OTA_OP_BLOCK_HASH_REPORT);
+  auto staged = bodyFrame(OTA_OP_STAGED_HASH, {0});
+  n = OtaOpsCore::processQuery(&ota, staged.data(), staged.size(), report,
+                               sizeof(report));
+  ASSERT_EQ(n, OTA_HASH_META_LEN);
+  EXPECT_EQ(report[2], OTA_OP_STAGED_HASH_REPORT);
+
+  // Staging and stream control ops are never accepted as raw queries, even
+  // with a valid frame CRC.
+  auto start = frame(OTA_OP_START, 0, {});
+  EXPECT_EQ(OtaOpsCore::processQuery(&ota, start.data(), start.size(), report,
+                                     sizeof(report)),
+            0u);
+  auto ask = askFrame();
+  EXPECT_EQ(OtaOpsCore::processQuery(&ota, ask.data(), ask.size(), report,
+                                     sizeof(report)),
+            0u);
+  // A malformed frame is refused without touching the session.
+  uint8_t bad[] = {OTA_MAGIC0, OTA_MAGIC1, OTA_OP_INFO, 0, 0};
+  EXPECT_EQ(OtaOpsCore::processQuery(&ota, bad, sizeof(bad), report,
+                                     sizeof(report)),
+            0u);
 }
 
 TEST_F(OtaTest, InfoReportHashesTheRunningImageBytes) {

@@ -33,6 +33,14 @@
   pipeline without LoRa airtime. Plain non-OTA repeaters keep DFU. Stops on
   abort, apply or a 120 s idle timeout; armed only by the admin `start ota`
   command. See [BLE_OTA.md](./BLE_OTA.md).
+- **ESP32 BLE OTA ops and read-only ops queries.** ESP32 repeater and observer
+  builds serve the BLE GATT ops service with NimBLE-Arduino after
+  `start ota ble`, leaving WiFi, MQTT and the update page untouched; TLora V2.1
+  opts out with `DISABLE_BLE_OTA_OPS=1` to fit `min_spiffs`. BLE command 3 and
+  WiFi `POST /ota/query` add read-only `OP_INFO`, `OP_STATUS`, `OP_PING`,
+  `OP_BLOCK_HASH`, `OP_BLOCK_FIND` and `OP_STAGED_HASH` queries under the new
+  `OTA_FEAT_OPS_QUERY` (`0x800`) bit so the app can read block hashes before
+  planning a delta. See [BLE_OTA.md](./BLE_OTA.md) and [OTA.md](./OTA.md).
 - **WiFi OTA ops for ESP32 fork builds.** `start ota` keeps serving the
   ElegantOTA update page and also starts a small HTTP server on port 8080
   that feeds LoRa OTA ops to the same engine. The app prefers that verified
