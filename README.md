@@ -161,10 +161,13 @@ and falls back to the update page otherwise.
 nRF52 repeaters are also supported through `*_repeater_ota` builds: external
 QSPI staging on boards with external flash, and a stripped dual slot on boards
 without it. Boards without a supported slot report the feature unsupported.
-The `ota status`, `ota abort` and `ota rollback` CLI commands are for
-diagnostics.
+`start ota` on these builds serves the same verified op stream over BLE GATT
+instead of the old seed-incompatible DFU service, so a nearby phone can update
+without LoRa airtime; plain non-OTA nRF52 repeaters keep DFU. The `ota status`,
+`ota abort` and `ota rollback` CLI commands are for diagnostics.
 
-→ Full guide: **[OTA.md](./OTA.md)**
+→ Full guide: **[OTA.md](./OTA.md)** and
+**[BLE_OTA.md](./BLE_OTA.md)** for nRF52 BLE updates.
 
 > **Partition change:** the 28 ESP32 repeaters still using `default.csv`, and
 > the other roles on those boards, need a full erase and merged reflash for OTA

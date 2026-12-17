@@ -2,12 +2,21 @@
 #include "NRF52Board.h"
 #include <target.h>
 
-#include <bluefruit.h>
 #include <nrf_soc.h>
 
 #ifdef USE_CC310_HW_CRYPTO
 #include <Adafruit_nRFCrypto.h>
 #endif
+
+// nRF52 seed-installed OTA builds use their own Stage0 slot layout, which the
+// Adafruit DFU service cannot update. They serve BLE OTA ops instead; plain
+// repeaters keep the stock DFU path.
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  #if !defined(DISABLE_BLE_OTA_OPS)
+    bool bleOtaStart(const char* name, char* reply);
+  #endif
+#else
+#include <bluefruit.h>
 
 static BLEDfu bledfu;
 
@@ -22,6 +31,7 @@ static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
 
   MESH_DEBUG_PRINTLN("BLE client disconnected");
 }
+#endif
 
 void NRF52Board::begin() {
   startup_reason = BD_STARTUP_NORMAL;
@@ -483,6 +493,15 @@ bool NRF52Board::getBootloaderVersion(char* out, size_t max_len) {
 }
 
 bool NRF52Board::startOTAUpdate(const char *id, char reply[]) {
+#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
+  (void)id;
+  #if defined(DISABLE_BLE_OTA_OPS)
+  (void)reply;
+  return false;
+  #else
+  return bleOtaStart(ota_name, reply);
+  #endif
+#else
   // Config the peripheral connection with maximum bandwidth
   // more SRAM required by SoftDevice
   // Note: All config***() function must be called before begin()
@@ -529,5 +548,6 @@ bool NRF52Board::startOTAUpdate(const char *id, char reply[]) {
           mac_addr[2], mac_addr[1], mac_addr[0]);
 
   return true;
+#endif
 }
 #endif

@@ -1,22 +1,22 @@
-// WifiOtaOpsPolicy.h — pure, Arduino-free helpers for LoRa OTA ops served
-// over WiFi HTTP. Fork-owned. The app sends one POST per window: a hex field
-// holding a batch of length-prefixed OTA frames, each frame exactly as it
-// would ride in one REQ. This file owns only the wire shape of that batch so
-// the ESP32 adapter stays a thin call into OtaUpdate and the shape is covered
-// by the host suite.
+// OtaOpsPolicy.h: pure, Arduino-free helpers for LoRa OTA ops served over
+// another transport (WiFi HTTP or BLE GATT). Fork-owned. The app sends one
+// window at a time: a batch of length-prefixed OTA frames, each frame exactly
+// as it would ride in one REQ. This file owns the wire shape of that batch so
+// the transport adapters stay thin calls into OtaUpdate and the shape is
+// covered by the host suite.
 
-#ifndef _WIFI_OTA_OPS_POLICY_H
-#define _WIFI_OTA_OPS_POLICY_H
+#ifndef _OTA_OPS_POLICY_H
+#define _OTA_OPS_POLICY_H
 
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-namespace WifiOtaOpsPolicy {
+namespace OtaOpsPolicy {
 
-// Bounds keep one window small enough for the AsyncWebServer task without
-// heap churn. A frame over the wire is under 200 bytes, so a full window
-// stays well under these caps.
+// Bounds keep one window small enough for an adapter task without heap churn.
+// A frame over the wire is under 200 bytes, so a full window stays well under
+// these caps.
 constexpr size_t kMaxOpsHex = 4096;
 constexpr size_t kMaxBatchBytes = 2048;
 constexpr size_t kMaxFramesPerBatch = 16;
@@ -79,6 +79,6 @@ inline size_t encodeFrame(uint8_t* batch, size_t off, const uint8_t* frame,
   return off + 2 + frame_len;
 }
 
-}  // namespace WifiOtaOpsPolicy
+}  // namespace OtaOpsPolicy
 
-#endif  // _WIFI_OTA_OPS_POLICY_H
+#endif  // _OTA_OPS_POLICY_H

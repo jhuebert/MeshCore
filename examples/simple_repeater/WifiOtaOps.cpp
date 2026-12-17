@@ -1,4 +1,4 @@
-// WifiOtaOps.cpp — HTTP adapter for OtaUpdate on ESP32. See WifiOtaOps.h.
+// WifiOtaOps.cpp: HTTP adapter for OtaUpdate on ESP32. See WifiOtaOps.h.
 // The handlers are intentionally thin: text endpoints call the same CLI
 // commands the LoRa path uses, and the ops endpoint hands each decoded frame
 // to onFrame. No image bytes are held past the end of one window.
@@ -14,16 +14,17 @@
 #include <string.h>
 
 #include "CliUtil.h"
+#include "OtaOpsCore.h"
+#include "OtaOpsPolicy.h"
 #include "OtaUpdate.h"
-#include "WifiOtaOpsPolicy.h"
 
 namespace {
 
-using WifiOtaOpsPolicy::kMaxBatchBytes;
-using WifiOtaOpsPolicy::kMaxFramesPerBatch;
-using WifiOtaOpsPolicy::kMaxOpsHex;
+using OtaOpsPolicy::kMaxBatchBytes;
+using OtaOpsPolicy::kMaxOpsHex;
 
-void serviceWatchdogIfDue(uint32_t& last_service) {
+void serviceWatchdogIfDue() {
+  static uint32_t last_service = 0;
   const uint32_t now = millis();
   if ((uint32_t)(now - last_service) < 250u) return;
   otaServiceWatchdog();
@@ -62,76 +63,18 @@ void handleOps(AsyncWebServerRequest* req, OtaUpdate* ota) {
     return;
   }
   size_t batch_len = 0;
-  bool decoded = WifiOtaOpsPolicy::hexDecode(hex.c_str(), hex.length(), batch,
-                                             kMaxBatchBytes, &batch_len);
+  bool decoded = OtaOpsPolicy::hexDecode(hex.c_str(), hex.length(), batch,
+                                         kMaxBatchBytes, &batch_len);
   if (!decoded) {
     delete[] batch;
     req->send(400, "text/plain", "Err - ops field is not hex");
     return;
   }
-  size_t off = 0;
-  size_t count = 0;
-  uint32_t last_service = millis();
-  uint8_t report[OTA_REPORT_MAX];
-  while (off < batch_len) {
-    size_t frame_off = 0;
-    size_t frame_len = 0;
-    size_t next = 0;
-    if (!WifiOtaOpsPolicy::nextFrame(batch, batch_len, off, &frame_off,
-                                     &frame_len, &next)) {
-      delete[] batch;
-      req->send(400, "text/plain", "Err - bad ops framing");
-      return;
-    }
-    if (count >= kMaxFramesPerBatch) {
-      delete[] batch;
-      req->send(400, "text/plain", "Err - too many frames in one window");
-      return;
-    }
-    // No report is returned for stream ops. The ask after the batch reads
-    // the session watermark in one place.
-    (void)ota->onFrame(batch + frame_off, frame_len, report, sizeof(report));
-    off = next;
-    count++;
-    // Keep the AsyncTCP task's watchdog fresh between frames and let the
-    // idle task run during a large window.
-    serviceWatchdogIfDue(last_service);
-  }
+  char body[OTA_OPS_REPLY_MAX];
+  bool ok = OtaOpsCore::processBatch(ota, batch, batch_len, body, sizeof(body),
+                                     serviceWatchdogIfDue);
   delete[] batch;
-  if (count == 0) {
-    req->send(400, "text/plain", "Err - no frames in window");
-    return;
-  }
-  // One ask after the batch yields next_expected for the app's window
-  // repair. An idle or ready node answers nothing, so state stays the
-  // authority and next only mirrors the report when one exists.
-  int next_expected = -1;
-  uint8_t ask[5] = {OTA_MAGIC0, OTA_MAGIC1, OTA_OP_ASK, 0, 0};
-  // CRC over magic and op only. This matches buildOp with no body.
-  {
-    uint16_t crc = 0xFFFF;
-    for (size_t i = 0; i < 3; i++) {
-      crc ^= (uint16_t)ask[i] << 8;
-      for (int b = 0; b < 8; b++) {
-        crc = (crc & 0x8000) != 0 ? (uint16_t)((crc << 1) ^ 0x1021)
-                                  : (uint16_t)(crc << 1);
-      }
-    }
-    ask[3] = (uint8_t)(crc & 0xFF);
-    ask[4] = (uint8_t)((crc >> 8) & 0xFF);
-  }
-  serviceWatchdogIfDue(last_service);
-  size_t rlen = ota->onFrame(ask, 5, report, sizeof(report));
-  if (rlen != 0) {
-    next_expected = WifiOtaOpsPolicy::nextExpectedFromReport(report, rlen);
-  }
-  char status[CLI_REPLY_MAX];
-  ota->formatStatus(status, sizeof(status));
-  // next= line first so a fixed reader finds it without parsing state.
-  // The status line follows for callers that already parse ota status.
-  String body = "next=" + String(next_expected) + "\n";
-  body += status;
-  req->send(200, "text/plain", body);
+  req->send(ok ? 200 : 400, "text/plain", body);
 }
 
 void handleStatus(AsyncWebServerRequest* req, OtaUpdate* ota) {

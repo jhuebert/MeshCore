@@ -131,6 +131,12 @@ the firmware advertises `OTA_FEAT_WIFI_OTA`: it mirrors `ota stage` and
 nearby phone runs the verified pipeline without LoRa airtime. The stock page
 stays as a fallback, and a node without the feature bit behaves as before.
 
+On nRF52 `*_repeater_ota` builds, `start ota` starts a BLE GATT service that
+serves the same op stream over BLE instead of the old DFU service (which cannot
+update a seed-installed Stage0 image). The app sees `OTA_FEAT_BLE_OTA` and can
+run the verified staging, apply and rollback pipeline from a nearby phone.
+Plain non-OTA nRF52 repeaters keep DFU.
+
 ## If something goes wrong
 
 Nothing boots until you confirm. If the new image cannot start its radio on

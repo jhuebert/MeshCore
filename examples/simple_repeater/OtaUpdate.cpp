@@ -1078,6 +1078,9 @@ uint32_t OtaUpdate::features() const {
 #ifdef OTA_HAS_WIFI_OTA
   bits |= OTA_FEAT_WIFI_OTA;
 #endif
+#ifdef OTA_HAS_BLE_OTA
+  bits |= OTA_FEAT_BLE_OTA;
+#endif
 #if OTA_SACK_DEPTH > 0
   bits |= OTA_FEAT_SACK;
 #endif
