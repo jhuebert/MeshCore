@@ -5491,9 +5491,9 @@ TEST_F(FilterTest, InsertRejects) {
   EXPECT_EQ(cli(filter, "insert 1 type=advert"), "Err - range");   // empty list: only 0
   EXPECT_EQ(cli(filter, "insert"), "Err - value");
   EXPECT_EQ(cli(filter, "insert abc type=advert"), "Err - value");
-  EXPECT_EQ(cli(filter, "insert -1 type=advert").substr(0, 5), "Err -");
-  EXPECT_EQ(cli(filter, "insert 0x1 type=advert").substr(0, 5), "Err -");
-  EXPECT_EQ(cli(filter, "insert 99999 type=advert").substr(0, 5), "Err -");
+  EXPECT_EQ(cli(filter, "insert -1 type=advert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert 0x1 type=advert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert 99999 type=advert"), "Err - range");
   EXPECT_EQ(filter.getNumRules(), 0);
 
   expectOk(filter, "add hops=7");
@@ -5581,8 +5581,8 @@ TEST_F(FilterTest, ReplaceRejects) {
   EXPECT_EQ(cli(filter, "replace"), "Err - value");
   EXPECT_EQ(cli(filter, "replace abc type=txt"), "Err - value");
   EXPECT_EQ(cli(filter, "replace 1 type=txt"), "Err - not found");
-  EXPECT_EQ(cli(filter, "replace -1 type=txt").substr(0, 5), "Err -");
-  EXPECT_EQ(cli(filter, "replace 0x1 type=txt").substr(0, 5), "Err -");
+  EXPECT_EQ(cli(filter, "replace -1 type=txt"), "Err - value");
+  EXPECT_EQ(cli(filter, "replace 0x1 type=txt"), "Err - value");
 
   EXPECT_EQ(cli(filter, "replace 0 chan=#leaky type=wat"), "Err - not found");
   EXPECT_EQ(filter.getNumRules(), 1);

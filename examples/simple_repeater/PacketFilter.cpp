@@ -2027,13 +2027,14 @@ static void cliStats(FilterRules& filter, char* reply) {
   }
 }
 
-// Parse a decimal rule index in 0..max_idx. `past_reply` is returned when the
-// number is outside the range; a non-numeric token is always Err - value.
+// Parse a decimal rule index in 0..max_idx. A non-decimal or malformed token
+// is Err - value; a decimal number outside the range returns `past_reply`.
 static bool cliRuleIdxMax(char* arg, int max_idx, int& idx, const char* past_reply, char* reply) {
   if (arg == NULL || arg[0] < '0' || arg[0] > '9') { strcpy(reply, cliErrValue); return false; }
   char* end;
   long v = strtol(arg, &end, 10);   // full token must be consumed ("0x10" is not an index)
-  if (*end != 0 || v < 0 || v > max_idx) { strcpy(reply, past_reply); return false; }
+  if (*end != 0) { strcpy(reply, cliErrValue); return false; }
+  if (v < 0 || v > max_idx) { strcpy(reply, past_reply); return false; }
   idx = (int)v;
   return true;
 }
