@@ -169,10 +169,10 @@ Fixed table sizes:
 ## Credits
 
 The idea and behavioural direction come from Dale Ruane's repeater SpamScorer
-work in PR #41 and PR #54, and from Flackrat's openHop SpamGuard
-(https://github.com/flackrat/openhop-spamguard), which inspired this compact
-clean-room implementation for firmware. The SpamGuard plugin is AGPL-3.0;
-this implementation shares no code with it.
+work in PR #41 and its redesign in PR #54, and from Flackrat's openHop
+SpamGuard (https://github.com/flackrat/openhop-spamguard), which inspired this
+compact clean-room implementation for firmware. The SpamGuard plugin is
+AGPL-3.0; this implementation shares no code with it.
 
 ## Verification
 

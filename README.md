@@ -38,7 +38,9 @@ into the filter subsystem and CLI.
 A small on-device behaviour scorer (`filter spam shadow|drop`, off by default)
 can flag or drop decrypted group-text floods from new names, repeated lines,
 fast resends and hub surges. Learned state is RAM-only (about 3.9 KB of lazily
-allocated heap) and the coefficient weights are fixed at build time. See
+allocated heap) and the coefficient weights are fixed at build time. Inspired
+by Dale Ruane's repeater SpamScorer work in PR #41 and PR #54, and by
+Flackrat's openHop SpamGuard (clean-room implementation, no shared code). See
 [SPAM.md](./SPAM.md).
 
 → Full guide, including the complete predicate reference and CLI commands:
