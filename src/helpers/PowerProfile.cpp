@@ -33,6 +33,7 @@ void powerApplyDefaults(NodePrefs& prefs) {
   prefs.rxps.enabled = 0;
   prefs.rxps.level = RX_POWERSAVING_BALANCED_LEVEL;
   prefs.rxps.preamble = RX_POWERSAVING_PROFILE_PREAMBLE;
+  prefs.radio_fem_rxps = 1;   // gate the FEM LNA while the RXPS radio sleeps
   prefs.cpu_freq_mhz = 0;
 }
 

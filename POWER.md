@@ -132,6 +132,30 @@ remain visible while RXPS is off: the TCXO start-up delay is 1.6 ms
 reports the CAD-busy count. Neither changes the receive/sleep state or the
 on-air protocol.
 
+### FEM LNA bypass: `radio.fem.rxps`
+
+On Heltec boards with a switchable LoRa FEM LNA (Heltec V4 / V4.3, V4 R8 and
+Tracker V2), the FEM's low-noise amplifier keeps drawing current while the MCU
+is in light sleep, even when the RXPS radio is sleeping. With
+`radio.fem.rxps` on (the repeater default), the ESP32-S3's ULP co-processor
+mirrors the SX1262 BUSY line onto the FEM CTX pin for the duration of each
+light sleep, so the LNA is bypassed while the radio sleeps and restored before
+it wakes. The gate only engages when `powersaving` is on, `radio.rxps` is
+armed, the board can control its LNA and the LNA is enabled; otherwise it
+stays inactive and the sleep path is unchanged. Non-ESP32-S3 targets compile a
+no-op stub, and the Heltec T096 is not wired.
+
+| Command | Effect |
+|---|---|
+| `get radio.fem.rxps` | Status: `off`, or `on` with gated-sleep count, or `on, inactive (<reason>)` |
+| `set radio.fem.rxps on` / `off` | Enable / disable the LNA bypass during light sleep |
+
+The setting is stored in `/prefs.json` as `fem_rxps` and survives reboots. The
+ULP program lives in RTC slow memory at the top of the region; if a build's
+RTC memory layout reaches it, the gate disables itself (`RTC memory in use`)
+rather than overwrite live data. Adapted from EasySkyMesh's FEM RXPS work by
+D.Roberts ([PR #38](https://github.com/IoTThinks/MeshCore/pull/38)).
+
 ### CPU frequency: `cpu.freq`
 
 `set cpu.freq <mhz>` caps the CPU clock while the node is awake. Supported
