@@ -49,6 +49,10 @@ static const struct { const char* name; uint8_t type; } FILTER_TYPE_NAMES[] = {
 // here is reset by both.
 void FilterRules::resetToDefaults() {
   clearContentVerdict();   // a reload must never honour a verdict for the old rules
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    rx_rssi_pkt[i] = NULL;
+    rx_rssi_dbm[i] = 0;
+  }
   memset(rules, 0, sizeof(rules));   // unpersisted tail bytes (padding, stats) stay deterministic
   memset(channels, 0, sizeof(channels));
   num_rules = 0;
@@ -57,6 +61,7 @@ void FilterRules::resetToDefaults() {
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
   dead_pair.reset();
+  spam.resetAll();
   budget_aborts = 0;
   air_saved_ms = 0;
   air_evaluated_ms = 0;
@@ -65,6 +70,10 @@ void FilterRules::resetToDefaults() {
 
 FilterRules::FilterRules() {
   resetToDefaults();
+}
+
+uint32_t FilterRules::uptimeSeconds() {
+  return (uint32_t)(uptimeMillis(millis()) / 1000UL);
 }
 
 void FilterRules::begin(FILESYSTEM* fs) {
@@ -94,6 +103,58 @@ void FilterRules::setEnabled(bool on) {
     enabled = on;
     markDirty();
   }
+}
+
+bool FilterRules::needsRssi() const {
+  if (!enabled) return false;
+  for (int i = 0; i < num_rules; i++) {
+    if (rules[i].enabled && rules[i].rssi.flags != 0) return true;
+  }
+  return false;
+}
+
+void FilterRules::noteRxRssi(const mesh::Packet* pkt, float rssi_dbm) {
+  if (pkt == NULL) return;
+  long value = lroundf(rssi_dbm);
+  if (value < -32768) value = -32768;
+  else if (value > 32767) value = 32767;
+  int slot = -1;
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    if (rx_rssi_pkt[i] == pkt) { slot = i; break; }
+    if (slot < 0 && rx_rssi_pkt[i] == NULL) slot = i;
+  }
+  if (slot < 0) slot = 0;   // pool-sized cache: only stale entries can overflow it
+  rx_rssi_pkt[slot] = pkt;
+  rx_rssi_dbm[slot] = (int16_t)value;
+}
+
+void FilterRules::clearRxRssi(const mesh::Packet* pkt) {
+  if (pkt == NULL) return;
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    if (rx_rssi_pkt[i] == pkt) {
+      rx_rssi_pkt[i] = NULL;
+      return;
+    }
+  }
+}
+
+bool FilterRules::lookupRxRssi(const mesh::Packet* pkt, int16_t& out) const {
+  if (pkt == NULL) return false;
+  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
+    if (rx_rssi_pkt[i] == pkt) {
+      out = rx_rssi_dbm[i];
+      return true;
+    }
+  }
+  return false;
+}
+
+bool FilterRules::resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const {
+  if (rssi != FILTER_RSSI_UNSET) return true;
+  int16_t recorded;
+  if (!lookupRxRssi(pkt, recorded)) return false;
+  rssi = recorded;
+  return true;
 }
 
 // Called from the successful end of allowPacketForward(), once every stock
@@ -142,12 +203,18 @@ void FilterRules::resetStats() {
 
 // ---------------------------------------------------------------- rule management
 
+// Fresh rule defaults: zeroed predicates and RAM-only state, enabled drop.
+// Shared by addRule() and the CLI's in-place replace candidate.
+static void initRule(FilterRule& r) {
+  memset(&r, 0, sizeof(FilterRule));
+  r.enabled = true;
+  r.action = FILTER_ACT_DROP;
+}
+
 FilterRule* FilterRules::addRule() {
   if (num_rules >= FILTER_MAX_RULES) return NULL;
   FilterRule* r = &rules[num_rules++];
-  memset(r, 0, sizeof(FilterRule));
-  r->enabled = true;
-  r->action = FILTER_ACT_DROP;
+  initRule(*r);
   markDirty();
   return r;
 }
@@ -412,7 +479,7 @@ static uint16_t ruleTypeMask(const FilterRule* r) {
 
 // Evaluate the packet-level predicates of one rule (shared by both phases).
 static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type,
-                              const RegionEntry* region) {
+                              const RegionEntry* region, int32_t rssi_dbm, bool rssi_known) {
   uint16_t type_all = ruleTypeMask(r);
   if (type_all != 0 && !(type_all & (1 << payload_type))) return false;
 
@@ -436,6 +503,19 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
   if (r->snr.flags != 0 && !intervalMatches(r->snr, (int16_t)lroundf(pkt->getSNR() * 4.0f))) return false;
 
+  if (r->rssi.flags != 0 && (!rssi_known || !intervalMatches(r->rssi, rssi_dbm))) return false;
+
+  if (r->src_count > 0) {               // src= predicate: match the src-hash byte
+    // payload[1] is the src hash only on these types; everywhere else (and on
+    // ANON_REQ, whose payload[1] is the ephemeral pub_key) there is no source
+    // hash to test, so the condition does not match
+    if ((FILTER_TYPE_SRC_MASK & (1u << payload_type)) == 0 || pkt->payload_len < 2) return false;
+    bool hit = false;
+    for (int i = 0; i < r->src_count; i++)
+      if (r->src[i] == pkt->payload[1]) { hit = true; break; }
+    if (!hit) return false;
+  }
+
   if (r->hash_size_mask != 0 &&
       !(r->hash_size_mask & (1 << (pkt->getPathHashSize() - 1)))) return false;
 
@@ -450,7 +530,7 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 }
 
 uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                                 uint32_t est_air_ms) {
+                                 uint32_t est_air_ms, int32_t rssi_dbm) {
   if (!enabled) return FILTER_ACT_ALLOW;
 
   // one hash for this packet, shared by the stash guard and any prob roll below
@@ -478,11 +558,13 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
 
   billEvaluated(est_air_ms);
   uint8_t payload_type = pkt->getPayloadType();
+  int32_t rssi = rssi_dbm;
+  const bool rssi_known = resolveRssi(pkt, rssi);
   uint8_t action = FILTER_ACT_ALLOW;
   for (int i = 0; i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
-    if (!ruleMatchesPacket(r, pkt, payload_type, region)) continue;
+    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
   }
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
@@ -517,7 +599,7 @@ bool FilterRules::regexMatches(const char* pattern, const char* subject) {
 
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
-                                  uint32_t est_air_ms) {
+                                  uint32_t est_air_ms, int32_t rssi_dbm) {
   // A disabled filter or non-group traffic reaches no content scan. That must
   // not carry a verdict over from an earlier sequence in this same receive, so
   // drop any stash before returning rather than leaving it to answer later.
@@ -525,8 +607,9 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (!enabled) return FILTER_ACT_ALLOW;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
   // An empty store can match nothing, so a fresh node does no content work at
-  // all: no parse, no stack buffers, no packet hash for the stash.
-  if (num_rules == 0) return FILTER_ACT_ALLOW;
+  // all unless the spam scorer is active: no parse, no stack buffers, no packet
+  // hash for the stash.
+  if (num_rules == 0 && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -538,21 +621,43 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (parsed) parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
 
   uint8_t verdict = FILTER_ACT_ALLOW;
+  bool rule_decided = false;
   PacketHashCache pkt_hash(pkt);
   // one clock reading for the whole scan, folded into the same 64-bit
   // accumulator checkPacket() reads: a raw millis() reading would compare as a
   // 32-bit wrap and hand out a fresh throttle pass milliseconds after the last
   // one, and both phases stamp the same rule's rate state
   const uint64_t now = uptimeMillis(millis());
+  int32_t rssi = rssi_dbm;
+  const bool rssi_known = resolveRssi(pkt, rssi);
   for (int i = 0; i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled) continue;
-    if (!ruleMatchesPacket(r, pkt, type, region)) continue;
+    if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) continue;
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
     if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
     if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
-    if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) break;   // first match wins
+    if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins
+      rule_decided = true;
+      break;
+    }
+  }
+
+  // Spam scorer: every decrypted group text feeds its history, but it decides
+  // only when no filter rule did. An explicit forward rule wins over it.
+  if (parsed && spam.getMode() != SpamScorer::MODE_OFF) {
+    const uint8_t hops = pkt->getPathHashCount();
+    const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
+    const uint8_t chash = pkt->payload_len > 0 ? pkt->payload[0] : 0;
+    const uint8_t spam_score = spam.evaluate((uint32_t)(now / 1000UL), first_hop, chash,
+                                             has_sender ? sender : "", has_sender ? strlen(sender) : 0,
+                                             has_text ? text : "", has_text ? strlen(text) : 0);
+    if (!rule_decided && spam.shouldDrop(spam_score)) {
+      verdict = FILTER_ACT_DROP;
+      spam.noteDropped();
+      billSaved(est_air_ms);
+    }
   }
 
   // Content drops never reach the forwarding hook; passes are counted in checkPacket().
@@ -665,13 +770,15 @@ static bool validRule(const FilterRule* r) {
   // inverted (lo > hi can never be satisfied)
   const uint8_t iv_bits = FILTER_IV_LO_INC | FILTER_IV_HI_INC | FILTER_IV_LO_ANY |
                           FILTER_IV_HI_ANY | FILTER_IV_SET;
-  const Interval* ivs[3] = { &r->hops, &r->len, &r->snr };
-  for (int i = 0; i < 3; i++) {
+  const Interval* ivs[4] = { &r->hops, &r->len, &r->snr, &r->rssi };
+  for (int i = 0; i < 4; i++) {
     if (ivs[i]->flags & ~iv_bits) return false;
     if (!(ivs[i]->flags & (FILTER_IV_LO_ANY | FILTER_IV_LO_INC)) &&
         !(ivs[i]->flags & (FILTER_IV_HI_ANY | FILTER_IV_HI_INC)) &&
-        (int32_t)ivs[i]->lo > (int32_t)ivs[i]->hi) return false;
+        (int32_t)(int16_t)ivs[i]->lo > (int32_t)(int16_t)ivs[i]->hi) return false;
   }
+
+  if (r->src_count > FILTER_SRC_MAX) return false;
 
   // path: a chain shorter than its slot count, entries no wider than a hash,
   // and an anchor this firmware knows
@@ -916,9 +1023,12 @@ void FilterRules::save(FILESYSTEM* fs) {
 
 // --- unified fork-store codec (see ForkConfig.h) ---
 // Field ids: message 1 enabled, 2 advert hours, 3 channel (repeated),
-// 4 rule (repeated), 5 dead-pair enabled. Channel: 1 name, 2 secret.
+// 4 rule (repeated), 5 dead-pair enabled, 6 spam mode, 7 spam threshold.
+// Channel: 1 name, 2 secret.
 // Rule fields are the FilterRule members flattened in declaration order;
-// RAM-only tail state (hits, airtime, throttle stamps) is never written.
+// the RAM-only tail is written except for its stats (hits, airtime, throttle
+// stamps), so the predicates src and rssi persist here and never in the v7
+// record.
 
 static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
   return out.strf(1, c.name, sizeof(c.name)) &&
@@ -944,7 +1054,10 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
          out.strf(24, r.text, sizeof(r.text)) &&
          out.strf(25, r.regions, sizeof(r.regions)) &&
          out.u8f(26, r.prob) &&
-         out.u16f(27, r.throttle);
+         out.u16f(27, r.throttle) &&
+         out.u8f(28, r.src_count) &&
+         out.bytesf(29, r.src, r.src_count) &&
+         out.u16f(30, r.rssi.lo) && out.u16f(31, r.rssi.hi) && out.u8f(32, r.rssi.flags);
 }
 
 bool FilterRules::forkWrite(ForkWriter& out) {
@@ -957,6 +1070,8 @@ bool FilterRules::forkWrite(ForkWriter& out) {
   for (int i = 0; i < num_rules; i++) {
     if (!out.composite(4, forkWriteRule, rules[i])) return false;
   }
+  if (!out.u8f(6, spam.getMode())) return false;
+  if (!out.u8f(7, spam.getThreshold())) return false;
   return true;
 }
 
@@ -1015,6 +1130,13 @@ static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& inva
       case 25: if (!in.stringValue(len, r.regions, sizeof(r.regions), invalid)) return false; break;
       case 26: if (!in.u8Value(len, r.prob)) return false; break;
       case 27: if (!in.u16Value(len, r.throttle)) return false; break;
+      case 28: if (!in.u8Value(len, r.src_count)) return false; break;
+      case 29:
+        if (!in.bytesValue(len, r.src, sizeof(r.src), invalid)) return false;
+        break;
+      case 30: if (!in.u16Value(len, r.rssi.lo)) return false; break;
+      case 31: if (!in.u16Value(len, r.rssi.hi)) return false; break;
+      case 32: if (!in.u8Value(len, r.rssi.flags)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
@@ -1026,6 +1148,10 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   bool enabledLocal = true;
   uint16_t advertLocal = 0;
   bool deadPairLocal = false;
+  const uint8_t spamModeDefault = SpamScorer::defaultMode();
+  const uint8_t spamThresholdDefault = SpamScorer::defaultThreshold();
+  uint8_t spamModeLocal = spamModeDefault;
+  uint8_t spamThresholdLocal = spamThresholdDefault;
   bool wholeInvalid = false;
   bool badChans = false;
   bool badRules = false;
@@ -1089,6 +1215,18 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         else deadPairLocal = (v != 0);
         break;
       }
+      case 6: {
+        uint8_t v = 0;
+        if (!in.u8Value(len, v)) wholeInvalid = true;
+        else spamModeLocal = v <= SpamScorer::MODE_DROP ? v : spamModeDefault;
+        break;
+      }
+      case 7: {
+        uint8_t v = 0;
+        if (!in.u8Value(len, v)) wholeInvalid = true;
+        else spamThresholdLocal = (v >= 1 && v <= 100) ? v : spamThresholdDefault;
+        break;
+      }
       default:
         if (!in.skip(len)) wholeInvalid = true;
         break;
@@ -1106,6 +1244,8 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     num_channels = nchans;
     num_rules = nrules;
     confineChanMasks(rules, num_rules, num_channels);
+    spam.setMode(spamModeLocal, uptimeSeconds());
+    spam.setThreshold(spamThresholdLocal);
   }
   return true;
 }
@@ -1115,10 +1255,11 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
 // Which scale an Interval's endpoints are written in (FilterRule::snr stores
 // quarter-dB steps in the same int16 pair hops/len use as plain counts).
 enum IvUnit { IV_UNSIGNED,   // hops, len: plain decimal
-              IV_SNR_DB };    // snr: signed dB, snapped to the quarter-dB grid
+              IV_SNR_DB,     // snr: signed dB, snapped to the quarter-dB grid
+              IV_DBM };      // rssi: signed whole dBm, no snapping
 
 // interval value: hops/len = unsigned decimal; snr = signed dB (snapped to the
-// quarter-dB grid, stored as quarter-dB int)
+// quarter-dB grid, stored as quarter-dB int); rssi = signed whole dBm
 static bool parseIvNum(const char* s, IvUnit unit, uint16_t* out) {
   if (unit == IV_SNR_DB) {
     char* end;
@@ -1127,6 +1268,10 @@ static bool parseIvNum(const char* s, IvUnit unit, uint16_t* out) {
     int32_t q = (int32_t)lroundf(f * 4.0f);
     if (q < -32768 || q > 32767) return false;
     *out = (uint16_t)(int16_t)q;
+  } else if (unit == IV_DBM) {
+    long v;
+    if (!parseIntRange(s, -32768, 32767, &v)) return false;
+    *out = (uint16_t)(int16_t)v;
   } else {
     long v;
     if (!parseIntRange(s, 0, 32767, &v)) return false;   // endpoints are compared as int16
@@ -1186,9 +1331,11 @@ static void formatInterval(const Interval& iv, char* dest, size_t sz, IvUnit uni
   char lo[16], hi[16];
   if (iv.flags & FILTER_IV_LO_ANY) strcpy(lo, "*");
   else if (unit == IV_SNR_DB) snprintf(lo, sizeof(lo), "%.2f", (float)(int16_t)iv.lo / 4.0f);
+  else if (unit == IV_DBM) snprintf(lo, sizeof(lo), "%d", (int16_t)iv.lo);
   else snprintf(lo, sizeof(lo), "%u", iv.lo);
   if (iv.flags & FILTER_IV_HI_ANY) strcpy(hi, "*");
   else if (unit == IV_SNR_DB) snprintf(hi, sizeof(hi), "%.2f", (float)(int16_t)iv.hi / 4.0f);
+  else if (unit == IV_DBM) snprintf(hi, sizeof(hi), "%d", (int16_t)iv.hi);
   else snprintf(hi, sizeof(hi), "%u", iv.hi);
   snprintf(dest, sz, "%c%s,%s%c",
            (iv.flags & FILTER_IV_LO_INC) ? '[' : '(',
@@ -1314,6 +1461,34 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     r->chan_flags |= FILTER_CHANFLG_HASH_SET;
     return true;
   }
+  if (strcmp(key, "src") == 0) {
+    // comma list of 2-hex-char src-hash bytes, walked in place like chan=;
+    // decoded into a local list and committed at the end, so a rejected entry
+    // never leaves a half-built one on the rule
+    uint8_t list[FILTER_SRC_MAX];
+    uint8_t count = 0;
+    const char* np = val;
+    while (true) {
+      const char* comma = strchr(np, ',');
+      size_t n = comma ? (size_t)(comma - np) : strlen(np);
+      if (n != 2 || !cliDecodeHex(np, n, &list[count], 1)) {
+        strcpy(reply, cliErrValue);
+        return false;
+      }
+      count++;
+      if (comma == NULL) break;
+      np = comma + 1;
+      if (count >= FILTER_SRC_MAX) {
+        strcpy(reply, cliErrRange);
+        return false;
+      }
+    }
+    // a repeated src= replaces the earlier list rather than accumulating it
+    r->src_count = count;
+    memset(r->src, 0, sizeof(r->src));
+    memcpy(r->src, list, count);
+    return true;
+  }
   if (strcmp(key, "type") == 0) {
     char vals[80];   // room for the whole name list, comma-separated
     if (!cliCopyCommand(vals, sizeof(vals), val)) { strcpy(reply, cliErrValue); return false; }
@@ -1343,10 +1518,16 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     else { strcpy(reply, cliErrValue); return false; }
     return true;
   }
-  if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0) {
-    const bool is_snr = (strcmp(key, "snr") == 0);
-    Interval* iv = is_snr ? &r->snr : (strcmp(key, "hops") == 0 ? &r->hops : &r->len);
-    if (!parseInterval(val, *iv, is_snr ? IV_SNR_DB : IV_UNSIGNED)) {
+  if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0 ||
+      strcmp(key, "rssi") == 0) {
+    const IvUnit unit = strcmp(key, "snr") == 0 ? IV_SNR_DB
+                        : strcmp(key, "rssi") == 0 ? IV_DBM
+                                                   : IV_UNSIGNED;
+    Interval* iv = strcmp(key, "hops") == 0 ? &r->hops
+                   : strcmp(key, "len") == 0 ? &r->len
+                   : strcmp(key, "snr") == 0 ? &r->snr
+                                             : &r->rssi;
+    if (!parseInterval(val, *iv, unit)) {
       strcpy(reply, cliErrValue);
       return false;
     }
@@ -1460,6 +1641,54 @@ static void cliDeadPair(FilterRules& filter, CliCursor& args, char* reply) {
   }
 }
 
+// ---------------------------------------------------------------- spam CLI
+
+static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
+  char* cmd = args.next();
+  CliVerb verb = cliVerbId(cmd);
+  if (cmd == NULL || verb == CLI_VERB_STATUS) {
+    if (!args.noExtra(reply)) return;
+    CliBuf buf(reply, CLI_REPLY_MAX);
+    const char* mode = filter.getSpamMode() == SpamScorer::MODE_DROP ? "drop"
+        : filter.getSpamMode() == SpamScorer::MODE_SHADOW ? "shadow" : "off";
+    buf.add("%s; threshold %u; scored %lu; flagged %lu; dropped %lu",
+            mode, (unsigned)filter.getSpamThreshold(),
+            (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
+            (unsigned long)filter.getSpamDropped());
+    if (filter.getSpamMode() != SpamScorer::MODE_OFF) {
+      uint32_t rem = filter.spamWarmRemaining();
+      if (rem > 0) {
+        uint32_t hours = (rem + 3599UL) / 3600UL;
+        if (hours == 0) hours = 1;
+        buf.add("; warming up %luh", (unsigned long)hours);
+      } else {
+        buf.addStr("; warmed up");
+      }
+    }
+  } else if (verb == CLI_VERB_OFF || strcmp(cmd, "shadow") == 0 || strcmp(cmd, "drop") == 0) {
+    if (!args.noExtra(reply)) return;
+    uint8_t mode = verb == CLI_VERB_OFF ? SpamScorer::MODE_OFF
+        : strcmp(cmd, "drop") == 0 ? SpamScorer::MODE_DROP : SpamScorer::MODE_SHADOW;
+    filter.setSpamMode(mode);
+    cliReplyOk(reply);
+  } else if (strcmp(cmd, "threshold") == 0) {
+    long v;
+    if (!parseIntRange(args.next(), 1, 100, &v)) {
+      strcpy(reply, cliErrRange);
+      return;
+    }
+    if (!args.noExtra(reply)) return;
+    filter.setSpamThreshold((uint8_t)v);
+    cliReplyOk(reply);
+  } else if (verb == CLI_VERB_RESET) {
+    if (!args.noExtra(reply)) return;
+    filter.resetSpamCounters();
+    cliReplyOk(reply);
+  } else {
+    strcpy(reply, cliErrUsage);
+  }
+}
+
 // ---------------------------------------------------------------- CLI commands
 
 static void cliStatus(FilterRules& filter, char* reply) {
@@ -1535,46 +1764,73 @@ static void cliChanDel(FilterRules& filter, CliCursor& args, char* reply) {
   cliReplyOk(reply);
 }
 
-// Undo a rejected `filter add`: the half-built rule plus any channel `chan=`
-// auto-provisioned while parsing. A stored '#' key is not inert: it makes the
-// repeater a decryption candidate for that channel, so it must not outlive a
-// failed add. Auto-provisioned names are appended, so dropping the tail is safe.
-static void rollbackAdd(FilterRules& filter, int idx, int chans_before) {
-  filter.delRule(idx);
+// Undo a refused rule command's auto-provisioned `chan=` channels. A stored
+// '#' key is not inert: it makes the repeater a decryption candidate for that
+// channel, so it must not outlive a failed command. Auto-provisioned names are
+// appended, so dropping the tail is safe.
+static void rollbackChannels(FilterRules& filter, int chans_before) {
   for (int i = filter.getNumChannels(); i > chans_before; i--) filter.delChannel(i - 1);
 }
 
-static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
-  FilterRule* r = filter.addRule();
-  if (r == NULL) { strcpy(reply, cliErrFull); return; }
-  int idx = filter.getNumRules() - 1;
-  int chans_before = filter.getNumChannels();
-
+// Parse and validate the remaining key=value conditions into `r`. A refused
+// command drops the channels its earlier chan= values auto-provisioned.
+static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, CliCursor& args,
+                      char* reply) {
+  const int chans_before = filter.getNumChannels();
   char* tok;
   while ((tok = args.next()) != NULL) {
     char* eq = strchr(tok, '=');
     if (eq == NULL) {
       strcpy(reply, cliErrValue);
-      rollbackAdd(filter, idx, chans_before);
-      return;
+      rollbackChannels(filter, chans_before);
+      return false;
     }
     *eq = 0;
     if (!addRuleParam(filter, r, regions, tok, eq + 1, reply)) {
-      rollbackAdd(filter, idx, chans_before);
-      return;
+      rollbackChannels(filter, chans_before);
+      return false;
     }
   }
   const uint16_t type_all = ruleTypeMask(r);
+  const bool has_content = contentPredicates(r) != FILTER_CONTENT_NONE;
   // sender=/text=/chan= can only ever be decided on decrypted group traffic;
   // a rule narrowed to other payload types would sit deferred forever and
   // never match (the packet-level phase skips content rules). Fire only when
   // the user explicitly named types: an unset type= stays a wildcard.
-  if (contentPredicates(r) != FILTER_CONTENT_NONE && type_all != 0 &&
+  if (has_content && type_all != 0 &&
       !(type_all & (FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) {
     strcpy(reply, cliErrValue);
-    rollbackAdd(filter, idx, chans_before);
-    return;
+    rollbackChannels(filter, chans_before);
+    return false;
   }
+  // src= only matches req/response/msg/path, so it cannot combine with
+  // group-only predicates or a type list naming only other types.
+  if (r->src_count != 0 &&
+      (has_content || (r->chan_flags & FILTER_CHANFLG_HASH_SET) ||
+       (type_all != 0 && !(type_all & FILTER_TYPE_SRC_MASK)))) {
+    strcpy(reply, cliErrValue);
+    rollbackChannels(filter, chans_before);
+    return false;
+  }
+  return true;
+}
+
+// Append and parse a new rule; a refused parse removes the half-added tail.
+static bool parseNewRule(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply,
+                         int& idx) {
+  FilterRule* r = filter.addRule();
+  if (r == NULL) { strcpy(reply, cliErrFull); return false; }
+  idx = filter.getNumRules() - 1;
+  if (!parseRule(filter, r, regions, args, reply)) {
+    filter.delRule(idx);
+    return false;
+  }
+  return true;
+}
+
+static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  int idx;
+  if (!parseNewRule(filter, regions, args, reply, idx)) return;
   cliReplyOk(reply);
 }
 
@@ -1663,6 +1919,17 @@ static void formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
   if (r->chan_flags & FILTER_CHANFLG_HASH_SET) {
     buf.add(" chanhash=%02X", r->chan_hash);
   }
+  if (r->src_count) {
+    buf.addStr(" src=");
+    for (int i = 0; i < r->src_count; i++) {
+      if (i) buf.addStr(",");
+      buf.add("%02X", r->src[i]);
+    }
+  }
+  if (r->rssi.flags) {
+    formatInterval(r->rssi, ivs, sizeof(ivs), IV_DBM);
+    buf.add(" rssi=%s", ivs);
+  }
   if (r->regions[0]) formatStringField(buf, "region", r->regions);
   if (r->sender[0]) formatStringField(buf, "sender", r->sender);
   if (r->text[0]) formatStringField(buf, "text", r->text);
@@ -1735,14 +2002,38 @@ static void cliStats(FilterRules& filter, char* reply) {
   }
 }
 
-static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
+// Parse a decimal rule index in 0..max_idx. A token with non-digits is
+// Err - value; a decimal number outside the range returns `past_reply`.
+static bool cliRuleIdxMax(char* arg, int max_idx, int& idx, const char* past_reply, char* reply) {
   long v;
-  if (!parseIntRange(arg, 0, filter.getNumRules() - 1, &v)) {
-    strcpy(reply, (arg != NULL && arg[0] >= '0' && arg[0] <= '9') ? cliErrNotFound : cliErrValue);
-    return false;
-  }
+  if (!allDigits(arg)) { strcpy(reply, cliErrValue); return false; }
+  if (!parseIntRange(arg, 0, max_idx, &v)) { strcpy(reply, past_reply); return false; }
   idx = (int)v;
   return true;
+}
+
+static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
+  return cliRuleIdxMax(arg, filter.getNumRules() - 1, idx, cliErrNotFound, reply);
+}
+
+static void cliInsert(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  int idx;
+  if (!cliRuleIdxMax(args.next(), filter.getNumRules(), idx, cliErrRange, reply)) return;
+  int at;
+  if (!parseNewRule(filter, regions, args, reply, at)) return;
+  filter.moveRule(at, idx);   // append then move: existing rules keep their state
+  cliReplyOk(reply);
+}
+
+static void cliReplace(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  int idx;
+  if (!cliRuleIdx(filter, args.next(), idx, reply)) return;
+  FilterRule candidate;
+  initRule(candidate);
+  if (!parseRule(filter, &candidate, regions, args, reply)) return;
+  *filter.getRule(idx) = candidate;
+  filter.markDirty();
+  cliReplyOk(reply);
 }
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
@@ -1799,6 +2090,10 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     }
   } else if (verb == CLI_VERB_ADD) {
     cliAdd(filter, regions, args, reply);
+  } else if (strcmp(cmd, "insert") == 0) {
+    cliInsert(filter, regions, args, reply);
+  } else if (strcmp(cmd, "replace") == 0) {
+    cliReplace(filter, regions, args, reply);
   } else if (verb == CLI_VERB_LIST) {
     char* tok = args.next();
     int start = 0;
@@ -1883,6 +2178,8 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     }
   } else if (strcmp(cmd, "deadpair") == 0) {
     cliDeadPair(filter, args, reply);
+  } else if (strcmp(cmd, "spam") == 0) {
+    cliSpam(filter, args, reply);
   } else {
     strcpy(reply, cliErrUsage);
   }

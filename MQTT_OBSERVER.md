@@ -136,7 +136,10 @@ get wifi.status                 # wifi connected ip:192.0.2.10 rssi:-58
 and do not paste the output anywhere.
 
 `none` keeps the radio fully awake (best for an observer that streams); `min`
-and `max` trade latency for power. The observer manages Wi-Fi and reconnects
+and `max` trade latency for power. While BLE OTA has initialized the Bluetooth
+controller, a configured `none` is applied as `min` for the rest of that boot,
+because ESP-IDF coexistence refuses to enable Bluetooth with WiFi modem sleep
+off; the stored setting is unchanged. The observer manages Wi-Fi and reconnects
 automatically. Do not run two things that fight over the Wi-Fi interface.
 
 `start ota` serves the update page on the node's own address
@@ -149,6 +152,12 @@ Wi-Fi off, and `get wifi.status` shows the address while it is up. Without
 credentials, or when the station does not associate, the command falls back to
 the usual hotspot. Note that `start ota` waits for that association, so the
 loop is busy for a few seconds while it runs.
+
+`start ota ble` serves the BLE OTA GATT service instead without touching the
+WiFi station, broker slots or update page, so the observer keeps reporting
+while a nearby phone updates it over Bluetooth. BLE and WiFi share the radio:
+coexistence works with lower throughput, and the observer heap must be able to
+hold the BLE stack. See [BLE_OTA.md](./BLE_OTA.md).
 
 The observer gets UTC from NTP before it connects anywhere. The default server
 is `pool.ntp.org` with `time.google.com` and `time.cloudflare.com` as fallbacks;

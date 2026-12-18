@@ -58,9 +58,10 @@ These rules apply to every change, including documentation-only changes.
   boot-breaking constraint the host suites cannot see; see *Verification*.
 - **Guide durability.** This guide holds durable rules and pointers, not
   volatile state: no test counts, current coverage figures, version or date
-  stamps, churn statistics, growing suite or target inventories, or planned
-  work. Point to the file that owns the current value. Keep a numeric constant
-  only when it encodes a frozen contract, and name its authoritative source.
+  stamps, churn statistics, growing suite or target inventories (except the
+  short measured limiting-target list in *Verification*), or planned work. Point
+  to the file that owns the current value. Keep a numeric constant only when it
+  encodes a frozen contract, and name its authoritative source.
 - **Honesty about validation.** Do not claim hardware or on-air validation
   unless it was actually run. State what was bench-verified and what remains
   empirical.
@@ -386,6 +387,22 @@ These are accepted residuals, recorded so nobody re-flags them:
   or the feature cannot reconstruct it. Every persisted field is a
   compatibility and flash-wear commitment; do not add one for convenience.
   Document the reason where the format is defined.
+- Fork-store config (`ForkConfig.h`, `/fork_cfg`) is per-field and append-only.
+  Adding an option there means a new unused field id in the feature's message,
+  one write line and one read case in its codec, and a reset default for when
+  the field is absent. Old firmware skips the unknown field; new firmware
+  reading an old file takes the default. No version bump and no migration
+  code. `ForkConfig.h` owns the id allocation rules and the decoder tolerance
+  contract; follow it, do not restate it here. A new top-level feature
+  registers one codec (`addFeature`; `BatteryGate` is the smallest template)
+  and needs no changes to the container or save code; a core feature still
+  adds its id and wiring where it is constructed.
+- The filter's legacy `/filter_cfg` record (the v3 to v7 load path) stays
+  frozen: its persisted payload ends where the RAM-only tail begins, which is
+  never written, and `PacketFilter.h` owns the layout, sizes and `static_assert`
+  tripwire. New persisted filter options go in the ForkConfig rule codec as a
+  new field id; changing the legacy record itself still needs a version bump
+  and a migration step in `load()`.
 - **Fork CLI commands and replies are not compatibility contracts.** Command
   syntax and reply text owned by the fork may change to save flash or commonize
   handling. Keep index semantics (0-based, shifting on delete), the filter rule
@@ -632,6 +649,29 @@ where an upstream sync is most likely to conflict. Resolutions are mechanical:
   large local arrays. The stack gate in `scripts/local-release-build.sh` fails
   any release target whose `src/`/`examples/` code holds a frame at or above
   its threshold; keep new frames well under it.
+- **Every change checks the limiting release targets.** Every PR or change
+  summary must state the impact on the current limiting nodes: firmware size
+  for the nRF52 dual-slot OTA builds (the 0x60000 app region in
+  `boards/nrf52840_s140_v6_ota.ld` and `boards/nrf52840_s140_v7_ota.ld`;
+  `heltec_rc52_without_display_repeater_ota`,
+  `heltec_rc52_repeater_ota` and `Heltec_t096_repeater_ota` run closest),
+  firmware size for the `LilyGo_TLora_V2_1_1_6` repeater builds against the
+  ESP32 `min_spiffs` app slot (`0x1E0000`, selected in
+  `variants/lilygo_tlora_v2_1/platformio.ini`;
+  `LilyGo_TLora_V2_1_1_6_repeater_bridge_espnow` is tightest), and static RAM
+  for the classic ESP32 Tbeam observer builds
+  (`Tbeam_SX1262_repeater_observer` and
+  `Tbeam_SX1276_repeater_observer`, `dram0.data` plus `dram0.bss` against
+  `dram0_0_seg` in the link map). Classic ESP32 BLE OTA builds also sit close
+  to the `iram0_0_seg` cap (`Tbeam_SX1262_repeater` and
+  `Tbeam_SX1276_repeater` are tightest), so report IRAM headroom when touching
+  classic ESP32 BLE or IRAM-placed code. This short list is the measured
+  limiting set, not a full target inventory; the release target set lives in
+  the build script. For firmware changes, build each affected limiting target
+  with the change (`pio run -e ...`) and compare with the base commit, then
+  report its flash and static RAM delta and remaining headroom; a docs-only
+  change states that firmware impact is nil. A change that pushes a target past
+  its cap, or consumes headroom without an explicit decision, is not done.
 - Run the feature suites, then the full host-env run, then re-read the diff and
   confirm every touched line is required. The exact commands and environment
   names live in `build.sh`; do not duplicate them here.

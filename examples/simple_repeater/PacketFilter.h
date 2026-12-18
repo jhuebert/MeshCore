@@ -34,12 +34,14 @@
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
 #include "DeadPairFilter.h"
+#include "SpamScorer.h"
 
 // actions
 #define FILTER_ACT_ALLOW     0
 #define FILTER_ACT_DROP      1
 #define FILTER_ACT_FORWARD   2   // value 2 = the old logonly byte; configs
                                  // load identically across the rename
+#define FILTER_RSSI_UNSET (-32769)   // outside int16: use captured RSSI
 
 // payload-type mask bits (indexed by mesh::Packet payload type, 4 bits).
 // All types a rule can name, low byte first: the filter sees every packet the
@@ -65,6 +67,9 @@
                               FILTER_TYPE_GRP_DATA | FILTER_TYPE_ANON_REQ | FILTER_TYPE_PATH | \
                               FILTER_TYPE_TRACE | FILTER_TYPE_MULTIPART | FILTER_TYPE_CONTROL | \
                               FILTER_TYPE_RAW)
+// Packet types whose payload[1] is a source hash byte (src=).
+#define FILTER_TYPE_SRC_MASK (FILTER_TYPE_REQ | FILTER_TYPE_RESPONSE | FILTER_TYPE_TXT_MSG | \
+                              FILTER_TYPE_PATH)
 
 // route_mask bits
 #define FILTER_ROUTE_FLOOD   0x01
@@ -79,7 +84,7 @@
 #define FILTER_CHANFLG_MASK_SET   0x01
 #define FILTER_CHANFLG_HASH_SET   0x02
 
-// Interval flags: shared numeric-predicate form (hops, len, snr)
+// Interval flags: shared numeric-predicate form (hops, len, snr, rssi)
 #define FILTER_IV_LO_INC  0x01   // lo endpoint inclusive
 #define FILTER_IV_HI_INC  0x02   // hi endpoint inclusive
 #define FILTER_IV_LO_ANY  0x04   // lo unbounded (*)
@@ -103,7 +108,7 @@ struct FilterChannel {                  // keyed channel store
 };
 
 struct Interval {
-  uint16_t lo, hi;       // predicate-specific units (hops, bytes, quarter-dB)
+  uint16_t lo, hi;       // predicate-specific units (hops, bytes, quarter-dB, dBm)
   uint8_t  flags;        // FILTER_IV_* bits; 0 = unset
 };
 
@@ -156,6 +161,12 @@ struct FilterRule {
                             // repeater's 64-bit monotonic clock (never persisted)
   uint32_t throttle_pass;    // within-budget passes (slipped past the rule)
   bool     throttle_seen;    // a pass has been stamped (first match = free pass)
+  // src/rssi: packet-level predicates, but the frozen v7 record ended at
+  // `hits`, so they live in the RAM-only tail and ride the fork-store codec
+  // (ids 28-32), never the on-disk record
+  uint8_t  src_count;        // entries in src[] (0 = unset); FILTER_SRC_MAX max
+  uint8_t  src[FILTER_SRC_MAX]; // source-hash bytes matched against payload[1]
+  Interval rssi;             // received signal, plain dBm endpoints (int16)
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -229,6 +240,7 @@ class FilterRules {
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
   DeadPairFilter dead_pair;    // unanswered flood-request pair backoff (RAM-only)
+  SpamScorer spam;             // behaviour-based group-text flood scorer (RAM-only heap state)
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
   // 1 s, so a repeater left up long enough would spuriously rate-limit a rule or
@@ -243,6 +255,11 @@ class FilterRules {
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
     uint8_t verdict;          // FILTER_ACT_* (allow included)
   } content_verdict;
+  // Receive-time RSSI keyed by packet pointer. A delayed flood packet can be
+  // processed long after the radio read another packet, so rssi= must use the
+  // value captured when this packet arrived. NULL pkt = empty slot.
+  const mesh::Packet* rx_rssi_pkt[FILTER_RSSI_SLOTS];
+  int16_t rx_rssi_dbm[FILTER_RSSI_SLOTS];
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
@@ -271,6 +288,15 @@ public:
   bool isEnabled() const { return enabled; }
   void setEnabled(bool on);
 
+  // True when an enabled rule carries rssi=. MyMesh gates its receive-time
+  // radio read on this so no extra radio access runs without an rssi= rule.
+  bool needsRssi() const;
+  // Record the received signal for this exact packet at receive time; rounded
+  // to whole dBm and clamped to the int16 endpoint range. RAM-only.
+  void noteRxRssi(const mesh::Packet* pkt, float rssi_dbm);
+  // Drop the recorded signal once the receive bracket for `pkt` ends.
+  void clearRxRssi(const mesh::Packet* pkt);
+
   // rule management
   int getNumRules() const { return num_rules; }
   FilterRule* getRule(int idx) { return &rules[idx]; }
@@ -293,15 +319,19 @@ public:
 
   // For a packet whose verdict was stashed by checkContent() (same buffer and
   // content hash): return that verdict without rescanning. Otherwise
-  // match packet-level predicates (type/route/region/hops/len/snr/chanhash/
-  // path/hashsize; content rules are skipped) and apply the advert rate
-  // limiter — it runs unless the verdict is DROP, so it still applies after a
-  // forward verdict. `region` is the region the packet arrived in (NULL =
-  // direct-routed or unknown transport code). `est_air_ms` is the estimated
-  // time-on-air of retransmitting the packet (ms), billed to airtime telemetry
-  // on DROP decisions (0 = unknown: nothing billed). Returns FILTER_ACT_*.
+  // match packet-level predicates (type/route/region/hops/len/snr/rssi/
+  // src/chanhash/path/hashsize; content rules are skipped) and apply the
+  // advert rate limiter, which runs unless the verdict is DROP, so it still
+  // applies after a forward verdict. `region` is the region the packet
+  // arrived in (NULL = direct-routed or unknown transport code).
+  // `est_air_ms` is the estimated time-on-air of retransmitting the packet
+  // (ms), billed to airtime telemetry on DROP decisions (0 = unknown: nothing
+  // billed). `rssi_dbm` is the received signal in dBm for rssi= matching;
+  // pass FILTER_RSSI_UNSET (default) to use the value noteRxRssi() recorded
+  // for this packet, or an explicit value for tests. With no value available,
+  // an rssi= condition does not match. Returns FILTER_ACT_*.
   uint8_t checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                      uint32_t est_air_ms = 0);
+                      uint32_t est_air_ms = 0, int32_t rssi_dbm = FILTER_RSSI_UNSET);
 
   // Commit a forwarding decision that actually succeeded: starts an advert's
   // rate-limit window. Called from the end of allowPacketForward(), never from
@@ -313,10 +343,10 @@ public:
   // sender / text), in listed order; first enabled match decides (first match
   // wins) and its verdict — allow, forward or drop — is stashed for
   // checkPacket(). Caller drops the packet if this returns FILTER_ACT_DROP.
-  // `est_air_ms`: see checkPacket().
+  // `est_air_ms`: see checkPacket(). `rssi_dbm`: see checkPacket().
   uint8_t checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                        const uint8_t* data, size_t len, const RegionEntry* region,
-                       uint32_t est_air_ms = 0);
+                       uint32_t est_air_ms = 0, int32_t rssi_dbm = FILTER_RSSI_UNSET);
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
@@ -327,6 +357,21 @@ public:
   bool isDeadPairEnabled() const { return dead_pair.isEnabled(); }
   void setDeadPairEnabled(bool on);
   bool deadPairActive() const { return enabled && dead_pair.isEnabled(); }
+
+  // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
+  SpamScorer& spamScorer() { return spam; }
+  uint8_t getSpamMode() const { return spam.getMode(); }
+  void setSpamMode(uint8_t m) {
+    spam.setMode(m, uptimeSeconds());
+    markDirty();
+  }
+  uint8_t getSpamThreshold() const { return spam.getThreshold(); }
+  void setSpamThreshold(uint8_t t) { spam.setThreshold(t); markDirty(); }
+  uint32_t getSpamScored() const { return spam.getScored(); }
+  uint32_t getSpamFlagged() const { return spam.getFlagged(); }
+  uint32_t getSpamDropped() const { return spam.getDropped(); }
+  void resetSpamCounters() { spam.resetCounters(); }
+  uint32_t spamWarmRemaining() { return spam.warmRemainingSeconds(uptimeSeconds()); }
   bool checkDeadPairRequest(const mesh::Packet* pkt, uint32_t now_millis, uint8_t self_hash,
                             uint32_t est_air_ms = 0);
   void noteDeadPairReply(const mesh::Packet* pkt, uint32_t now_millis);
@@ -367,6 +412,7 @@ public:
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
+  uint32_t uptimeSeconds();
   // Airtime telemetry, both RAM-only. `billEvaluated` counts a packet that was
   // looked at exactly once per packet — checkPacket() bills every packet it
   // scans, except one checkContent() already dropped and billed there.
@@ -375,6 +421,8 @@ private:
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
+  bool lookupRxRssi(const mesh::Packet* pkt, int16_t& out) const;
+  bool resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const;
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill
   // the saved airtime, and store its action in `out`. Returns false when a

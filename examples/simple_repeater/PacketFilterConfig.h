@@ -74,6 +74,19 @@ static_assert(FILTER_ADVERT_HASHES >= 1, "advert limiter needs at least one hash
   #define FILTER_PATH_HASH_SLOTS 4     // path chain hashes per rule (4 B each)
 #endif
 
+#ifndef FILTER_SRC_MAX
+  #define FILTER_SRC_MAX 4             // src= hash entries per rule (1 B each)
+#endif
+static_assert(FILTER_SRC_MAX >= 1 && FILTER_SRC_MAX <= 255,
+              "src list must fit its uint8 count");
+
+// Per-packet receive RSSI cache slots (RAM-only). The simple_repeater pool has
+// 32 packets, so 32 slots can hold every packet waiting in the inbound queue.
+#ifndef FILTER_RSSI_SLOTS
+  #define FILTER_RSSI_SLOTS 32
+#endif
+static_assert(FILTER_RSSI_SLOTS >= 1, "RSSI cache needs at least one slot");
+
 // Dead-pair backoff: unanswered flood REQ / ANON_REQ pair tracking. All state
 // is RAM-only and the thresholds are fixed constants, matching ZephCore's
 // dead-pair filter. Tunables live here so they can become config fields later

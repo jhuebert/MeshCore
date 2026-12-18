@@ -984,6 +984,14 @@ TEST(MQTTObserverQueuePolicy, RetryScheduleStaysWithinJitterWindow) {
   EXPECT_EQ(retryDecision(false, kMaxQos0RetryAttempts, 1000).action, RetryAction::Drop);
 }
 
+TEST(MQTTObserverPowerPolicy, ClampsNoneOnlyWhileBleIsActive) {
+  using namespace MQTTObserverPowerPolicy;
+  EXPECT_EQ(effectiveWifiPowerSave(1, false), 1);
+  EXPECT_EQ(effectiveWifiPowerSave(1, true), 0);
+  EXPECT_EQ(effectiveWifiPowerSave(0, true), 0);
+  EXPECT_EQ(effectiveWifiPowerSave(2, true), 2);
+}
+
 TEST(MQTTObserverOtaStationPolicy, ArmsOnlyForStartOtaWithCredentialsAndNoLink) {
   using namespace MQTTObserverOtaStationPolicy;
   EXPECT_TRUE(isOtaCommand("start ota"));

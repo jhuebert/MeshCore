@@ -10,6 +10,34 @@
   `OK` without echoing values that status commands report. OTA status, wire
   reports and observer MQTT schemas are unchanged. See FILTER.md, FLEET.md,
   HAM.md, MQTT_OBSERVER.md, POWER.md and RADIO2.md.
+- **Behaviour-based group-text spam scorer (`filter spam`).** A compact
+  SpamGuard-lite scorer watches decrypted Public and #hashtag traffic for
+  rotating sender names, repeated lines and campaigns, fast resends, hub
+  new-name surges and sender rate floods. It can count flags in `shadow` mode
+  or drop in `drop` mode, is off by default, runs after manual rules so an
+  explicit `action=forward` always wins, and keeps learned state in a 4,048 B
+  lazily allocated heap object (mode and threshold persist in `/fork_cfg`).
+  A 6-hour or 128-name warm-up starts at boot (or when enabled) and never
+  drops while warming. Inspired by Dale Ruane's repeater SpamScorer work
+  (PR #41 and PR #54) and Flackrat's openHop SpamGuard, reimplemented
+  clean-room. See [SPAM.md](./SPAM.md).
+- **Filter rules can be inserted at a position and overwritten in place.**
+  `filter insert <idx> <cond>=<val> ...` adds a rule at index `<idx>`, shifting
+  later rules up with their counters and rate state. `filter replace <idx>
+  <cond>=<val> ...` overwrites an existing rule at the same index with a fresh
+  enabled rule and works even when the store is full. A refused insert or
+  replace leaves the rule list and channel store untouched. See
+  [FILTER.md](./FILTER.md).
+- **Filter rules can match source hash and received signal level.** `src=`
+  matches up to 4 source-hash bytes (2 hex digits each) on `req`, `response`,
+  `msg` and `path` packets; other packet types (including `anonreq`, whose
+  second payload byte is an ephemeral key) do not match it. `rssi=` is a plain
+  signed whole-dBm interval (`rssi=-80`, `rssi=[*,-100]`) using the same
+  bracket syntax as `snr=` without the quarter-dB steps. The radio reading is
+  rounded to whole dBm and captured per packet at receive time, so delayed
+  flood processing still sees the signal level of the packet that arrived.
+  Both fields persist in `/fork_cfg` with the rest of the rule. See
+  [FILTER.md](./FILTER.md).
 - **Dead-pair backoff for flood requests (`filter deadpair`).** A pair of
   requester and target whose flood `REQ` or `ANON_REQ` requests never get a
   reply is marked dead after 8 unanswered requests spanning at least 2 hours;
@@ -29,6 +57,23 @@
   now reads quorum over capacity (`22/33`), a deliberate breaking change for
   anyone parsing the old order. See [MESHCLOCK.md](./MESHCLOCK.md).
 - **One unified fork config file.** Filter rules and channels, battery thresholds, fleet channel/tags, bot config, mesh clock knobs, radio2 settings, ham settings and MQTT observer settings now persist together in `/fork_cfg` as individually identified fields, instead of eight per-feature files. Existing per-feature files are migrated automatically on first boot and then removed. Adding a field later needs no file migration: unknown fields are skipped by length, so newer files still load on older unified firmware. Power settings (`cpu.freq`, `radio.rxps`) remain in `/prefs.json` for now.
+- **BLE OTA ops for nRF52 repeater_ota builds.** `start ota` serves the LoRa
+  OTA op stream over a BLE GATT service instead of the seed-incompatible DFU
+  service, so the app can run the same verified staging, apply and rollback
+  pipeline without LoRa airtime. Plain non-OTA repeaters keep DFU. Stops on
+  abort, apply or a 120 s idle timeout; armed only by the admin `start ota`
+  command. See [BLE_OTA.md](./BLE_OTA.md).
+- **ESP32 BLE OTA ops and read-only ops queries.** ESP32 repeater and observer
+  builds serve the BLE GATT ops service with NimBLE-Arduino after
+  `start ota ble`, leaving WiFi, MQTT and the update page untouched; TLora V2.1
+  opts out with `DISABLE_BLE_OTA_OPS=1` to fit `min_spiffs`, and the Tbeam
+  SX1262 and SX1276 observer builds opt out because NimBLE plus the MQTT
+  observer stack overflows classic ESP32 static DRAM (they keep WiFi OTA and
+  observer downloads). BLE command 3 and
+  WiFi `POST /ota/query` add read-only `OP_INFO`, `OP_STATUS`, `OP_PING`,
+  `OP_BLOCK_HASH`, `OP_BLOCK_FIND` and `OP_STAGED_HASH` queries under the new
+  `OTA_FEAT_OPS_QUERY` (`0x800`) bit so the app can read block hashes before
+  planning a delta. See [BLE_OTA.md](./BLE_OTA.md) and [OTA.md](./OTA.md).
 - **WiFi OTA ops for ESP32 fork builds.** `start ota` keeps serving the
   ElegantOTA update page and also starts a small HTTP server on port 8080
   that feeds LoRa OTA ops to the same engine. The app prefers that verified

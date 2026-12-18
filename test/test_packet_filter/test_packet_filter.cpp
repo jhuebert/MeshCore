@@ -665,6 +665,176 @@ TEST_F(FilterTest, SnrRangeWithOpenEnds) {
   EXPECT_EQ(filter.checkPacket(&edge, 0, nullptr), FILTER_ACT_ALLOW);
 }
 
+// ---------------------------------------------------------------- src=
+
+TEST_F(FilterTest, SrcPredicateMatchesApplicableTypes) {
+  expectOk(filter, "add src=A7,11");
+  auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+  req.payload[1] = 0xA7;
+  auto resp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_RESPONSE);
+  resp.payload[1] = 0x11;
+  auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  txt.payload[1] = 0xA7;
+  auto path = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_PATH);
+  path.payload[1] = 0x11;
+  auto miss = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  miss.payload[1] = 0x22;
+  EXPECT_EQ(filter.checkPacket(&req, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&resp, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&txt, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&path, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&miss, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, SrcPredicateRequiresApplicableType) {
+  expectOk(filter, "add src=A7");
+  // ANON_REQ payload[1] is the ephemeral pub_key, not a src hash: a matching
+  // byte there must not satisfy src=, and every other type without a source
+  // hash byte must also leave the condition unmet
+  const uint8_t other_types[] = {
+    PAYLOAD_TYPE_ACK,      PAYLOAD_TYPE_ADVERT,    PAYLOAD_TYPE_GRP_TXT,
+    PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_ANON_REQ,  PAYLOAD_TYPE_TRACE,
+    PAYLOAD_TYPE_MULTIPART, PAYLOAD_TYPE_CONTROL,  PAYLOAD_TYPE_RAW_CUSTOM,
+  };
+  for (uint8_t type : other_types) {
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, type);
+    pkt.payload[1] = 0xA7;
+    EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW) << "type " << (int)type;
+  }
+}
+
+TEST_F(FilterTest, SrcPredicateShortPayloadDoesNotMatch) {
+  expectOk(filter, "add src=A7");
+  // an applicable type too short to carry a src hash leaves the condition
+  // unmet, so the rule does not match and the packet is allowed
+  auto short_txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 1);
+  EXPECT_EQ(filter.checkPacket(&short_txt, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
+// ---------------------------------------------------------------- rssi=
+
+TEST_F(FilterTest, RssiPredicateExact) {
+  expectOk(filter, "add rssi=-50");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -50), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -49), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -51), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, RssiRangeWithOpenEnds) {
+  expectOk(filter, "add rssi=[*,-70]");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -70), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -80), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -69), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, RssiGatesContentRules) {
+  auto payload = makeGroupText("Alice", "hello world");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  expectOk(filter, "add text=hello rssi=[*,-70]");
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr, 0, -70),
+            FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr, 0, -69),
+            FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, RssiSpanningZero) {
+  expectOk(filter, "add rssi=(-80,0)");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -80), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, -40), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr, 0, 0), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getRule(0)->rssi.flags, FILTER_IV_SET);
+}
+
+TEST_F(FilterTest, RssiUsesPerPacketReceiveReading) {
+  EXPECT_FALSE(filter.needsRssi());
+  expectOk(filter, "add rssi=[-75,-55]");
+  EXPECT_TRUE(filter.needsRssi());
+  auto a = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  auto b = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  // no captured reading for either packet yet: rssi= does not match
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_ALLOW);
+  filter.noteRxRssi(&a, -65.0f);
+  filter.noteRxRssi(&b, -40.0f);
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&b, 0, nullptr), FILTER_ACT_ALLOW);
+  // an explicit value overrides the captured reading
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr, 0, -40), FILTER_ACT_ALLOW);
+  // clearing the receive-bracket record makes the packet unknown again
+  filter.clearRxRssi(&a);
+  EXPECT_EQ(filter.checkPacket(&a, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, RssiContentUsesRecordedReading) {
+  auto payload = makeGroupText("Alice", "hello world");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  expectOk(filter, "add text=hello rssi=[*,-70]");
+  filter.noteRxRssi(&pkt, -75.0f);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_DROP);
+  filter.noteRxRssi(&pkt, -60.0f);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_ALLOW);
+  filter.clearRxRssi(&pkt);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, RssiRoundsRadioReading) {
+  expectOk(filter, "add rssi=-71");
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  filter.noteRxRssi(&pkt, -70.6f);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_DROP);
+  filter.noteRxRssi(&pkt, -70.4f);
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, SrcRssiCliEchoAndFieldOrder) {
+  expectOk(filter, "add region=TestNorth rssi=-40 src=a7");
+  std::string got = cli(filter, "get 0");
+  // hex is echoed uppercase; a bare value is an exact [v,v] interval
+  size_t p_src = got.find(" src=A7");
+  size_t p_rssi = got.find(" rssi=[-40,-40]");
+  size_t p_reg = got.find(" region=TestNorth");
+  ASSERT_NE(p_src, std::string::npos) << got;
+  ASSERT_NE(p_rssi, std::string::npos) << got;
+  ASSERT_NE(p_reg, std::string::npos) << got;
+  EXPECT_LT(p_src, p_rssi);
+  EXPECT_LT(p_rssi, p_reg);
+
+  // chanhash= cannot combine with src=, so it has its own placeholder rule
+  expectOk(filter, "add chanhash=AA region=TestNorth");
+  std::string chan = cli(filter, "get 1");
+  size_t p_chan = chan.find(" chanhash=AA");
+  size_t p_reg2 = chan.find(" region=TestNorth");
+  ASSERT_NE(p_chan, std::string::npos) << chan;
+  ASSERT_NE(p_reg2, std::string::npos) << chan;
+  EXPECT_LT(p_chan, p_reg2);
+
+  // unset: neither token appears on the rule
+  expectOk(filter, "add type=txt");
+  std::string plain = cli(filter, "get 2");
+  EXPECT_EQ(plain.find(" src="), std::string::npos);
+  EXPECT_EQ(plain.find(" rssi="), std::string::npos);
+}
+
+TEST_F(FilterTest, SrcRepeatedReplacesEarlierList) {
+  expectOk(filter, "add src=a7,11 src=22");
+  const FilterRule* r = filter.getRule(0);
+  ASSERT_EQ(r->src_count, 1u);
+  EXPECT_EQ(r->src[0], 0x22);
+  EXPECT_EQ(r->src[1], 0);   // no stale byte from the replaced list
+}
+
 // ---------------------------------------------------------------- hsize=
 
 TEST_F(FilterTest, HashSizePredicate) {
@@ -4004,6 +4174,21 @@ TEST_F(FilterTest, ContentGuardRejectsTypesThatNeverDecrypt) {
   expectOk(filter, "add type=any sender=^Bot$");
 }
 
+TEST_F(FilterTest, SrcGuardRejectsImpossibleCombinations) {
+  // src= only matches req/response/msg/path, so combined guards cannot fire
+  EXPECT_EQ(cli(filter, "add src=A7 sender=^Bot$"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 chan=#test"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 chanhash=AA"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 type=txt"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 type=anonreq,advert"), "Err - value");
+  EXPECT_EQ(filter.getNumRules(), 0);
+  EXPECT_EQ(filter.findChannel("#test"), nullptr);
+  // a src-capable type beside others still matches only the src-capable ones
+  expectOk(filter, "add src=A7 type=msg,advert");
+  expectOk(filter, "add type=any src=A7");
+  expectOk(filter, "add src=A7 type=req,response");
+}
+
 TEST_F(FilterTest, RepeatedChanPredicateReplaces) {
   ASSERT_EQ(cli(filter, "chan add #a 00112233445566778899aabbccddeeff"), "OK");
   ASSERT_EQ(cli(filter, "chan add #b 00112233445566778899aabbccddee00"), "OK");
@@ -4196,6 +4381,13 @@ TEST_F(FilterTest, AddRejectsBadValues) {
     { "add hops=70000", "Err - value" },   // int16 endpoint guard
     { "add len=[2,*", "Err - value" },
     { "add snr=abc", "Err - value" },
+    { "add rssi=abc", "Err - value" },
+    { "add rssi=50000", "Err - value" },   // int16 endpoint guard
+    { "add src=zz", "Err - value" },
+    { "add src=A", "Err - value" },
+    { "add src=A7,", "Err - value" },
+    { "add src=", "Err - value" },
+    { "add src=01,02,03,04,05", "Err - range" },
     { "add path=zz", "Err - value" },          // not hex
     { "add path=A", "Err - value" },           // odd nibble
     { "add hsize=5", "Err - range" },
@@ -5224,6 +5416,195 @@ TEST_F(FilterTest, MoveChangesVerdicts) {
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_DROP);
 }
 
+// ---------------------------------------------------------------- filter insert / replace
+
+TEST_F(FilterTest, InsertAtPosition) {
+  expectOk(filter, "add hops=11");
+  expectOk(filter, "add hops=22");
+  expectOk(filter, "add hops=33");
+  ASSERT_EQ(cli(filter, "insert 1 hops=15"), "OK");
+  ASSERT_EQ(filter.getNumRules(), 4);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 11);
+  EXPECT_EQ(filter.getRule(1)->hops.lo, 15);
+  EXPECT_EQ(filter.getRule(2)->hops.lo, 22);
+  EXPECT_EQ(filter.getRule(3)->hops.lo, 33);
+
+  ASSERT_EQ(cli(filter, "insert 4 hops=44"), "OK");
+  EXPECT_EQ(filter.getRule(4)->hops.lo, 44);
+
+  ASSERT_EQ(cli(filter, "insert 0 hops=0"), "OK");
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 0);
+  EXPECT_EQ(filter.getRule(1)->hops.lo, 11);
+  EXPECT_EQ(filter.getNumRules(), 6);
+}
+
+TEST_F(FilterTest, InsertWithoutConditionsIsCatchAllDrop) {
+  ASSERT_EQ(cli(filter, "insert 0"), "OK");
+  ASSERT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->action, FILTER_ACT_DROP);
+  auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, InsertPlacesRuleBeforeExisting) {
+  expectOk(filter, "add chan=#foo");   // catch-all drop at 0
+  ASSERT_EQ(cli(filter, "insert 0 chan=#foo sender=^Alice$ action=forward"),
+            "OK");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_FORWARD);
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Bob", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getRule(0)->hits, 1u);
+  EXPECT_EQ(filter.getRule(1)->hits, 1u);
+}
+
+TEST_F(FilterTest, InsertCarriesStateWithShiftedRules) {
+  expectOk(filter, "add type=advert");
+  expectOk(filter, "add type=txt");
+  filter.getRule(0)->hits = 3;
+  filter.getRule(1)->hits = 7;
+  filter.getRule(1)->throttle_last_ms = 42;
+  ASSERT_EQ(cli(filter, "insert 0 type=data"), "OK");
+  EXPECT_EQ(filter.getRule(0)->hits, 0u);   // new rule: fresh counters
+  EXPECT_EQ(filter.getRule(1)->hits, 3u);   // existing rules keep their state
+  EXPECT_EQ(filter.getRule(2)->hits, 7u);
+  EXPECT_EQ(filter.getRule(2)->throttle_last_ms, 42u);
+  EXPECT_EQ(filter.getRule(1)->type_mask, FILTER_TYPE_ADVERT);
+  EXPECT_EQ(filter.getRule(2)->type_mask, FILTER_TYPE_GRP_TXT);
+}
+
+TEST_F(FilterTest, InsertRejects) {
+  EXPECT_EQ(cli(filter, "insert 1 type=advert"), "Err - range");   // empty list: only 0
+  EXPECT_EQ(cli(filter, "insert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert abc type=advert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert -1 type=advert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert 0x1 type=advert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert 99999 type=advert"), "Err - range");
+  EXPECT_EQ(filter.getNumRules(), 0);
+
+  expectOk(filter, "add hops=7");
+  EXPECT_EQ(cli(filter, "insert 0 chan=#leaky type=wat"), "Err - not found");
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 7);
+  EXPECT_EQ(filter.getNumChannels(), 1);   // only Public
+  EXPECT_EQ(filter.findChannel("#leaky"), nullptr);
+
+  EXPECT_EQ(cli(filter, "insert 0 type=advert junk"), "Err - value");
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 7);
+}
+
+TEST_F(FilterTest, InsertRejectsWhenFull) {
+  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add hops=1");
+  EXPECT_EQ(cli(filter, "insert 0 type=advert"), "Err - full");
+  EXPECT_EQ(filter.getNumRules(), FILTER_MAX_RULES);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 1);
+}
+
+TEST_F(FilterTest, ReplaceInPlace) {
+  expectOk(filter, "add chan=#foo sender=^Alice$ action=forward");
+  expectOk(filter, "add type=txt");
+  expectOk(filter, "add type=advert");
+  filter.getRule(0)->hits = 4;
+  filter.getRule(1)->hits = 5;
+  filter.getRule(1)->throttle = 60;
+  filter.getRule(1)->throttle_last_ms = 99;
+  filter.getRule(1)->throttle_seen = true;
+  filter.getRule(1)->throttle_pass = 2;
+  filter.getRule(1)->air_ms = 123;
+  filter.getRule(1)->enabled = false;
+
+  ASSERT_EQ(cli(filter, "replace 1 chan=#bar sender=^Bob$ throttle=30"),
+            "OK");
+  ASSERT_EQ(filter.getNumRules(), 3);
+  FilterRule* r = filter.getRule(1);
+  EXPECT_TRUE(r->enabled);
+  EXPECT_EQ(r->type_mask, 0);   // old type=txt is gone, not merged
+  EXPECT_EQ(r->route_mask, 0);
+  EXPECT_EQ(r->chan_flags, FILTER_CHANFLG_MASK_SET);
+  EXPECT_NE(filter.findChannel("#bar"), nullptr);   // auto-provisioned like add
+  EXPECT_STREQ(r->sender, "^Bob$");
+  EXPECT_EQ(r->throttle, 30);
+  EXPECT_EQ(r->hits, 0u);
+  EXPECT_EQ(r->air_ms, 0u);
+  EXPECT_EQ(r->throttle_pass, 0u);
+  EXPECT_FALSE(r->throttle_seen);
+  EXPECT_EQ(r->throttle_last_ms, 0u);
+
+  // neighbours keep their content and state
+  EXPECT_EQ(filter.getRule(0)->hits, 4u);
+  EXPECT_STREQ(filter.getRule(0)->sender, "^Alice$");
+  EXPECT_EQ(filter.getRule(2)->type_mask, FILTER_TYPE_ADVERT);
+
+  std::string get = cli(filter, "get 1");
+  EXPECT_NE(get.find("sender=^Bob$"), std::string::npos);
+  EXPECT_EQ(get.find("type=txt"), std::string::npos);
+}
+
+TEST_F(FilterTest, ReplaceWithoutConditionsIsCatchAllDrop) {
+  expectOk(filter, "add type=advert");
+  ASSERT_EQ(cli(filter, "replace 0"), "OK");
+  EXPECT_EQ(filter.getRule(0)->type_mask, 0);
+  EXPECT_EQ(filter.getRule(0)->action, FILTER_ACT_DROP);
+  auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, ReplaceChangesVerdict) {
+  expectOk(filter, "add chan=#foo sender=^Alice$ action=forward");
+  expectOk(filter, "add chan=#foo");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_FORWARD);
+  ASSERT_EQ(cli(filter, "replace 0 chan=#foo"), "OK");
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getRule(0)->hits, 1u);
+  EXPECT_EQ(filter.getRule(1)->hits, 0u);
+}
+
+TEST_F(FilterTest, ReplaceRejects) {
+  EXPECT_EQ(cli(filter, "replace 0 type=advert"), "Err - not found");
+  expectOk(filter, "add type=advert");
+  EXPECT_EQ(cli(filter, "replace"), "Err - value");
+  EXPECT_EQ(cli(filter, "replace abc type=txt"), "Err - value");
+  EXPECT_EQ(cli(filter, "replace 1 type=txt"), "Err - not found");
+  EXPECT_EQ(cli(filter, "replace -1 type=txt"), "Err - value");
+  EXPECT_EQ(cli(filter, "replace 0x1 type=txt"), "Err - value");
+
+  EXPECT_EQ(cli(filter, "replace 0 chan=#leaky type=wat"), "Err - not found");
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->type_mask, FILTER_TYPE_ADVERT);
+  EXPECT_STREQ(filter.getRule(0)->sender, "");
+  EXPECT_EQ(filter.getNumChannels(), 1);   // only Public
+  EXPECT_EQ(filter.findChannel("#leaky"), nullptr);
+
+  EXPECT_EQ(cli(filter, "replace 0 type=advert sender=^Bot$"), "Err - value");
+  EXPECT_EQ(filter.getRule(0)->type_mask, FILTER_TYPE_ADVERT);
+  EXPECT_STREQ(filter.getRule(0)->sender, "");
+}
+
+TEST_F(FilterTest, ReplaceWorksWhenFull) {
+  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add hops=1");
+  ASSERT_EQ(cli(filter, "replace 31 hops=9"), "OK");
+  EXPECT_EQ(filter.getNumRules(), FILTER_MAX_RULES);
+  EXPECT_EQ(filter.getRule(31)->hops.lo, 9);
+  EXPECT_EQ(filter.getRule(30)->hops.lo, 1);
+}
+
+TEST_F(FilterTest, InsertReplacePersistOrderAndContent) {
+  expectOk(filter, "add hops=11");
+  expectOk(filter, "add hops=33");
+  ASSERT_EQ(cli(filter, "insert 1 hops=22"), "OK");
+  ASSERT_EQ(cli(filter, "replace 0 hops=44"), "OK");
+  filter.save(&fs);
+  EXPECT_EQ(fs.files[CFG_FILE][0], CFG_VERSION);
+
+  FilterRules restored;
+  restored.begin(&fs);
+  ASSERT_EQ(restored.getNumRules(), 3);
+  EXPECT_EQ(restored.getRule(0)->hops.lo, 44);
+  EXPECT_EQ(restored.getRule(1)->hops.lo, 22);
+  EXPECT_EQ(restored.getRule(2)->hops.lo, 33);
+}
+
 // ---------------------------------------------------------------- dead-pair backoff
 
 static mesh::Packet deadPairReq(uint8_t dst, uint8_t src) {
@@ -5315,6 +5696,120 @@ TEST_F(FilterTest, DeadPairFilterOffAndDeadPairSwitchGateLearning) {
   filter.checkDeadPairRequest(&p, 15u * 60000u, 0x42, 0);
   EXPECT_EQ(filter.deadPairs().numUsed(), 1);
   EXPECT_EQ(filter.deadPairs().slot(0).streak, 1);
+}
+
+// ============================================================
+// UNIT TESTS: spam scorer integration (filter spam CLI + checkContent)
+// ============================================================
+
+static void prewarmSpamScorer(FilterRules& filter, uint32_t now_s) {
+  filter.spamScorer().setMode(SpamScorer::MODE_SHADOW, now_s);
+  for (int i = 0; i < 130; i++) {
+    char name[16];
+    snprintf(name, sizeof(name), "Warm%03d", i);
+    filter.spamScorer().evaluate(now_s, (uint8_t)(1 + (i % 40)), 0x7A,
+                                 name, strlen(name), "Hi", 2);
+  }
+  filter.resetSpamCounters();
+}
+
+static uint8_t sendSpamText(FilterRules& filter, const char* sender, const char* text,
+                            uint32_t now_s) {
+  g_mock_millis = now_s * 1000u;
+  auto payload = makeGroupText(sender, text);
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                             payload.len, nullptr);
+}
+
+TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
+  g_mock_millis = 0;
+  EXPECT_EQ(cli(filter, "spam"),
+            "off; threshold 80; scored 0; flagged 0; dropped 0");
+  EXPECT_EQ(cli(filter, "spam status"),
+            "off; threshold 80; scored 0; flagged 0; dropped 0");
+  EXPECT_EQ(cli(filter, "spam shadow"), "OK");
+  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_SHADOW);
+  EXPECT_EQ(cli(filter, "spam threshold 70"), "OK");
+  EXPECT_EQ(filter.getSpamThreshold(), 70);
+  EXPECT_EQ(cli(filter, "spam threshold 0"), "Err - range");
+  EXPECT_EQ(cli(filter, "spam threshold 101"), "Err - range");
+  EXPECT_EQ(cli(filter, "spam wat"), "Err - usage");
+  EXPECT_EQ(cli(filter, "spam drop junk"), "Err - usage");
+  EXPECT_EQ(cli(filter, "spam reset"), "OK");
+  EXPECT_EQ(cli(filter, "spam drop"), "OK");
+  EXPECT_NE(cli(filter, "spam").find("drop; threshold 70;"), std::string::npos);
+  EXPECT_NE(cli(filter, "spam").find("warming up"), std::string::npos);
+  EXPECT_EQ(cli(filter, "spam off"), "OK");
+  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(cli(filter, "spam").find("warming"), std::string::npos);
+}
+
+TEST_F(FilterTest, SpamStatusReportsTimeWarmedUp) {
+  g_mock_millis = 0;
+  ASSERT_EQ(cli(filter, "spam shadow"), "OK");
+  g_mock_millis = (SPAM_WARMUP_S + 60u) * 1000u;
+  std::string status = cli(filter, "spam");
+  EXPECT_NE(status.find("warmed up"), std::string::npos);
+  EXPECT_EQ(status.find("warming up"), std::string::npos);
+}
+
+TEST_F(FilterTest, SpamDropUsesContentHookWithNoRules) {
+  const uint32_t t0 = 1000000u;
+  g_mock_millis = t0 * 1000u;
+  prewarmSpamScorer(filter, t0);
+  ASSERT_EQ(filter.getNumRules(), 0);
+  ASSERT_EQ(cli(filter, "spam drop"), "OK");
+  const char* line = "Free solar panel quote today visit example.com now";
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getSpamDropped(), 1u);
+  EXPECT_GE(filter.getSpamFlagged(), 1u);
+  EXPECT_GE(filter.getSpamScored(), 3u);
+}
+
+TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
+  const uint32_t t0 = 2000000u;
+  g_mock_millis = t0 * 1000u;
+  prewarmSpamScorer(filter, t0);
+  ASSERT_EQ(cli(filter, "spam shadow"), "OK");
+  const char* line = "Free solar panel quote today visit example.com now";
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getSpamDropped(), 0u);
+  EXPECT_GE(filter.getSpamFlagged(), 1u);
+}
+
+TEST_F(FilterTest, SpamLosesToForwardRuleAndFilterOff) {
+  const uint32_t t0 = 3000000u;
+  g_mock_millis = t0 * 1000u;
+  prewarmSpamScorer(filter, t0);
+  ASSERT_EQ(cli(filter, "spam drop"), "OK");
+  const char* line = "Free solar panel quote today visit example.com now";
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
+
+  // A manual forward rule wins over the scorer even though it scores 100.
+  ASSERT_EQ(cli(filter, "add sender=^j7k9p2ab$ action=forward"), "OK");
+  g_mock_millis = (t0 + 190u) * 1000u;
+  auto payload = makeGroupText("j7k9p2ab", line);
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_FORWARD);
+  uint32_t droppedBefore = filter.getSpamDropped();
+  EXPECT_EQ(droppedBefore, 1u);
+
+  // With the filter off, content rules and the scorer do not run.
+  ASSERT_EQ(cli(filter, "off"), "OK");
+  uint32_t scoredBefore = filter.getSpamScored();
+  EXPECT_EQ(sendSpamText(filter, "j7k9p2ab", line, t0 + 220), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getSpamScored(), scoredBefore);
 }
 
 int main(int argc, char **argv) {

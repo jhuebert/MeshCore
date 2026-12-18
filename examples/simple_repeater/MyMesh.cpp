@@ -703,6 +703,9 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 }
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
+  // rssi= needs the receive-time reading: a delayed flood packet may be
+  // processed after the radio has moved on to another packet.
+  if (filter.needsRssi()) filter.noteRxRssi(pkt, _radio->getLastRSSI());
   if (radio2.isScanning()) {
     // logRx() runs before onRecvPacket(): stamp and count the profile recvRaw()
     // just read from, so the observer and later hooks see the origin. The stamp
@@ -854,6 +857,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   }
 
   filter.clearContentVerdict();
+  filter.clearRxRssi(pkt);
 
   if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
       action != ACTION_RELEASE && action != ACTION_MANUAL_HOLD) {
@@ -1420,6 +1424,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
   wifiOps.begin(&ota);
+  bleOps.begin(&ota);
 #ifdef WITH_MQTT_OBSERVER
   onlineOtaNet.begin(&mqttObserver);
   onlineOta.begin(&onlineOtaNet, &ota,
@@ -1855,6 +1860,9 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       otaCLI(ota, sub, reply);
     }
 #endif
+    if (strcmp(sub, "abort") == 0 && strcmp(reply, "OK - aborted") == 0) {
+      bleOps.stop();
+    }
   } else if (const char* sub = cliVerbTail(command, "clock mesh")) {
     // before the common CLI's bare "clock" prefix match, which would swallow it
     char now[32];
@@ -1867,6 +1875,17 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // new private power.
     _cli.handleCommand(sender_timestamp, command, reply);
     ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
+  } else if (strcmp(command, "start ota ble") == 0) {
+#ifdef OTA_HAS_BLE_OTA
+#if defined(ESP32)
+    if (!bleOps.start(_prefs.node_name, reply)) strcpy(reply, cliErrFailed);
+#else
+    // NRF52Board::startOTAUpdate owns the board's OTA BLE name.
+    _cli.handleCommand(sender_timestamp, command, reply);
+#endif
+#else
+    strcpy(reply, cliErrUnsupported);
+#endif
   } else if (strcmp(command, "start ota") == 0) {
     _cli.handleCommand(sender_timestamp, command, reply);
     // The common CLI started ElegantOTA and the WiFi address. Start the
@@ -1903,6 +1922,7 @@ void MyMesh::loop() {
   batteryAlerts(battGate, fleet);
   // OTA boot health check (only active right after a freshly-applied boot)
   ota.loop();
+  bleOps.loop();
 #ifdef WITH_MQTT_OBSERVER
   onlineOta.loop();   // one bounded step of a release download, or inert
 #endif
@@ -2044,5 +2064,6 @@ bool MyMesh::hasPendingWork() const {
   if (mqttObserver.needsAwake()) return true;
   if (onlineOta.needsAwake()) return true;
 #endif
+  if (bleOps.needsAwake()) return true;
   return _mgr->getOutboundTotal() > 0;
 }
