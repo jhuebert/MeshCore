@@ -360,6 +360,8 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
 | `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
+| `filter insert <idx> <cond>=<val> ...` | Insert a new rule at index `<idx>` (0 to the current rule count); rules at and after `<idx>` shift up one index and keep their counters and rate state |
+| `filter replace <idx> <cond>=<val> ...` | Overwrite rule `<idx>` in place with a freshly parsed rule (old conditions are gone; the new rule is enabled with zeroed counters and rate state) |
 | `filter list [<start-idx>]` | One readable line per rule, e.g. `0: drop advert`; a listing cut for space ends with a `...` line: re-run with the index it implies (see below). State and rule count come from `filter`, per-rule counters from `filter stats` |
 | `filter stats` | Totals: limiter drops, regex aborts, airtime saved, and a per-rule hit count |
 | `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts, dead-pair counters). Rate state is **not** reset: a throttled rule gets no free pass, advert history is kept, and the learned dead-pair table is kept |
@@ -419,6 +421,12 @@ Notes:
   0: drop advert` is not.
 - Deleting a rule shifts later rules down: delete rule 1 of 3 and the old
   rules 2 and 3 become 1 and 2. Re-check `filter list` after deletions.
+- Inserting a rule shifts rules at and after its index up one index; their
+  counters and rate state travel with them. `filter replace` keeps the rule at
+  its index but builds a fresh rule, so the old predicates and counters are
+  replaced. A refused `add`, `insert` or `replace` leaves the rule list and
+  channel store unchanged. `filter insert` is rejected with `Err - full` when
+  the store is full; `filter replace` still works then.
 - The repeater replies with short lines; `filter get <idx>` gives the most
   detail about a rule.
 - Counters (`filter stats`), the advert cache, the dead-pair table and per-rule
@@ -554,8 +562,27 @@ filter list                    # rule 0 is the catch-all drop, rule 1 Alice's fo
 filter move 1 0                # Alice's rule ends up at index 0, above the drop
 ```
 
+Or insert the exception directly at index 0 instead of adding it at the end
+and moving it:
+
+```text
+filter insert 0 chan=#foo sender=^Alice$ action=forward
+```
+
 To preview how much the drop would remove before enforcing it, see
 [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode).
+
+### Changing a rule in place
+
+Overwrite a rule without deleting it and adding a replacement, and without
+shifting any other index:
+
+```text
+filter replace 2 chan=#test sender=^bob$ throttle=60
+```
+
+The new rule lands at index 2, enabled, with fresh counters and rate state.
+To move a rule to another index instead, use `filter move`.
 
 ### Turning a rule off temporarily
 
