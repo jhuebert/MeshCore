@@ -5431,6 +5431,195 @@ TEST_F(FilterTest, MoveChangesVerdicts) {
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_DROP);
 }
 
+// ---------------------------------------------------------------- filter insert / replace
+
+TEST_F(FilterTest, InsertAtPosition) {
+  expectOk(filter, "add hops=11");
+  expectOk(filter, "add hops=22");
+  expectOk(filter, "add hops=33");
+  ASSERT_EQ(cli(filter, "insert 1 hops=15"), "OK - rule 1 inserted");
+  ASSERT_EQ(filter.getNumRules(), 4);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 11);
+  EXPECT_EQ(filter.getRule(1)->hops.lo, 15);
+  EXPECT_EQ(filter.getRule(2)->hops.lo, 22);
+  EXPECT_EQ(filter.getRule(3)->hops.lo, 33);
+
+  ASSERT_EQ(cli(filter, "insert 4 hops=44"), "OK - rule 4 inserted");
+  EXPECT_EQ(filter.getRule(4)->hops.lo, 44);
+
+  ASSERT_EQ(cli(filter, "insert 0 hops=0"), "OK - rule 0 inserted");
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 0);
+  EXPECT_EQ(filter.getRule(1)->hops.lo, 11);
+  EXPECT_EQ(filter.getNumRules(), 6);
+}
+
+TEST_F(FilterTest, InsertWithoutConditionsIsCatchAllDrop) {
+  ASSERT_EQ(cli(filter, "insert 0"), "OK - rule 0 inserted");
+  ASSERT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->action, FILTER_ACT_DROP);
+  auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, InsertPlacesRuleBeforeExisting) {
+  expectOk(filter, "add chan=#foo");   // catch-all drop at 0
+  ASSERT_EQ(cli(filter, "insert 0 chan=#foo sender=^Alice$ action=forward"),
+            "OK - rule 0 inserted");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_FORWARD);
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Bob", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getRule(0)->hits, 1u);
+  EXPECT_EQ(filter.getRule(1)->hits, 1u);
+}
+
+TEST_F(FilterTest, InsertCarriesStateWithShiftedRules) {
+  expectOk(filter, "add type=advert");
+  expectOk(filter, "add type=txt");
+  filter.getRule(0)->hits = 3;
+  filter.getRule(1)->hits = 7;
+  filter.getRule(1)->throttle_last_ms = 42;
+  ASSERT_EQ(cli(filter, "insert 0 type=data"), "OK - rule 0 inserted");
+  EXPECT_EQ(filter.getRule(0)->hits, 0u);   // new rule: fresh counters
+  EXPECT_EQ(filter.getRule(1)->hits, 3u);   // existing rules keep their state
+  EXPECT_EQ(filter.getRule(2)->hits, 7u);
+  EXPECT_EQ(filter.getRule(2)->throttle_last_ms, 42u);
+  EXPECT_EQ(filter.getRule(1)->type_mask, FILTER_TYPE_ADVERT);
+  EXPECT_EQ(filter.getRule(2)->type_mask, FILTER_TYPE_GRP_TXT);
+}
+
+TEST_F(FilterTest, InsertRejects) {
+  EXPECT_EQ(cli(filter, "insert 1 type=advert"), "Err - range");   // empty list: only 0
+  EXPECT_EQ(cli(filter, "insert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert abc type=advert"), "Err - value");
+  EXPECT_EQ(cli(filter, "insert -1 type=advert").substr(0, 5), "Err -");
+  EXPECT_EQ(cli(filter, "insert 0x1 type=advert").substr(0, 5), "Err -");
+  EXPECT_EQ(cli(filter, "insert 99999 type=advert").substr(0, 5), "Err -");
+  EXPECT_EQ(filter.getNumRules(), 0);
+
+  expectOk(filter, "add hops=7");
+  EXPECT_EQ(cli(filter, "insert 0 chan=#leaky type=wat"), "Err - not found");
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 7);
+  EXPECT_EQ(filter.getNumChannels(), 1);   // only Public
+  EXPECT_EQ(filter.findChannel("#leaky"), nullptr);
+
+  EXPECT_EQ(cli(filter, "insert 0 type=advert junk"), "Err - value");
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 7);
+}
+
+TEST_F(FilterTest, InsertRejectsWhenFull) {
+  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add hops=1");
+  EXPECT_EQ(cli(filter, "insert 0 type=advert"), "Err - full");
+  EXPECT_EQ(filter.getNumRules(), FILTER_MAX_RULES);
+  EXPECT_EQ(filter.getRule(0)->hops.lo, 1);
+}
+
+TEST_F(FilterTest, ReplaceInPlace) {
+  expectOk(filter, "add chan=#foo sender=^Alice$ action=forward");
+  expectOk(filter, "add type=txt");
+  expectOk(filter, "add type=advert");
+  filter.getRule(0)->hits = 4;
+  filter.getRule(1)->hits = 5;
+  filter.getRule(1)->throttle = 60;
+  filter.getRule(1)->throttle_last_ms = 99;
+  filter.getRule(1)->throttle_seen = true;
+  filter.getRule(1)->throttle_pass = 2;
+  filter.getRule(1)->air_ms = 123;
+  filter.getRule(1)->enabled = false;
+
+  ASSERT_EQ(cli(filter, "replace 1 chan=#bar sender=^Bob$ throttle=30"),
+            "OK - rule 1 replaced");
+  ASSERT_EQ(filter.getNumRules(), 3);
+  FilterRule* r = filter.getRule(1);
+  EXPECT_TRUE(r->enabled);
+  EXPECT_EQ(r->type_mask, 0);   // old type=txt is gone, not merged
+  EXPECT_EQ(r->route_mask, 0);
+  EXPECT_EQ(r->chan_flags, FILTER_CHANFLG_MASK_SET);
+  EXPECT_NE(filter.findChannel("#bar"), nullptr);   // auto-provisioned like add
+  EXPECT_STREQ(r->sender, "^Bob$");
+  EXPECT_EQ(r->throttle, 30);
+  EXPECT_EQ(r->hits, 0u);
+  EXPECT_EQ(r->air_ms, 0u);
+  EXPECT_EQ(r->throttle_pass, 0u);
+  EXPECT_FALSE(r->throttle_seen);
+  EXPECT_EQ(r->throttle_last_ms, 0u);
+
+  // neighbours keep their content and state
+  EXPECT_EQ(filter.getRule(0)->hits, 4u);
+  EXPECT_STREQ(filter.getRule(0)->sender, "^Alice$");
+  EXPECT_EQ(filter.getRule(2)->type_mask, FILTER_TYPE_ADVERT);
+
+  std::string get = cli(filter, "get 1");
+  EXPECT_NE(get.find("sender=^Bob$"), std::string::npos);
+  EXPECT_EQ(get.find("type=txt"), std::string::npos);
+}
+
+TEST_F(FilterTest, ReplaceWithoutConditionsIsCatchAllDrop) {
+  expectOk(filter, "add type=advert");
+  ASSERT_EQ(cli(filter, "replace 0"), "OK - rule 0 replaced");
+  EXPECT_EQ(filter.getRule(0)->type_mask, 0);
+  EXPECT_EQ(filter.getRule(0)->action, FILTER_ACT_DROP);
+  auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, ReplaceChangesVerdict) {
+  expectOk(filter, "add chan=#foo sender=^Alice$ action=forward");
+  expectOk(filter, "add chan=#foo");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_FORWARD);
+  ASSERT_EQ(cli(filter, "replace 0 chan=#foo"), "OK - rule 0 replaced");
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getRule(0)->hits, 1u);
+  EXPECT_EQ(filter.getRule(1)->hits, 0u);
+}
+
+TEST_F(FilterTest, ReplaceRejects) {
+  EXPECT_EQ(cli(filter, "replace 0 type=advert"), "Err - not found");
+  expectOk(filter, "add type=advert");
+  EXPECT_EQ(cli(filter, "replace"), "Err - value");
+  EXPECT_EQ(cli(filter, "replace abc type=txt"), "Err - value");
+  EXPECT_EQ(cli(filter, "replace 1 type=txt"), "Err - not found");
+  EXPECT_EQ(cli(filter, "replace -1 type=txt").substr(0, 5), "Err -");
+  EXPECT_EQ(cli(filter, "replace 0x1 type=txt").substr(0, 5), "Err -");
+
+  EXPECT_EQ(cli(filter, "replace 0 chan=#leaky type=wat"), "Err - not found");
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getRule(0)->type_mask, FILTER_TYPE_ADVERT);
+  EXPECT_STREQ(filter.getRule(0)->sender, "");
+  EXPECT_EQ(filter.getNumChannels(), 1);   // only Public
+  EXPECT_EQ(filter.findChannel("#leaky"), nullptr);
+
+  EXPECT_EQ(cli(filter, "replace 0 type=advert sender=^Bot$"), "Err - value");
+  EXPECT_EQ(filter.getRule(0)->type_mask, FILTER_TYPE_ADVERT);
+  EXPECT_STREQ(filter.getRule(0)->sender, "");
+}
+
+TEST_F(FilterTest, ReplaceWorksWhenFull) {
+  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add hops=1");
+  ASSERT_EQ(cli(filter, "replace 31 hops=9"), "OK - rule 31 replaced");
+  EXPECT_EQ(filter.getNumRules(), FILTER_MAX_RULES);
+  EXPECT_EQ(filter.getRule(31)->hops.lo, 9);
+  EXPECT_EQ(filter.getRule(30)->hops.lo, 1);
+}
+
+TEST_F(FilterTest, InsertReplacePersistOrderAndContent) {
+  expectOk(filter, "add hops=11");
+  expectOk(filter, "add hops=33");
+  ASSERT_EQ(cli(filter, "insert 1 hops=22"), "OK - rule 1 inserted");
+  ASSERT_EQ(cli(filter, "replace 0 hops=44"), "OK - rule 0 replaced");
+  filter.save(&fs);
+  EXPECT_EQ(fs.files[CFG_FILE][0], CFG_VERSION);
+
+  FilterRules restored;
+  restored.begin(&fs);
+  ASSERT_EQ(restored.getNumRules(), 3);
+  EXPECT_EQ(restored.getRule(0)->hops.lo, 44);
+  EXPECT_EQ(restored.getRule(1)->hops.lo, 22);
+  EXPECT_EQ(restored.getRule(2)->hops.lo, 33);
+}
+
 // ---------------------------------------------------------------- dead-pair backoff
 
 static mesh::Packet deadPairReq(uint8_t dst, uint8_t src) {

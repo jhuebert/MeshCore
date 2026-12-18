@@ -1,3 +1,10 @@
+- **Filter rules can be inserted at a position and overwritten in place.**
+  `filter insert <idx> <cond>=<val> ...` adds a rule at index `<idx>`, shifting
+  later rules up with their counters and rate state. `filter replace <idx>
+  <cond>=<val> ...` overwrites an existing rule at the same index with a fresh
+  enabled rule and works even when the store is full. A refused insert or
+  replace leaves the rule list and channel store untouched. See
+  [FILTER.md](./FILTER.md).
 - **Filter rules can match source hash and received signal level.** `src=`
   matches up to 4 source-hash bytes (2 hex digits each) on `req`, `response`,
   `msg` and `path` packets; other packet types (including `anonreq`, whose
