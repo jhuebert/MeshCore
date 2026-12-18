@@ -646,6 +646,16 @@ where an upstream sync is most likely to conflict. Resolutions are mechanical:
   large local arrays. The stack gate in `scripts/local-release-build.sh` fails
   any release target whose `src/`/`examples/` code holds a frame at or above
   its threshold; keep new frames well under it.
+- **Every change checks the two limiting targets.** Every PR or change summary
+  must state the impact on the current limiting nodes: firmware size for
+  `Heltec_t096_repeater_ota` (the nRF52 dual-slot OTA app region in
+  `boards/nrf52840_s140_v6_ota.ld`), and static RAM for the classic ESP32 Tbeam
+  observer builds (`Tbeam_SX1262_repeater_observer` and
+  `Tbeam_SX1276_repeater_observer`, `dram0.data` plus `dram0.bss` against
+  `dram0_0_seg` in the link map). Build them with the change (`pio run -e ...`)
+  and compare with the base commit, then report the flash and static RAM delta
+  and remaining headroom. A change that pushes either target past its cap, or
+  consumes headroom without an explicit decision, is not done.
 - Run the feature suites, then the full host-env run, then re-read the diff and
   confirm every touched line is required. The exact commands and environment
   names live in `build.sh`; do not duplicate them here.
