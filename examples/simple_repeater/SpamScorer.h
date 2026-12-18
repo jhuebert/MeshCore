@@ -43,6 +43,10 @@ public:
   // Restore default mode and threshold only.
   void resetConfig();
 
+  // Validated compile-time defaults, shared with the config decoder.
+  static uint8_t defaultMode();
+  static uint8_t defaultThreshold();
+
   // Mode and threshold are persisted by the caller (FilterRules/fork store).
   // `now_s` is uptime seconds used to start warm-up when the scorer is enabled
   // from off; the default 0 matches boot-time config loading.
@@ -83,6 +87,7 @@ private:
   uint32_t dropped_;
 
   bool ensureState();
+  void clearState();
 };
 
 #endif  // _SPAM_SCORER_H

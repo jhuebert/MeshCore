@@ -35,28 +35,6 @@ constexpr int kMaxCostHeld = 0;               // false holds on legitimate newco
 constexpr int kMaxColdHeld = 0;               // drops while warming after boot
 constexpr int kMaxGenuineScore = 40;           // genuine traffic score headroom
 
-// Per-family minimum capture percentages (aggregate across all seeds).
-struct FamilyLimit {
-  const char* name;
-  int min_percent;
-};
-const FamilyLimit kFamilyLimits[] = {
-  { "A_rotating_text", 80 },
-  { "B_varied_campaign", 40 },
-  { "C_link_campaign", 70 },
-  { "D_single_repeat", 75 },
-  { "E_single_varied", 65 },
-  { "F_random_hub_burst", 75 },
-  { "G_plain_hub_burst", 30 },
-  { "H_fast_resends", 40 },
-  { "I_lookalike_campaign", 75 },
-  { "J_garbage_names", 70 },
-  { "K_copy_known_name", 0 },
-  { "L_slow_drip", 70 },
-  { "M_template_changed", 70 },
-  { "N_short_campaign", 80 },
-};
-
 // ---------------------------------------------------------------- benchmark corpus
 
 enum Kind : uint8_t { kGenuine = 0, kSpam = 1, kCost = 2 };
@@ -79,6 +57,23 @@ enum Family : uint8_t {
   F_N_SHORT_CAMPAIGN,
   F_COUNT
 };
+
+const char* const kFamilyNames[F_COUNT] = {
+  "", "A_rotating_text", "B_varied_campaign", "C_link_campaign",
+  "D_single_repeat", "E_single_varied", "F_random_hub_burst",
+  "G_plain_hub_burst", "H_fast_resends", "I_lookalike_campaign",
+  "J_garbage_names", "K_copy_known_name", "L_slow_drip",
+  "M_template_changed", "N_short_campaign"
+};
+
+// Per-family minimum capture percentages (aggregate across all seeds).
+const int kFamilyMinPercent[F_COUNT] = {
+  0, 80, 40, 70, 75, 65, 75, 30, 40, 75, 70, 0, 70, 70, 80
+};
+
+const char* familyName(Family f) {
+  return f < F_COUNT ? kFamilyNames[f] : "";
+}
 
 struct Event {
   uint32_t t;
@@ -121,26 +116,6 @@ uint8_t firstHop(const char* path) {
   int hi = hexNib(path[0]);
   int lo = hexNib(path[1]);
   return (hi >= 0 && lo >= 0) ? (uint8_t)((hi << 4) | lo) : 0;
-}
-
-const char* familyName(Family f) {
-  switch (f) {
-    case F_A_ROTATING_TEXT: return "A_rotating_text";
-    case F_B_VARIED_CAMPAIGN: return "B_varied_campaign";
-    case F_C_LINK_CAMPAIGN: return "C_link_campaign";
-    case F_D_SINGLE_REPEAT: return "D_single_repeat";
-    case F_E_SINGLE_VARIED: return "E_single_varied";
-    case F_F_RANDOM_HUB: return "F_random_hub_burst";
-    case F_G_RANDOM_HUB: return "G_plain_hub_burst";
-    case F_H_FAST_RESENDS: return "H_fast_resends";
-    case F_I_LOOKALIKE: return "I_lookalike_campaign";
-    case F_J_GARBAGE: return "J_garbage_names";
-    case F_K_COPY_KNOWN: return "K_copy_known_name";
-    case F_L_SLOW_DRIP: return "L_slow_drip";
-    case F_M_TEMPLATE_CHANGED: return "M_template_changed";
-    case F_N_SHORT_CAMPAIGN: return "N_short_campaign";
-    default: return "";
-  }
 }
 
 std::string randomName(Rng& rng, size_t len = 8) {
@@ -421,7 +396,6 @@ struct Metrics {
   int family_total[F_COUNT] = {};
   int family_held[F_COUNT] = {};
   int max_genuine_score = 0;
-  int max_spam_score = 0;
   double us_per_message = 0.0;
 };
 
@@ -442,7 +416,6 @@ Metrics runCorpus(const Corpus& corpus, int threshold = kThreshold) {
     } else if (e.kind == kSpam) {
       m.spam_total++;
       if (held) m.spam_held++;
-      if (score > m.max_spam_score) m.max_spam_score = score;
       if (e.family != F_NONE) {
         m.family_total[e.family]++;
         if (held) m.family_held[e.family]++;
@@ -466,7 +439,6 @@ void addMetrics(Metrics& total, const Metrics& m) {
   total.cost_total += m.cost_total;
   total.cost_held += m.cost_held;
   total.max_genuine_score = std::max(total.max_genuine_score, m.max_genuine_score);
-  total.max_spam_score = std::max(total.max_spam_score, m.max_spam_score);
   total.us_per_message += m.us_per_message;
   for (int i = 0; i < F_COUNT; i++) {
     total.family_total[i] += m.family_total[i];
@@ -519,13 +491,10 @@ TEST(SpamBench, SyntheticCorpusMeetsQualityThresholds) {
   EXPECT_LE(total.max_genuine_score, kMaxGenuineScore)
       << "genuine traffic score headroom was exceeded";
 
-  for (const FamilyLimit& limit : kFamilyLimits) {
-    for (int f = 1; f < F_COUNT; f++) {
-      if (std::string(familyName((Family)f)) != limit.name) continue;
-      int pct = percent(total.family_held[f], total.family_total[f]);
-      EXPECT_GE(pct, limit.min_percent)
-          << "family " << limit.name << " capture regressed below its minimum threshold";
-    }
+  for (int f = 1; f < F_COUNT; f++) {
+    int pct = percent(total.family_held[f], total.family_total[f]);
+    EXPECT_GE(pct, kFamilyMinPercent[f])
+        << "family " << kFamilyNames[f] << " capture regressed below its minimum threshold";
   }
 }
 

@@ -3,7 +3,7 @@
   rotating sender names, repeated lines and campaigns, fast resends, hub
   new-name surges and sender rate floods. It can count flags in `shadow` mode
   or drop in `drop` mode, is off by default, runs after manual rules so an
-  explicit `action=forward` always wins, and keeps learned state in a 4,052 B
+  explicit `action=forward` always wins, and keeps learned state in a 4,048 B
   lazily allocated heap object (mode and threshold persist in `/fork_cfg`).
   A 6-hour or 128-name warm-up starts at boot (or when enabled) and never
   drops while warming. Inspired by Dale Ruane's repeater SpamScorer work

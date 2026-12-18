@@ -135,7 +135,7 @@ is at or above the threshold (default 80).
 
 ## Memory and tables
 
-The scorer state is one lazily allocated heap object of **4,052 bytes**. Only a
+The scorer state is one lazily allocated heap object of **4,048 bytes**. Only a
 small handle (about 20 bytes on 32-bit targets) sits in `FilterRules`, so
 classic ESP32 boards keep their static DRAM for the rest of the firmware. If
 allocation fails, the scorer fails open: it scores 0 and never drops.
@@ -150,7 +150,7 @@ Fixed table sizes:
 | Lines | 32 | 20 B |
 | Convicted lines | 32 | 8 B |
 
-The tables total 4,032 B; the remaining 20 B is the fixed state header.
+The tables total 4,032 B; the remaining 16 B is the fixed state header.
 
 ## Limits and good to know
 

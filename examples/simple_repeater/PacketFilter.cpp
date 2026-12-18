@@ -72,6 +72,10 @@ FilterRules::FilterRules() {
   resetToDefaults();
 }
 
+uint32_t FilterRules::uptimeSeconds() {
+  return (uint32_t)(uptimeMillis(millis()) / 1000UL);
+}
+
 void FilterRules::begin(FILESYSTEM* fs) {
   bool fresh = !fs->exists(FILTER_CFG_FILE);
   load(fs);
@@ -1156,11 +1160,8 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   bool enabledLocal = true;
   uint16_t advertLocal = 0;
   bool deadPairLocal = false;
-  const uint8_t spamModeDefault = (SPAM_DEFAULT_MODE >= SpamScorer::MODE_OFF &&
-                                   SPAM_DEFAULT_MODE <= SpamScorer::MODE_DROP)
-      ? (uint8_t)SPAM_DEFAULT_MODE : (uint8_t)SpamScorer::MODE_OFF;
-  const uint8_t spamThresholdDefault = (SPAM_DEFAULT_THRESHOLD >= 1 && SPAM_DEFAULT_THRESHOLD <= 100)
-      ? (uint8_t)SPAM_DEFAULT_THRESHOLD : (uint8_t)80;
+  const uint8_t spamModeDefault = SpamScorer::defaultMode();
+  const uint8_t spamThresholdDefault = SpamScorer::defaultThreshold();
   uint8_t spamModeLocal = spamModeDefault;
   uint8_t spamThresholdLocal = spamThresholdDefault;
   bool wholeInvalid = false;
@@ -1255,7 +1256,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     num_channels = nchans;
     num_rules = nrules;
     confineChanMasks(rules, num_rules, num_channels);
-    spam.setMode(spamModeLocal, (uint32_t)(uptimeMillis(millis()) / 1000UL));
+    spam.setMode(spamModeLocal, uptimeSeconds());
     spam.setThreshold(spamThresholdLocal);
   }
   return true;
