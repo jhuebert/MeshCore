@@ -331,6 +331,25 @@ See [DEADPAIR.md](./DEADPAIR.md) for limits, pairing collisions and examples.
 Adapted from ZephCore's dead-pair filter (`liquidraver/ZephCore`, ADR 0018,
 MIT). Thresholds are fixed constants in `PacketFilterConfig.h`.
 
+## Spam scorer
+
+A small behaviour-based scorer can flag or drop decrypted group-text floods:
+new or random-looking sender names, repeated lines and campaigns, fast resends,
+hub surges and a sender rate budget. It runs after the rule list, so an
+explicit `action=forward` rule always wins, and it is off by default. Learned
+state is RAM-only; mode and threshold are saved in `/fork_cfg`.
+
+```text
+filter spam              # status and totals
+filter spam shadow       # score and count flags, do not drop
+filter spam drop         # drop flagged messages (after warm-up)
+filter spam threshold 80
+filter spam reset        # zero totals only
+```
+
+See **[SPAM.md](./SPAM.md)** for scoring details, warm-up, limits and memory
+use.
+
 ## Command reference
 
 All commands begin with `filter`. They work identically over serial and remote
@@ -360,6 +379,10 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
 | `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
 | `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
+| `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, warm-up state (see [SPAM.md](./SPAM.md)) |
+| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Subject to `filter on` |
+| `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
+| `filter spam reset` | Zero the spam scorer counters only; learned state stays |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, dead-pair refusals in airtime saved, and total saved airtime with percentage (see below) |
 | anything else | Error reply (`Err - usage`) |
 

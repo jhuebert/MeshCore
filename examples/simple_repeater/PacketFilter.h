@@ -34,6 +34,7 @@
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
 #include "DeadPairFilter.h"
+#include "SpamScorer.h"
 
 // actions
 #define FILTER_ACT_ALLOW     0
@@ -239,6 +240,7 @@ class FilterRules {
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
   DeadPairFilter dead_pair;    // unanswered flood-request pair backoff (RAM-only)
+  SpamScorer spam;             // behaviour-based group-text flood scorer (RAM-only heap state)
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
   // 1 s, so a repeater left up long enough would spuriously rate-limit a rule or
@@ -355,6 +357,21 @@ public:
   bool isDeadPairEnabled() const { return dead_pair.isEnabled(); }
   void setDeadPairEnabled(bool on);
   bool deadPairActive() const { return enabled && dead_pair.isEnabled(); }
+
+  // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
+  SpamScorer& spamScorer() { return spam; }
+  uint8_t getSpamMode() const { return spam.getMode(); }
+  void setSpamMode(uint8_t m) {
+    spam.setMode(m, uptimeSeconds());
+    markDirty();
+  }
+  uint8_t getSpamThreshold() const { return spam.getThreshold(); }
+  void setSpamThreshold(uint8_t t) { spam.setThreshold(t); markDirty(); }
+  uint32_t getSpamScored() const { return spam.getScored(); }
+  uint32_t getSpamFlagged() const { return spam.getFlagged(); }
+  uint32_t getSpamDropped() const { return spam.getDropped(); }
+  void resetSpamCounters() { spam.resetCounters(); }
+  uint32_t spamWarmRemaining() { return spam.warmRemainingSeconds(uptimeSeconds()); }
   bool checkDeadPairRequest(const mesh::Packet* pkt, uint32_t now_millis, uint8_t self_hash,
                             uint32_t est_air_ms = 0);
   void noteDeadPairReply(const mesh::Packet* pkt, uint32_t now_millis);
@@ -395,6 +412,7 @@ public:
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
+  uint32_t uptimeSeconds();
   // Airtime telemetry, both RAM-only. `billEvaluated` counts a packet that was
   // looked at exactly once per packet — checkPacket() bills every packet it
   // scans, except one checkContent() already dropped and billed there.
