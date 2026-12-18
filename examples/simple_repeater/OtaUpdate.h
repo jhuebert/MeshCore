@@ -299,6 +299,8 @@
 #define OTA_FEAT_WIFI_OTA 0x00000080     // LoRa OTA ops served over WiFi HTTP
 #define OTA_FEAT_SACK     0x00000100     // OP_ASK_SACK / out-of-order buffering
 #define OTA_FEAT_STREAM   0x00000200     // OP_STREAM_CHUNK delta-stream blocks
+#define OTA_FEAT_BLE_OTA  0x00000400     // LoRa OTA ops served over BLE GATT
+#define OTA_FEAT_OPS_QUERY 0x00000800    // raw read-only query frames over ops transports
 
 // Online OTA is observer-only firmware. The local staging API itself is
 // Arduino-free and host-tested; the advertised bit follows the real build.
@@ -312,12 +314,12 @@
 #define OTA_HAS_WIFI_OTA 1
 #endif
 
-// One reply string for the whole CLI, shared by the verbs that exist in this
-// build. Non-observer builds must not advertise the online verbs.
-#ifdef OTA_HAS_ONLINE_FETCH
-#define OTA_USAGE "Usage: ota [status|net|fetch <ver|sha|start>|stage <size> <sha256> <ver>|apply|abort|rollback]"
-#else
-#define OTA_USAGE "Usage: ota [status|stage <size> <sha256> <ver>|apply|abort|rollback]"
+// BLE OTA ops are nRF52 OTA builds and ESP32 repeater/observer builds. On
+// nRF52 the transport replaces BLEDfu; ESP32 uses NimBLE-Arduino. The policy
+// stays Arduino-free and host-tested.
+#if ((defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)) || defined(ESP32)) && \
+    !defined(DISABLE_BLE_OTA_OPS)
+#define OTA_HAS_BLE_OTA 1
 #endif
 
 // OP_STATUS_REPORT.state values (same order as OtaUpdate::State).
@@ -677,5 +679,10 @@ private:
 
 // CLI verb handler: everything after "ota" (see MyMesh::handleCommand).
 void otaCLI(OtaUpdate& ota, const char* sub, char* reply);
+
+// Reset the current task's TWDT when it is subscribed and yield to the idle
+// task. Long OTA work calls this periodically so neither task trips the 5 s
+// TWDT on ESP32.
+void otaServiceWatchdog();
 
 #endif // _OTA_UPDATE_H

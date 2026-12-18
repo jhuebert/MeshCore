@@ -104,14 +104,12 @@ bot: on, name TestBot, chan h=1A
 bot: off, name (node), chan (none)
 ```
 
-Errors:
+Errors are compact categories:
 
 ```
-Err - usage: on|off|name|chan
-Err - name must be 1..16 chars
-Err - usage: chan #<name>|<psk-hex> | chan off
-Err - chan name must be 1..15 chars
-Err - psk must be 32 or 64 hex digits
+Err - usage   # bad command form or extra words
+Err - name    # bad name or channel name
+Err - psk     # bad channel key
 ```
 
 ## Rate limiting and persistence

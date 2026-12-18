@@ -626,6 +626,10 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
       return false;
     }
   }
+  // Dead-pair backoff runs after every stock check so only requests that would
+  // otherwise be relayed are counted. Its refusals bill the filter's saved airtime.
+  if (filter.deadPairActive() &&
+      filter.checkDeadPairRequest(packet, millis(), self_id.pub_key[0], filter_air_ms)) return false;
   // Every stock check passed, so this packet will be relayed: start the origin's
   // advert window now. Doing it here rather than in checkPacket() is what keeps a
   // refused advert from consuming a node's 48 h budget.
@@ -699,6 +703,9 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 }
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
+  // rssi= needs the receive-time reading: a delayed flood packet may be
+  // processed after the radio has moved on to another packet.
+  if (filter.needsRssi()) filter.noteRxRssi(pkt, _radio->getLastRSSI());
   if (radio2.isScanning()) {
     // logRx() runs before onRecvPacket(): stamp and count the profile recvRaw()
     // just read from, so the observer and later hooks see the origin. The stamp
@@ -828,6 +835,8 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   } else {
     recv_pkt_region = NULL;
   }
+  // Replies revive dead request pairs before dedup and independent of forwarding.
+  if (filter.deadPairActive()) filter.noteDeadPairReply(pkt, millis());
   // Bracket ONE receive operation: the content verdict stashed by onGroupDataRecv()
   // belongs to the packet being processed right now, and to no other. Clearing
   // on both sides means a verdict cannot survive into a later packet, whatever
@@ -848,6 +857,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   }
 
   filter.clearContentVerdict();
+  filter.clearRxRssi(pkt);
 
   if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
       action != ACTION_RELEASE && action != ACTION_MANUAL_HOLD) {
@@ -1414,6 +1424,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
   wifiOps.begin(&ota);
+  bleOps.begin(&ota);
 #ifdef WITH_MQTT_OBSERVER
   onlineOtaNet.begin(&mqttObserver);
   onlineOta.begin(&onlineOtaNet, &ota,
@@ -1867,6 +1878,9 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     if (strcmp(sub, "abort") == 0) onlineOta.abort();
 #endif
     otaCLI(ota, sub, reply);
+    if (strcmp(sub, "abort") == 0 && strcmp(reply, "OK - aborted") == 0) {
+      bleOps.stop();
+    }
   } else if (memcmp(command, "clock mesh", 10) == 0 && (command[10] == 0 || command[10] == ' ')) {
     // before the common CLI's bare "clock" prefix match, which would swallow it
     char now[32];
@@ -1881,6 +1895,17 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     // new private power.
     _cli.handleCommand(sender_timestamp, command, reply);
     ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
+  } else if (strcmp(command, "start ota ble") == 0) {
+#ifdef OTA_HAS_BLE_OTA
+#if defined(ESP32)
+    if (!bleOps.start(_prefs.node_name, reply)) strcpy(reply, "Error");
+#else
+    // NRF52Board::startOTAUpdate owns the board's OTA BLE name.
+    _cli.handleCommand(sender_timestamp, command, reply);
+#endif
+#else
+    strcpy(reply, "Error");
+#endif
   } else if (strcmp(command, "start ota") == 0) {
     _cli.handleCommand(sender_timestamp, command, reply);
     // The common CLI started ElegantOTA and the WiFi address. Start the
@@ -1917,6 +1942,7 @@ void MyMesh::loop() {
   batteryAlerts(battGate, fleet);
   // OTA boot health check (only active right after a freshly-applied boot)
   ota.loop();
+  bleOps.loop();
 #ifdef WITH_MQTT_OBSERVER
   onlineOta.loop();   // one bounded step of a release download, or inert
 #endif
@@ -2058,5 +2084,6 @@ bool MyMesh::hasPendingWork() const {
   if (mqttObserver.needsAwake()) return true;
   if (onlineOta.needsAwake()) return true;
 #endif
+  if (bleOps.needsAwake()) return true;
   return _mgr->getOutboundTotal() > 0;
 }

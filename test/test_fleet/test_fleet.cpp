@@ -985,14 +985,14 @@ TEST(CliUtilTest, PrepareRefusesUnbalancedQuotes) {
   char reply[CLI_REPLY_MAX];
   memset(reply, 0xA5, sizeof(reply));
   EXPECT_FALSE(cliPrepare("filter add txt text=\"abc", scratch, sizeof(scratch), reply));
-  EXPECT_STREQ(reply, "Err - unbalanced quotes");
+  EXPECT_STREQ(reply, "Err - usage");
 }
 
 TEST(CliUtilTest, PrepareRefusesAnOverlongCommand) {
   char scratch[8];
   char reply[CLI_REPLY_MAX];
   EXPECT_FALSE(cliPrepare("0123456789", scratch, sizeof(scratch), reply));
-  EXPECT_STREQ(reply, "Err - command too long");
+  EXPECT_STREQ(reply, "Err - usage");
 }
 
 TEST(CliUtilTest, PrepareCopiesTheCommandForTheTokeniser) {
@@ -2320,7 +2320,7 @@ TEST_F(FleetHooksTest, StatusCountsSkippedLines) {
 
 TEST_F(FleetHooksTest, OnOffReplies) {
   EXPECT_EQ(cli(fleet, "off"), "OK - fleet off");
-  EXPECT_EQ(cli(fleet, "off junk"), "Err - usage: on|off|chan|tag|reply|seen|forget");
+  EXPECT_EQ(cli(fleet, "off junk"), "Err - usage");
   EXPECT_FALSE(fleet.isEnabled());
   EXPECT_EQ(cli(fleet, "on"), "OK - fleet on");
   EXPECT_TRUE(fleet.isEnabled());
@@ -2328,7 +2328,7 @@ TEST_F(FleetHooksTest, OnOffReplies) {
 
 TEST_F(FleetHooksTest, ChanCommands) {
   // bad psk refused, previous kept
-  EXPECT_EQ(cli(fleet, "chan set ff"), "Err - psk must be 32 or 64 hex chars");
+  EXPECT_EQ(cli(fleet, "chan set ff"), "Err - psk");
   EXPECT_TRUE(fleet.hasChannel());
   // a valid set replaces and reports the derived hash, never the psk
   uint8_t secret[16];
@@ -2339,11 +2339,11 @@ TEST_F(FleetHooksTest, ChanCommands) {
   snprintf(want, sizeof(want), "OK - fleet channel set h=%02X (PSK holder = admin)", digest[0]);
   EXPECT_EQ(cli(fleet, "chan set ffffffffffffffffffffffffffffffff"), std::string(want));
   EXPECT_EQ(cli(fleet, "chan set ffffffffffffffffffffffffffffffff junk"),
-            "Err - usage: chan set <psk-hex>|clear");
-  EXPECT_EQ(cli(fleet, "chan"), "Err - usage: chan set <psk-hex>|clear");
+            "Err - usage");
+  EXPECT_EQ(cli(fleet, "chan"), "Err - usage");
   // cleared: receipt stops, status shows chan -
   EXPECT_EQ(cli(fleet, "chan clear"), "OK - fleet channel cleared");
-  EXPECT_EQ(cli(fleet, "chan clear junk"), "Err - usage: chan set <psk-hex>|clear");
+  EXPECT_EQ(cli(fleet, "chan clear junk"), "Err - usage");
   EXPECT_FALSE(fleet.hasChannel());
   std::string r = cli(fleet, "");
   EXPECT_NE(r.find("chan -"), std::string::npos);
@@ -2353,14 +2353,14 @@ TEST_F(FleetHooksTest, TagCommands) {
   EXPECT_EQ(cli(fleet, "tag add roof"), "OK - tag roof added (2/8)");
   EXPECT_EQ(cli(fleet, "tag add roof"), "OK - tag roof already set (2/8)");
   EXPECT_EQ(cli(fleet, "tag add no*wild"),
-            "Err - tag must be 1..16 chars of [A-Za-z0-9._-]");
-  EXPECT_EQ(cli(fleet, "tag add"), "Err - usage: tag add <tag>|del <tag>|list|clear");
+            "Err - name");
+  EXPECT_EQ(cli(fleet, "tag add"), "Err - usage");
   EXPECT_EQ(cli(fleet, "tag del roof"), "OK - tag roof deleted");
-  EXPECT_EQ(cli(fleet, "tag del roof"), "Err - tag roof not set");
+  EXPECT_EQ(cli(fleet, "tag del roof"), "Err - not found");
   EXPECT_EQ(cli(fleet, "tag list"), "tags: xiao");
-  EXPECT_EQ(cli(fleet, "tag add"), "Err - usage: tag add <tag>|del <tag>|list|clear");
+  EXPECT_EQ(cli(fleet, "tag add"), "Err - usage");
   EXPECT_EQ(cli(fleet, "tag"), "tags: xiao");   // bare `tag` lists, like bare `fleet`
-  EXPECT_EQ(cli(fleet, "tag bogus"), "Err - usage: tag add <tag>|del <tag>|list|clear");
+  EXPECT_EQ(cli(fleet, "tag bogus"), "Err - usage");
   fleet.clearTags();
   EXPECT_EQ(cli(fleet, "tag list"), "tags: (none) - broadcast scripts only");
   EXPECT_EQ(cli(fleet, "tag clear"), "OK - tags cleared");
@@ -2369,7 +2369,7 @@ TEST_F(FleetHooksTest, TagCommands) {
     snprintf(cmd, sizeof(cmd), "tag add t%d", i);
     ASSERT_EQ(cli(fleet, cmd).substr(0, 3), "OK ");
   }
-  EXPECT_EQ(cli(fleet, "tag add onemore"), "Err - tag store full (8/8)");
+  EXPECT_EQ(cli(fleet, "tag add onemore"), "Err - full");
 }
 
 TEST_F(FleetHooksTest, ReplyWindowCommands) {
@@ -2377,9 +2377,9 @@ TEST_F(FleetHooksTest, ReplyWindowCommands) {
   EXPECT_EQ(cli(fleet, "reply 90"), "OK - reply window 90s");
   EXPECT_EQ(fleet.getReplyWindowMs(), (uint32_t)90000);
   EXPECT_EQ(cli(fleet, "reply"), "reply window 90s");
-  EXPECT_EQ(cli(fleet, "reply 0"), "Err - reply window must be 1..600 seconds");
-  EXPECT_EQ(cli(fleet, "reply 601"), "Err - reply window must be 1..600 seconds");
-  EXPECT_EQ(cli(fleet, "reply 90 junk"), "Err - usage: reply [<secs>]");
+  EXPECT_EQ(cli(fleet, "reply 0"), "Err - range");
+  EXPECT_EQ(cli(fleet, "reply 601"), "Err - range");
+  EXPECT_EQ(cli(fleet, "reply 90 junk"), "Err - usage");
   EXPECT_EQ(fleet.getReplyWindowMs(), (uint32_t)90000);
   EXPECT_EQ(cli(fleet, "reply 600"), "OK - reply window 600s");
 }
@@ -2388,16 +2388,16 @@ TEST_F(FleetHooksTest, SeenForgetCommands) {
   deliver("!id k1\nset a");   // marks the key at enqueue
   EXPECT_EQ(cli(fleet, "seen"), "seen 1/32");
   EXPECT_EQ(cli(fleet, "seen k1"), "OK - key k1 seen");
-  EXPECT_EQ(cli(fleet, "seen nope"), "Err - key nope not seen");
-  EXPECT_EQ(cli(fleet, "seen k1 junk"), "Err - usage: seen [<key>]");
+  EXPECT_EQ(cli(fleet, "seen nope"), "Err - not found");
+  EXPECT_EQ(cli(fleet, "seen k1 junk"), "Err - usage");
   EXPECT_EQ(cli(fleet, "forget k1"), "OK - key forgotten");
-  EXPECT_EQ(cli(fleet, "forget k1"), "Err - key not seen");
-  EXPECT_EQ(cli(fleet, "forget"), "Err - usage: forget <key>|all");
+  EXPECT_EQ(cli(fleet, "forget k1"), "Err - not found");
+  EXPECT_EQ(cli(fleet, "forget"), "Err - usage");
   EXPECT_EQ(cli(fleet, "forget all"), "OK - seen table cleared");
 }
 
 TEST_F(FleetHooksTest, UsageLines) {
-  EXPECT_EQ(cli(fleet, "bogus"), "Err - usage: on|off|chan|tag|reply|seen|forget");
+  EXPECT_EQ(cli(fleet, "bogus"), "Err - usage");
 }
 
 int main(int argc, char **argv) {

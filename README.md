@@ -24,8 +24,28 @@ originating node: each node's advert is forwarded at most once per window
 (up to 30 days), taming advert storms on busy channels while still relaying
 each node about once per window.
 
+Also independently of the rules, dead-pair backoff (`filter deadpair on`) learns
+flood request pairs (`REQ` and `ANON_REQ`) whose target never replies. After 8
+unanswered requests spanning at least 2 hours it forwards only one probe per
+hour until a reply from the target revives the pair. The learned table is
+RAM-only and starts empty after a reboot; only the on/off flag is saved. Off by
+default.
+
+Adapted from [ZephCore](https://github.com/liquidraver/ZephCore)'s dead-pair
+filter (ADR 0018, `zephcore/helpers/FwdFilter.*`, MIT); this fork integrates it
+into the filter subsystem and CLI.
+
+A small on-device behaviour scorer (`filter spam shadow|drop`, off by default)
+can flag or drop decrypted group-text floods from new names, repeated lines,
+fast resends and hub surges. Learned state is RAM-only (about 4 KB of lazily
+allocated heap) and the coefficient weights are fixed at build time. Inspired
+by Dale Ruane's repeater SpamScorer work in PR #41 and PR #54, and by
+Flackrat's openHop SpamGuard (clean-room implementation, no shared code). See
+[SPAM.md](./SPAM.md).
+
 → Full guide, including the complete predicate reference and CLI commands:
-**[FILTER.md](./FILTER.md)**
+**[FILTER.md](./FILTER.md)**, **[DEADPAIR.md](./DEADPAIR.md)** and
+**[SPAM.md](./SPAM.md)**
 
 ### 🔋 Battery gate
 
@@ -145,15 +165,22 @@ repeater flips back on its own. ESP32 fork builds also serve the same op
 stream over WiFi HTTP after `start ota` (ElegantOTA stays on port 80, the
 ops server is on port 8080), so a nearby phone can run the verified pipeline
 without LoRa airtime; the app prefers that when the firmware advertises it
-and falls back to the update page otherwise.
+and falls back to the update page otherwise. Newer firmware adds a read-only
+query endpoint so the app can diff the running image and compress the stream
+before sending. ESP32 repeater and observer builds also serve the same op
+stream over BLE GATT after `start ota ble`, without touching WiFi or MQTT.
 
 nRF52 repeaters are also supported through `*_repeater_ota` builds: external
 QSPI staging on boards with external flash, and a stripped dual slot on boards
 without it. Boards without a supported slot report the feature unsupported.
-The `ota status`, `ota abort` and `ota rollback` CLI commands are for
-diagnostics.
+`start ota` (or `start ota ble`) on these builds serves the same verified op
+stream over BLE GATT instead of the old seed-incompatible DFU service, so a
+nearby phone can update without LoRa airtime; plain non-OTA nRF52 repeaters
+keep DFU. The `ota status`, `ota abort` and `ota rollback` CLI commands are
+for diagnostics.
 
-→ Full guide: **[OTA.md](./OTA.md)**
+→ Full guide: **[OTA.md](./OTA.md)** and
+**[BLE_OTA.md](./BLE_OTA.md)** for BLE updates on nRF52 and ESP32.
 
 > **Partition change:** the 28 ESP32 repeaters still using `default.csv`, and
 > the other roles on those boards, need a full erase and merged reflash for OTA
@@ -219,6 +246,8 @@ Two channels:
 
 Flash as you would stock firmware, then follow
 [FILTER.md](./FILTER.md) to set your first rules over the CLI,
+[DEADPAIR.md](./DEADPAIR.md) if you want automatic backoff for unanswered
+flood requests,
 [FLEET.md](./FLEET.md) if you are running a fleet,
 [POWER.md](./POWER.md) if the node runs on solar or battery,
 [RADIO2.md](./RADIO2.md) if it should listen on a second preset,

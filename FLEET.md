@@ -404,12 +404,12 @@ All commands begin with `fleet`.
 | `fleet chan set <psk-hex>` | Set/replace the one fleet channel (16 or 32 bytes hex): `OK - fleet channel set h=XX (PSK holder = admin)` |
 | `fleet chan clear` | `OK - fleet channel cleared`: receipt stops, queued and armed scripts are cancelled, seen keys and counters kept |
 | `fleet tag add <tag>` | `OK - tag xiao added (2/8)`; duplicates no-op `OK` |
-| `fleet tag del <tag>` | `OK - tag xiao deleted` / `Err - tag xiao not set` |
+| `fleet tag del <tag>` | `OK - tag xiao deleted` / `Err - not found` |
 | `fleet tag list` | `tags: xiao siteA` or `tags: (none) - broadcast scripts only` |
 | `fleet tag clear` | `OK - tags cleared` |
 | `fleet reply [<secs>]` | Query or set the `!ack` jitter window (1–600 s; default 15) |
 | `fleet seen` | How many job keys are remembered: `seen 2/32` |
-| `fleet seen <key>` | `OK - key <key> seen` / `Err - key <key> not seen`: did this job run here? |
+| `fleet seen <key>` | `OK - key <key> seen` / `Err - not found`: did this job run here? |
 | `fleet forget <key>` | `OK - key forgotten`: re-arm one job for a deliberate re-run |
 | `fleet forget all` | `OK - seen table cleared`: re-arm everything |
 
@@ -525,6 +525,15 @@ filter add chan=#wardriving hops=[2,*] action=forward
 alice: !id 2026-06-13-rule-del
 filter del 2
 ```
+
+If you know the rule's index, `filter replace <idx> ...` overwrites it in
+place in one job, with no separate delete and no index shift. `filter insert
+<idx> ...` places a new rule at a chosen index and shifts later rules up. Both
+are index-based mutations like `filter del`: send them deliberately as one-shot
+jobs rather than re-sending after a reboot (a re-run resets the replaced rule's
+counters and rate state, and an insert can add a duplicate rule). If any earlier
+rule is inserted or deleted, re-check `filter list` before sending more
+index-based jobs.
 
 If you are not sure of the index, don't guess: run `filter list` with `!ack`
 and read the replies, or over a normal admin session per node, then send del

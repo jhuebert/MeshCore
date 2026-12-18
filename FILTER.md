@@ -42,7 +42,9 @@ Two honest limits on what "every packet" means:
   match it here even when you have the key. Use packet-level conditions
   (`route=`, `type=`, `chanhash=`) for that traffic.
 
-Everything is saved on the repeater and survives reboots.
+Rules, channels and settings are saved on the repeater and survive reboots.
+Runtime state (counters, advert cache and the dead-pair table) is RAM-only and
+starts fresh after a reboot.
 
 ## Quick start
 
@@ -101,17 +103,20 @@ Inside a single `sender=`/`text=` pattern, `|` is the OR. See
 
 - Some values accept comma-separated alternatives, which acts as an OR inside
   that one condition: `chan=#local,#weather`, `type=txt,data`. Only `type`,
-  `chan`, `hsize`, and `region` support this. `sender=Alice,Bob` searches for
+  `chan`, `src`, `hsize`, and `region` support this. `sender=Alice,Bob` searches for
   the literal text `Alice,Bob`. It is not a list.
 - Rules are evaluated **top to bottom**: the first enabled rule whose conditions all match decides the packet's fate, and later rules are not consulted. A rule with `action=forward` is terminal too: it counts the hit and forwards the packet, skipping the rest of the list.
 - Decryption-dependent conditions (keyed `chan=`, `sender=`, `text=`) can only match traffic the repeater actually decrypts. A rule carrying any of them is skipped for packets that never decrypt (adverts, wrong or missing keys), so a later packet-level rule still decides those.
 - Name each condition once per rule. Repeating a key (e.g. a second `text=`)
   replaces the earlier value rather than adding another condition. That includes
-  the list conditions: `type=advert type=txt` is just `type=txt`, and
-  `chan=#a chan=#b` is just `chan=#b`. Repeating `path=` replaces the whole
-  chain. `chanhash=` is a separate condition, so it survives a repeated `chan=`.
-- A rule without `type=` applies to **all** packet types, including adverts and
-  telemetry. Add `type=` when you want to narrow it.
+  the list conditions: `type=advert type=txt` is just `type=txt`,
+  `chan=#a chan=#b` is just `chan=#b`, and `src=A7 src=11` is just `src=11`.
+  Repeating `path=` replaces the whole chain. `chanhash=` is a separate
+  condition, so it survives a repeated `chan=`.
+- A rule without `type=` does not narrow the packet type: its other conditions
+  still decide which packets can match. Add `type=` when you want to narrow it;
+  predicates tied to one kind of packet (`src`, `hops`, `path`, `region`,
+  `chan`, `chanhash`, `sender`, `text`) never match other types.
 - Invalid input is rejected with `Err - ...`; no half-added rule is left behind.
 
 ## What you can match on
@@ -126,6 +131,8 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `hops` | interval | Flood hop count (direct packets never match) |
 | `len` | interval | Payload size in bytes |
 | `snr` | interval, dB | Received signal strength at your repeater |
+| `rssi` | interval, dBm | Received signal level at your repeater, whole dBm |
+| `src` | 2 hex digits (comma-combine, up to 4) | Source hash byte carried by `req`, `response`, `msg` and `path` packets |
 | `path` | `[^]HEX>HEX>…[$]` | Repeater IDs on the flood path (see [path examples](#path)) |
 | `hsize` | `1..4` (comma-combine) | Path ID size used by the packet. `4` is accepted for completeness but is reserved by the protocol and never appears on air |
 | `chan` | channel name(s) | Keyed channel, proven by decryption (see [Channels](#channels-senders-and-message-text)) |
@@ -138,12 +145,13 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `action` | `drop` (default) or `forward` | What to do on a match: `drop` discards the packet, `forward` stops the rule list and lets it through (see [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode)). Upgrading from firmware that called this `logonly`: such rules now read as `forward`: the stored value is unchanged, only the keyword and display moved. The *rule ordering* around them is not identical on old firmware (see [Upgrading from earlier firmware](#upgrading-from-earlier-firmware)) |
 
 `chan`, `sender`, and `text` are content conditions: they are checked after the
-message is decrypted. Everything else is checked before forwarding and works on
-every packet, including adverts.
+message is decrypted. Everything else is checked before forwarding: `src` only
+has a value on `req`, `response`, `msg` and `path`, and the rest apply to every
+packet, including adverts.
 
 ### Interval syntax
 
-Used by `hops`, `len`, and `snr`:
+Used by `hops`, `len`, `snr`, and `rssi`:
 
 | You type | Meaning |
 |---|---|
@@ -159,7 +167,10 @@ is rounded to the nearest one (`snr=-8.5` means −8.50 dB; `snr=-8.6` becomes
 −8.50). SNR is stored as signed quarter-dB values, so the usable range is
 −32768…32767 quarter-dB, far beyond any real radio reading. Plain numeric
 predicates (`hops=`, `len=`) are unsigned and top out at 32767; the endpoints you
-can usefully write are much lower than that.
+can usefully write are much lower than that. `rssi=` takes plain signed whole
+dBm values (−32768…32767) with no fractional steps: the radio reading is
+rounded to the nearest dBm, `rssi=-80` means exactly −80 dBm, and
+`rssi=[*,-100]` means −100 dBm or weaker.
 
 ## Channels, senders, and message text
 
@@ -201,7 +212,7 @@ Content rules match against the repeater's store of named channels:
 - A `chan=` list can name every channel in the store. Its length is bounded by
   the CLI command length (about 180 characters), not by a limit of its own: a
   list of 32 short names fits, a list of long names may not. A command that
-  does not fit is refused whole (`Err - command too long`): it is never acted
+  does not fit is refused whole (`Err - usage`): it is never acted
   on as a truncated prefix.
 
 ### Sender and text
@@ -290,6 +301,55 @@ outside the window. Changing the window clears the advert history, since the
 slice length changes with it. The history is RAM-only and starts empty after a
 reboot.
 
+## Dead-pair backoff (unanswered requests)
+
+Another adaptive part of the filter, off by default: `filter deadpair on`.
+It learns flood request pairs whose target never replies and backs them off.
+
+- `REQ` pairs are keyed by requester byte and target byte; `ANON_REQ` pairs by
+  the first 4 bytes of the sender key and target byte.
+- After 8 unanswered requests spanning at least 2 hours the pair is dead and
+  only one probe per 60 minutes is forwarded. A `RESPONSE`, `PATH` or `TXT_MSG`
+  from the target revives the pair.
+- Direct, group, advert, ACK and other traffic are never tracked; requests
+  addressed to this repeater are never tracked or refused. Tracking runs after
+  every other forwarding check, so requests dropped by rules, region, hop limit,
+  loop detection, battery or radio2 policy do not count.
+- The 128-slot table and its counters are RAM-only and start empty after a
+  reboot. Only the on/off flag is saved in the filter config.
+- Refusals add their estimated airtime to the airtime-saved total shown by
+  `filter stats`. `filter stats reset` zeroes the dead-pair counters but keeps
+  the learned table; `filter deadpair clear` empties both.
+
+```text
+filter deadpair on       # opt in (filter must also be on)
+filter deadpair status   # table/dead counts and refusal/probe/timeout counters
+filter deadpair clear
+```
+
+See [DEADPAIR.md](./DEADPAIR.md) for limits, pairing collisions and examples.
+Adapted from ZephCore's dead-pair filter (`liquidraver/ZephCore`, ADR 0018,
+MIT). Thresholds are fixed constants in `PacketFilterConfig.h`.
+
+## Spam scorer
+
+A small behaviour-based scorer can flag or drop decrypted group-text floods:
+new or random-looking sender names, repeated lines and campaigns, fast resends,
+hub surges and a sender rate budget. It runs after the rule list, so an
+explicit `action=forward` rule always wins, and it is off by default. Learned
+state is RAM-only; mode and threshold are saved in `/fork_cfg`.
+
+```text
+filter spam              # status and totals
+filter spam shadow       # score and count flags, do not drop
+filter spam drop         # drop flagged messages (after warm-up)
+filter spam threshold 80
+filter spam reset        # zero totals only
+```
+
+See **[SPAM.md](./SPAM.md)** for scoring details, warm-up, limits and memory
+use.
+
 ## Command reference
 
 All commands begin with `filter`. They work identically over serial and remote
@@ -300,9 +360,11 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
 | `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
+| `filter insert <idx> <cond>=<val> ...` | Insert a new rule at index `<idx>` (0 to the current rule count); rules at and after `<idx>` shift up one index and keep their counters and rate state |
+| `filter replace <idx> <cond>=<val> ...` | Overwrite rule `<idx>` in place with a freshly parsed rule (old conditions are gone; the new rule is enabled with zeroed counters and rate state) |
 | `filter list [<start-idx>]` | One readable line per rule, e.g. `0: drop advert`; a listing cut for space ends with a `...` line: re-run with the index it implies (see below). State and rule count come from `filter`, per-rule counters from `filter stats` |
 | `filter stats` | Totals: limiter drops, regex aborts, airtime saved, and a per-rule hit count |
-| `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts). Rate state is **not** reset: a throttled rule gets no free pass, and advert history is kept |
+| `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts, dead-pair counters). Rate state is **not** reset: a throttled rule gets no free pass, advert history is kept, and the learned dead-pair table is kept |
 | `filter get <idx>` | Full detail of one rule, including its `throttle=`/`pass=` rate gate, hit count and saved-airtime stat |
 | `filter enable <idx>` / `filter disable <idx>` | Toggle a single rule |
 | `filter move <from> <to>` | Move a rule so it ends up **at** index `<to>` (the rules in between shift; hit counters travel with the rule) |
@@ -314,8 +376,15 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit` | Show the advert ratelimit window and live admission count |
 | `filter ratelimit advert <hours>` | Set the window (0–720 h; 0 = off) |
 | `filter ratelimit clear` | Empty the advert cache |
-| `filter stats` | Per-rule hit counters, limiter/abort counters, and total saved airtime with percentage (see below) |
-| anything else | Usage line listing the commands |
+| `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
+| `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
+| `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
+| `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, warm-up state (see [SPAM.md](./SPAM.md)) |
+| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Subject to `filter on` |
+| `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
+| `filter spam reset` | Zero the spam scorer counters only; learned state stays |
+| `filter stats` | Per-rule hit counters, limiter/abort counters, dead-pair refusals in airtime saved, and total saved airtime with percentage (see below) |
+| anything else | Error reply (`Err - usage`) |
 
 Notes:
 
@@ -352,11 +421,19 @@ Notes:
   0: drop advert` is not.
 - Deleting a rule shifts later rules down: delete rule 1 of 3 and the old
   rules 2 and 3 become 1 and 2. Re-check `filter list` after deletions.
+- Inserting a rule shifts rules at and after its index up one index; their
+  counters and rate state travel with them. `filter replace` keeps the rule at
+  its index but builds a fresh rule, so the old predicates and counters are
+  replaced. A refused `add`, `insert` or `replace` leaves the rule list and
+  channel store unchanged. `filter insert` is rejected with `Err - full` when
+  the store is full; `filter replace` still works then.
 - The repeater replies with short lines; `filter get <idx>` gives the most
   detail about a rule.
-- Counters (`filter stats`) and per-rule rate state reset to zero on reboot:
-  the rate state means each [`throttle=`](#throttle) rule grants one free pass
-  after a reboot; the rules themselves do not.
+- Counters (`filter stats`), the advert cache, the dead-pair table and per-rule
+  rate state reset to zero on reboot: the rate state means each
+  [`throttle=`](#throttle) rule grants one free pass after a reboot; the rules
+  themselves do not. `filter stats reset` keeps the advert cache, rate state and
+  dead-pair table.
 - `filter list` and `filter get` changed shape in 2026-10: the packed
   `<idx><e|d><D|F><digest>` listing and the `r0 en`/`r0 dis` prefix are gone,
   and a rule's digest is no longer printed anywhere. Rule indexes are unchanged,
@@ -485,8 +562,27 @@ filter list                    # rule 0 is the catch-all drop, rule 1 Alice's fo
 filter move 1 0                # Alice's rule ends up at index 0, above the drop
 ```
 
+Or insert the exception directly at index 0 instead of adding it at the end
+and moving it:
+
+```text
+filter insert 0 chan=#foo sender=^Alice$ action=forward
+```
+
 To preview how much the drop would remove before enforcing it, see
 [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode).
+
+### Changing a rule in place
+
+Overwrite a rule without deleting it and adding a replacement, and without
+shifting any other index:
+
+```text
+filter replace 2 chan=#test sender=^bob$ throttle=60
+```
+
+The new rule lands at index 2, enabled, with fresh counters and rate state.
+To move a rule to another index instead, use `filter move`.
 
 ### Turning a rule off temporarily
 
@@ -531,10 +627,11 @@ every packet type, and an advert does not match `type=txt,data`.
 Most payloads the repeater relays are **encrypted end-to-end**, so a rule can
 only see the envelope: `req`, `response`, `anonreq` and `msg` packets carry no
 readable sender or text. `sender=`, `text=` and `chan=` cannot match them:
-the repeater rejects such a rule outright (`Err - sender=/text=/chan= only
-match group traffic`) instead of accepting one that could never fire.
-Envelope predicates (`type`, `route`, `hops`, `len`, `snr`, `path`, `hsize`,
-`region`) all work normally on these types.
+the repeater rejects such a rule outright (`Err - value`) instead of accepting
+one that could never fire.
+Envelope predicates (`type`, `route`, `hops`, `len`, `snr`, `rssi`, `path`,
+`hsize`, `region`) all work normally on these types; `src` matches only `req`,
+`response`, `msg` and `path`, never `anonreq`.
 
 A note on visibility: the filter only sees traffic this repeater would relay.
 Direct-routed ACKs, answered requests and delivered messages are consumed by
@@ -587,6 +684,38 @@ not always unwanted, probe before you drop.
 | `filter add snr=[*,-8.5]` | −8.5 dB or weaker |
 | `filter add snr=(-8.5,0]` | Stronger than −8.5, up to 0 dB |
 | `filter add type=advert snr=[5,*]` | Adverts AND strong signal |
+
+### `rssi`
+
+Received signal level measured at **your** repeater, in whole dBm. Values are
+plain signed integers with no fractional steps; the radio's reading is rounded
+to the nearest dBm and captured when the packet arrives, so a delayed flood
+packet still compares against its own signal level. A packet with no recorded
+radio reading (for example, one injected through a bridge) does not match an
+`rssi=` condition.
+
+| Command | What matches |
+|---|---|
+| `filter add rssi=[*,-100]` | −100 dBm or weaker |
+| `filter add rssi=-50` | Exactly −50 dBm |
+| `filter add type=advert rssi=[-80,-50]` | Adverts AND signal between −80 and −50 dBm |
+
+### `src`
+
+The one-byte source hash carried by `req`, `response`, `msg` and `path`
+packets. `src=` takes up to 4 comma-separated 2-hex-digit bytes and matches
+`payload[1]` on those four packet types only. Every other packet type
+(adverts, group traffic, `anonreq`, whose second payload byte is an ephemeral
+key rather than a source hash) has no source hash to test, so a rule with
+`src=` does not match it. A packet of one of the four types too short to carry
+the byte does not match either. Because `chan=`, `chanhash=`, `sender=` and
+`text=` only match group traffic, a rule carrying both `src=` and any of them
+is rejected, as is a `type=` that names only other packet types.
+
+| Command | What matches |
+|---|---|
+| `filter add src=A7` | Traffic whose source hash byte is `A7` |
+| `filter add type=req,response src=A7,11` | Requests or responses from either of two source hashes |
 
 ### `path`
 
@@ -869,6 +998,7 @@ is only needed for initial flashing and emergencies.
 | Text pattern length | 63 characters |
 | Alternatives per pattern | 8 (`\|`-separated) |
 | Advert rate-limit window | 0–720 hours (0 = off) |
+| Dead-pair table | 128 pairs (RAM-only) |
 | CLI reply length | one short line; use `filter get <idx>` for detail |
 
 - Overly long or complex patterns are **rejected with an error**, not silently
@@ -877,8 +1007,8 @@ is only needed for initial flashing and emergencies.
   `sender=` fits about four short exact names (`^Alice$|^Bob$|^Carol$|^Dan$` is
   28 of 31 characters) and `text=` about eight. Need more? Add a second rule, or
   use one broader alternative such as `^Bot`.
-- Rules, channels, and settings survive reboots. Counters and the advert cache
-  do not: they start fresh after every reboot.
+- Rules, channels, and settings survive reboots. Counters, the advert cache and
+  the dead-pair table do not: they start fresh after every reboot.
 - An edit is written to flash about **3 seconds** after you make it (a burst of
   commands costs one write, not one each). Power the repeater off within that
   window and that edit is lost, everything before it is safe.
@@ -961,6 +1091,9 @@ you write firmware or tooling that touches the file.
   sequence of fields in the same shape (u16le id, u16le length, raw
   primitive bytes); a channel or rule is a nested message. No stored value
   is ever a whole struct image: each persisted member is its own field.
+  In the filter message, field 1 is the filter enabled flag, field 2 the
+  advert window, repeated fields 3 and 4 are channels and rules, and field 5
+  is the dead-pair enable flag. Learned dead-pair state is never stored.
 - Field ids are append-only within each message scope and are never
   reused; names do not exist on disk, so renaming a field in code/docs
   changes nothing in the file. Unknown fields are skipped by length, so a
@@ -1050,9 +1183,7 @@ filter add chan=#test sender=^BotA$|^WeatherBot$
   literal name `(Alice|Bob)`, escape the pipe: `^(Alice\|Bob)$`.
 - **At most 8 alternatives** per pattern; exceeding it is rejected. An empty
   alternative (`A|`, `|A`, `A||B`) is rejected too, because a blank branch would
-  match everything. Both errors name the pattern they came from:
-  `Err - too many alternatives (max 8) in sender regex`,
-  `Err - empty alternative in sender regex`.
+  match everything. Both errors answer `Err - value`.
 - **A literal pipe needs an escape:** `text=a\|b` matches `a|b`, and `|` inside
   brackets (`[|]`) is a literal pipe too. A pipe inside one of this guide's
   tables is written `\|`: that is the plain `|` you type, escaped so the table
@@ -1190,7 +1321,7 @@ filter stats
 
 | Symptom | Check |
 |---|---|
-| Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with a usage line and changes nothing |
+| Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with `Err - usage` and changes nothing |
 | A channel is missing from `filter chan list` | The store holds more than fits one reply: the listing ends with `next=N`; run `filter chan list N` for the rest |
 | `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A reply the fleet cut to fit one packet ends with `...` too. See [FLEET.md](./FLEET.md) |
 | Rule gets no hits | Is the filter on (`filter on`)? Is the rule enabled? Did an earlier rule match first? |
@@ -1200,11 +1331,10 @@ filter stats
 | Matches too broadly | Add `^`/`$` anchors; escape literal dots; remember `sender=Bot` matches `MyBot2` |
 | Combined rule matches nothing | Every condition must be true: test each one alone; check `route=`/case |
 | Pattern from an online tester misbehaves | Remove `/slashes/`, flags, groups, `{counts}`, `\b`. See the table above |
-| `Err - empty alternative in sender regex` | A `|` with nothing on one side: write `^A$\|^B$`, never end a pattern with a bare pipe |
-| `Err - too many alternatives (max 8) in text regex` | Fewer alternatives per pattern, a broader one (e.g. `^Bot`), or a second rule |
+| `Err - value` | Pattern too long or broken syntax; an empty alternative (`A\|`, `\|A`, `A\|\|B`) or more than 8 alternatives: shorten, simplify, or split into another rule |
 | Rule never fires, pattern looks odd (`*Bot`, `a**`, `A^B`) | Such a pattern matches nothing by design: nothing to repeat, or an anchor that is not at an edge. Rewrite it (`Bot\d*`, `^A.*B$`) |
 | Wrote `^(A\|B)$` and nothing matches | There are no groups: the `|` splits anyway, so it means *starts with `(A`* **or** *ends with `B)`*. Write `^A$\|^B$` |
-| "Bad/long regex" error | Pattern too long (see [Limits](#limits-and-good-to-knows)) or broken syntax; shorten or simplify |
+| `Err - value` from `sender=`/`text=` | Pattern too long (see [Limits](#limits-and-good-to-knows)) or broken syntax; shorten or simplify |
 | `aborted` counter grows | Pattern too complex, simplify it |
 | Drop rule never fires | An earlier overlapping rule (often a `forward` probe) is matching first |
 | A rule vanished after a reboot | The saved config was truncated or corrupt. Rules load only if each record is one this firmware could have written; the records that survived keep their indices, and everything from the first bad record on is dropped. Add the missing rules again with `filter add` |

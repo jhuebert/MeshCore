@@ -136,7 +136,10 @@ get wifi.status                 # wifi connected ip:192.0.2.10 rssi:-58
 and do not paste the output anywhere.
 
 `none` keeps the radio fully awake (best for an observer that streams); `min`
-and `max` trade latency for power. The observer manages Wi-Fi and reconnects
+and `max` trade latency for power. While BLE OTA has initialized the Bluetooth
+controller, a configured `none` is applied as `min` for the rest of that boot,
+because ESP-IDF coexistence refuses to enable Bluetooth with WiFi modem sleep
+off; the stored setting is unchanged. The observer manages Wi-Fi and reconnects
 automatically. Do not run two things that fight over the Wi-Fi interface.
 
 `start ota` serves the update page on the node's own address
@@ -149,6 +152,12 @@ Wi-Fi off, and `get wifi.status` shows the address while it is up. Without
 credentials, or when the station does not associate, the command falls back to
 the usual hotspot. Note that `start ota` waits for that association, so the
 loop is busy for a few seconds while it runs.
+
+`start ota ble` serves the BLE OTA GATT service instead without touching the
+WiFi station, broker slots or update page, so the observer keeps reporting
+while a nearby phone updates it over Bluetooth. BLE and WiFi share the radio:
+coexistence works with lower throughput, and the observer heap must be able to
+hold the BLE stack. See [BLE_OTA.md](./BLE_OTA.md).
 
 The observer gets UTC from NTP before it connects anywhere. The default server
 is `pool.ntp.org` with `time.google.com` and `time.cloudflare.com` as fallbacks;
@@ -294,12 +303,12 @@ There is no `mqtt3`.
 | `set mqtt.iata <code>` | 3 letters/digits, auto-uppercased; `XXX` reserved: `OK - MQTT setting saved` |
 | `set mqtt.origin <name>` | Human name for status messages; empty follows the node name |
 | `set mqtt.ntp <hostname>` | NTP server; `none` restores `pool.ntp.org` |
-| `set mqtt.interval <1-60>` | Status interval in minutes: `Err - interval must be 1-60 minutes` otherwise |
+| `set mqtt.interval <1-60>` | Status interval in minutes: `Err - range` otherwise |
 | `set mqtt.rx on\|off` | Master receive gate |
 | `set mqtt.status on\|off` | Status publish switch |
 | `set mqtt.packets on\|off` | Parsed-packet publish switch |
 | `set mqtt.raw on\|off` | Raw-frame publish switch |
-| `set mqtt.tx off\|on\|advert` | Own-transmission uplink: `Err - tx must be off, on, or advert` otherwise |
+| `set mqtt.tx off\|on\|advert` | Own-transmission uplink: `Err - value` otherwise |
 | `get mqtt.status` | Combined dashboard (see [Status](#reading-get-mqttstatus)) |
 | `mqtt recover` | Drop and rejoin the Wi-Fi station, then reconnect both slots: `OK - Wi-Fi reset requested` |
 | `get mqtt.iata` / `mqtt.origin` / `mqtt.ntp` | Current shared values |
@@ -311,12 +320,12 @@ There is no `mqtt3`.
 | Command | Effect |
 |---|---|
 | `set mqttN.enabled on\|off` | Enable/disable the slot: `OK - MQTT1 enabled` |
-| `set mqttN.server <host-or-URL>` | Broker address; empty clears: `Err - invalid or oversized MQTT setting` |
-| `set mqttN.port <1-65535>` | Port: `Err - port must be 1-65535` otherwise |
+| `set mqttN.server <host-or-URL>` | Broker address; empty clears: `Err - value` |
+| `set mqttN.port <1-65535>` | Port: `Err - range` otherwise |
 | `set mqttN.username <user>` / `password <pass>` | Password auth (audience must be empty) |
 | `set mqttN.audience <aud>` | JWT audience; empty clears JWT mode and reverts to password auth |
 | `set mqttN.owner <hex>` / `email <addr>` | Optional JWT claims |
-| `set mqttN.topic <template>` | Topic layout; empty restores the MeshCore default. The template may only use the known placeholders: `{iata}`, `{device}`, `{token}`, `{type}`. Anything else is refused (`Err - topic placeholder must be {iata}, {device}, {token} or {type}`), because an unknown one would be published verbatim and the whole feed would go to a topic nobody reads |
+| `set mqttN.topic <template>` | Topic layout; empty restores the MeshCore default. The template may only use the known placeholders: `{iata}`, `{device}`, `{token}`, `{type}`. Anything else is refused (`Err - value`), because an unknown one would be published verbatim and the whole feed would go to a topic nobody reads |
 | `set mqttN.token <token>` | Value for `{token}` in the template |
 | `get mqttN.status` | One slot's state: `mqtt1 <state> wifi:up q:0` |
 | `get mqttN.diag` | Last broker error and attempt history (see [Diagnostics](#reading-get-mqttndiag)) |

@@ -59,19 +59,19 @@ TEST_F(ObserverCliTest, SharedSettersAnswerAndStore) {
 
 TEST_F(ObserverCliTest, SharedSettersRefuseBadValues) {
   EXPECT_TRUE(run("set mqtt.iata x"));
-  EXPECT_EQ(said(), "Err - IATA must be 3 letters/digits; XXX is reserved");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_TRUE(run("set mqtt.iata XXXX"));
-  EXPECT_EQ(said(), "Err - IATA must be 3 letters/digits; XXX is reserved");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_TRUE(run("set mqtt.interval 0"));
-  EXPECT_EQ(said(), "Err - interval must be 1-60 minutes");
+  EXPECT_EQ(said(), "Err - range");
   EXPECT_TRUE(run("set mqtt.interval 61"));
-  EXPECT_EQ(said(), "Err - interval must be 1-60 minutes");
+  EXPECT_EQ(said(), "Err - range");
   EXPECT_TRUE(run("set mqtt.tx sometimes"));
-  EXPECT_EQ(said(), "Err - tx must be off, on, or advert");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_TRUE(run("set mqtt.rx maybe"));
-  EXPECT_EQ(said(), "Err - expected on or off");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_TRUE(run("set mqtt.ntp not a host"));
-  EXPECT_EQ(said(), "Err - invalid NTP server");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_FALSE(changed);
 }
 
@@ -98,13 +98,13 @@ TEST_F(ObserverCliTest, PerBrokerSettersAnswerAndStore) {
 
 TEST_F(ObserverCliTest, PerBrokerSettersRefuseBadValues) {
   EXPECT_TRUE(run("set mqtt1.port 0"));
-  EXPECT_EQ(said(), "Err - port must be 1-65535");
+  EXPECT_EQ(said(), "Err - range");
   EXPECT_TRUE(run("set mqtt1.port 70000"));
-  EXPECT_EQ(said(), "Err - port must be 1-65535");
+  EXPECT_EQ(said(), "Err - range");
   EXPECT_TRUE(run("set mqtt1.server not a url"));
-  EXPECT_EQ(said(), "Err - invalid or oversized MQTT setting");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_TRUE(run("set mqtt1.enabled maybe"));
-  EXPECT_EQ(said(), "Err - expected on or off");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_FALSE(changed);
 }
 
@@ -115,7 +115,7 @@ TEST_F(ObserverCliTest, TopicTemplateRefusesUnknownPlaceholders) {
 
   // a typo would publish the whole feed to a topic nobody reads
   EXPECT_TRUE(run("set mqtt1.topic meshcore/{iataa}/{device}"));
-  EXPECT_EQ(said(), "Err - topic placeholder must be {iata}, {device}, {token} or {type}");
+  EXPECT_EQ(said(), "Err - value");
   EXPECT_STREQ(config.brokers[0].topic, "meshcore/{iata}/{device}/{type}");   // unchanged
   EXPECT_FALSE(changed);
 }
@@ -131,7 +131,7 @@ TEST_F(ObserverCliTest, WifiSettersAndGetters) {
   EXPECT_EQ(said(), "OK - WiFi power save saved");
   EXPECT_EQ(config.wifi_power_save, 2);
   EXPECT_TRUE(run("set wifi.powersave sometimes"));
-  EXPECT_EQ(said(), "Err - expected none, min, or max");
+  EXPECT_EQ(said(), "Err - value");
 
   EXPECT_TRUE(run("get wifi.ssid"));
   EXPECT_EQ(said(), "mesh-net");
@@ -272,7 +272,7 @@ TEST_F(ObserverCliTest, ForeignCommandsAreNotOurs) {
   EXPECT_FALSE(run("get mqtt1.nosuchthing"));
   // an unsupported set is still the observer's to answer
   EXPECT_TRUE(run("set mqtt1.nosuchthing x"));
-  EXPECT_EQ(said(), "Err - unsupported MQTT/WiFi setting");
+  EXPECT_EQ(said(), "Err - unsupported");
 }
 
 TEST_F(ObserverCliTest, StateNames) {
@@ -982,6 +982,14 @@ TEST(MQTTObserverQueuePolicy, RetryScheduleStaysWithinJitterWindow) {
   EXPECT_LT(first.delay_ms, kRetryDelayBaseMs + kRetryDelayJitterMs);
   EXPECT_EQ(first.next_retry_ms, 1000u + first.delay_ms);
   EXPECT_EQ(retryDecision(false, kMaxQos0RetryAttempts, 1000).action, RetryAction::Drop);
+}
+
+TEST(MQTTObserverPowerPolicy, ClampsNoneOnlyWhileBleIsActive) {
+  using namespace MQTTObserverPowerPolicy;
+  EXPECT_EQ(effectiveWifiPowerSave(1, false), 1);
+  EXPECT_EQ(effectiveWifiPowerSave(1, true), 0);
+  EXPECT_EQ(effectiveWifiPowerSave(0, true), 0);
+  EXPECT_EQ(effectiveWifiPowerSave(2, true), 2);
 }
 
 TEST(MQTTObserverOtaStationPolicy, ArmsOnlyForStartOtaWithCredentialsAndNoLink) {

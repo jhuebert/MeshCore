@@ -82,7 +82,9 @@ jobs:
               return;
             }
             const gate = spawnSync('pio', ['test', '-e', 'native', '-e', 'native_kiss_modem',
-              '-e', 'native_packet_filter', '-e', 'native_battery_gate',
+              '-e', 'native_packet_filter', '-e', 'native_spam_scorer',
+              '-e', 'native_dead_pair',
+              '-e', 'native_battery_gate',
               '-e', 'native_ham_mode', '-e', 'native_fleet',
               '-e', 'native_fleet_noack', '-e', 'native_mesh_clock',
               '-e', 'native_rx_power_saving', '-e', 'native_radio2',

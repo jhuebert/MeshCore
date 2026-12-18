@@ -3,6 +3,7 @@
 #include "MQTTObserver.h"
 #include "MQTTObserverFormat.h"
 #include "MQTTObserverRecord.h"
+#include "../simple_repeater/BleOtaOps.h"
 #include "../simple_repeater/CliUtil.h"
 #include "../simple_repeater/ForkConfig.h"
 #include <Utils.h>
@@ -30,9 +31,10 @@ const char kConfigPath[] = "/mqtt_prefs";
 const uint32_t kBackoffMs[] = {10000, 30000, 60000, 120000, 300000};
 
 bool parseToggle(const char* value, uint8_t& enabled) {
-  if (strcmp(value, "on") == 0) { enabled = 1; return true; }
-  if (strcmp(value, "off") == 0) { enabled = 0; return true; }
-  return false;
+  bool on = false;
+  if (!cliOnOff(value, on)) return false;
+  enabled = on ? 1 : 0;
+  return true;
 }
 
 bool base64Url(const uint8_t* input, size_t input_len, char* output, size_t capacity,
@@ -812,10 +814,13 @@ void MQTTObserver::worker() {
       continue;
     }
 
-    if (active_wifi_power_save != _work_config.wifi_power_save) {
-      wifi_ps_type_t power_save = _work_config.wifi_power_save == 1 ? WIFI_PS_NONE :
-                                  _work_config.wifi_power_save == 2 ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM;
-      if (esp_wifi_set_ps(power_save) == ESP_OK) active_wifi_power_save = _work_config.wifi_power_save;
+    const uint8_t wanted_power_save =
+        MQTTObserverPowerPolicy::effectiveWifiPowerSave(
+            _work_config.wifi_power_save, BleOtaOps::coexistenceActive());
+    if (active_wifi_power_save != wanted_power_save) {
+      wifi_ps_type_t power_save = wanted_power_save == 1 ? WIFI_PS_NONE :
+                                  wanted_power_save == 2 ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM;
+      if (esp_wifi_set_ps(power_save) == ESP_OK) active_wifi_power_save = wanted_power_save;
     }
 
     const char* ntp_server = _work_config.ntp_server[0] ? _work_config.ntp_server : "pool.ntp.org";

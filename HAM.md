@@ -126,7 +126,7 @@ to 157 bytes.
 Usage, printed for `ham help` and for an unknown or malformed command:
 
 ```
-Err - usage: ham | ham on | ham off | ham callsign [CALL] | ham tx [N] | ham channel add|remove|list [#name] | ham channels | ham stats
+Err - usage
 ```
 
 ### `ham` / `ham status`
@@ -152,7 +152,7 @@ stores it uppercased. The value must be one word of 3 to 15 characters:
 
 ```
 OK - callsign set to N0CALL
-Err - callsign must be one word, 3..15 chars
+Err - name
 ```
 
 The reply adds a warning when the node name is over 23 bytes, the name budget
@@ -165,7 +165,7 @@ Shows or sets the power for publicly readable traffic, from -9 to 30 dBm:
 ```
 ham tx is 22 dBm
 OK - ham tx set to 22 dBm
-Err - ham tx must be a number from -9 to 30
+Err - range
 ```
 
 This never changes `set tx`, the power for encrypted traffic.
@@ -180,10 +180,10 @@ first, then your names. `ham channels` is an alias for `ham channel list`.
 OK - #test now uses ham power
 OK - #test removed
 Public, #test, #Nebraska
-Err - channel name must be one word, max 14 characters after #
-Err - #test is already on the list
-Err - #test is not on the list
-Err - channel list full (max 8); remove one first
+Err - name
+Err - exists
+Err - not found
+Err - full
 ```
 
 ### `ham stats`

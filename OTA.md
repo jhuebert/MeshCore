@@ -130,6 +130,21 @@ the firmware advertises `OTA_FEAT_WIFI_OTA`: it mirrors `ota stage` and
 `ota apply` as HTTP endpoints and feeds the same op frames in windows, so a
 nearby phone runs the verified pipeline without LoRa airtime. The stock page
 stays as a fallback, and a node without the feature bit behaves as before.
+Newer firmware also answers raw read-only queries on `POST /ota/query`
+(`OTA_FEAT_OPS_QUERY`): the app reads the running image's block hashes and
+sends only changed blocks plus compressed literals, still through the same
+verified staging session. Older firmware ignores the new endpoint and keeps
+the full-image window stream.
+
+On nRF52 `*_repeater_ota` builds, `start ota` starts a BLE GATT service that
+serves the same op stream over BLE instead of the old DFU service (which cannot
+update a seed-installed Stage0 image). ESP32 repeater and observer builds use
+the same GATT service with `start ota ble`; that command leaves WiFi, MQTT and
+the update page untouched, so observers keep reporting while BLE and WiFi
+share the radio. The app sees `OTA_FEAT_BLE_OTA` and can run the verified
+staging, apply and rollback pipeline from a nearby phone. Plain non-OTA nRF52
+repeaters keep DFU. See [BLE_OTA.md](./BLE_OTA.md) for the GATT service and
+query framing.
 
 ## If something goes wrong
 
