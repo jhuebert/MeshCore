@@ -183,6 +183,29 @@ TEST(SpamScorer, FastResendsDoNotCarryAcrossLines) {
   }
 }
 
+TEST(SpamScorer, FastResendsDecayOverTime) {
+  SpamScorer s;
+  s.setMode(SpamScorer::MODE_DROP, 0);
+  warmUp(s, 1000u);
+  const char* line = "Fast resend decay check with enough words here";
+  const uint32_t t0 = 9000u;
+  for (int i = 0; i < 4; i++) {
+    EXPECT_LT(s.evaluate(t0 + (uint32_t)i * 8u, 30, 0x7B, "Warm004", 7,
+                         line, strlen(line)), 100);
+  }
+  // Keep the sender active just under the hour so an un-decayed count would
+  // linger forever, then send a short burst >15 min after the last copy.
+  uint32_t t = t0 + 3000u;
+  EXPECT_LT(s.evaluate(t, 30, 0x7B, "Warm004", 7, line, strlen(line)), 100);
+  t += 3000u;
+  EXPECT_LT(s.evaluate(t, 30, 0x7B, "Warm004", 7, line, strlen(line)), 100);
+  t += 1200u;
+  for (int i = 0; i < 3; i++) {
+    EXPECT_LT(s.evaluate(t + (uint32_t)i * 8u, 30, 0x7B, "Warm004", 7,
+                         line, strlen(line)), 100) << "burst copy " << i;
+  }
+}
+
 TEST(SpamScorer, TickWrapDoesNotResurrectStaleEntry) {
   SpamScorer s;
   s.setMode(SpamScorer::MODE_DROP, 0);

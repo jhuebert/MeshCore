@@ -647,7 +647,7 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
       const uint32_t back = (uint16_t)(se->last_tick - se->line_first_tick);
       sameLine = se->last_line == fp && (ageTicks + back) <= SPAM_LINE_WIN_TICKS;
       uint8_t priorLine = sameLine ? senderLineCount(*se) : 0;
-      priorFast = (sameLine && ageS < SPAM_WIN_1H_S) ? senderFastCount(*se) : 0;
+      priorFast = sameLine ? decayCount(senderFastCount(*se), SPAM_WIN_1H_S, ageS) : 0;
       bool isFast = sameLine && ageTicks <= SPAM_FAST_TICKS;
       fastNow = (uint16_t)priorFast + (isFast ? 1 : 0);
       if (fastNow > 8) fastNow = 8;

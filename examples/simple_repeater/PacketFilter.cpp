@@ -1665,13 +1665,15 @@ static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
             mode, (unsigned)filter.getSpamThreshold(),
             (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
             (unsigned long)filter.getSpamDropped());
-    uint32_t rem = filter.spamWarmRemaining();
-    if (rem > 0) {
-      uint32_t hours = (rem + 3599UL) / 3600UL;
-      if (hours == 0) hours = 1;
-      buf.add("; warming up %luh", (unsigned long)hours);
-    } else {
-      buf.addStr("; warmed up");
+    if (filter.getSpamMode() != SpamScorer::MODE_OFF) {
+      uint32_t rem = filter.spamWarmRemaining();
+      if (rem > 0) {
+        uint32_t hours = (rem + 3599UL) / 3600UL;
+        if (hours == 0) hours = 1;
+        buf.add("; warming up %luh", (unsigned long)hours);
+      } else {
+        buf.addStr("; warmed up");
+      }
     }
   } else if (strcmp(cmd, "off") == 0 || strcmp(cmd, "shadow") == 0 || strcmp(cmd, "drop") == 0) {
     if (!args.noExtra(reply, cliErrUsage)) return;

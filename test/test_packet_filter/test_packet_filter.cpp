@@ -5550,8 +5550,9 @@ static uint8_t sendSpamText(FilterRules& filter, const char* sender, const char*
 }
 
 TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
+  g_mock_millis = 0;
   EXPECT_EQ(cli(filter, "spam"),
-            "spam off; threshold 80; scored 0; flagged 0; dropped 0; warming up 6h");
+            "spam off; threshold 80; scored 0; flagged 0; dropped 0");
   EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
   EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_SHADOW);
   EXPECT_EQ(cli(filter, "spam threshold 70"), "OK - spam threshold 70");
@@ -5563,8 +5564,10 @@ TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
   EXPECT_EQ(cli(filter, "spam reset"), "OK - spam counters reset");
   EXPECT_EQ(cli(filter, "spam drop"), "OK - spam drop");
   EXPECT_NE(cli(filter, "spam").find("spam drop; threshold 70;"), std::string::npos);
+  EXPECT_NE(cli(filter, "spam").find("warming up"), std::string::npos);
   EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
   EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(cli(filter, "spam").find("warming"), std::string::npos);
 }
 
 TEST_F(FilterTest, SpamStatusReportsTimeWarmedUp) {

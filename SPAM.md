@@ -45,7 +45,7 @@ Start in `shadow`, watch `flagged` against `scored` for a while, then switch to
 
 | Command | Effect |
 |---|---|
-| `filter spam` | Status: mode, threshold, scored/flagged/dropped totals, and `warming up Nh` or `warmed up` |
+| `filter spam` | Status: mode, threshold, scored/flagged/dropped totals, and while enabled `warming up Nh` or `warmed up` |
 | `filter spam off` / `shadow` / `drop` | Set the mode (saved in `/fork_cfg`) |
 | `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
 | `filter spam reset` | Zero the three counters only; learned state and convicted lines stay |
@@ -78,8 +78,8 @@ For each active sender (48 bounded entries, 16 sets x 3 ways):
 
 - messages in the last 10 minutes, decayed smoothly as a sliding window;
 - copies of the same line in the last 6 hours, and a dense floor of 5 copies within 15 minutes;
-- fast same-line resends (new copy within 20 seconds of the previous one) in
-  the last hour.
+- fast same-line resends (new copy within 20 seconds of the previous one),
+  decayed over the last hour.
 
 ### Lines and campaigns
 
