@@ -1019,7 +1019,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   uptime_millis = 0;
   next_local_advert = next_flood_advert = 0;
   dirty_contacts_expiry = 0;
-  last_read_time = 0;
+  last_read_time = (uint32_t)(0 - SENSOR_READ_INTERVAL_SECS * 1000UL);
   set_radio_at = revert_radio_at = 0;
   _logging = false;
   region_load_active = false;
@@ -1461,8 +1461,9 @@ void MyMesh::loop() {
     MESH_DEBUG_PRINTLN("Radio params restored");
   }
 
-  uint32_t curr = getRTCClock()->getCurrentTime();
-  if (curr >= last_read_time + SENSOR_READ_INTERVAL_SECS) {
+  uint32_t now_ms = millis();
+  if ((uint32_t)(now_ms - last_read_time) >= SENSOR_READ_INTERVAL_SECS * 1000UL) {
+    uint32_t curr = getRTCClock()->getCurrentTime();
     telemetry.reset();
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
     // query other sensors -- target specific
@@ -1501,7 +1502,7 @@ void MyMesh::loop() {
       }
     }
 
-    last_read_time = curr;
+    last_read_time = now_ms;
   }
 
   // is pending dirty contacts write needed?
