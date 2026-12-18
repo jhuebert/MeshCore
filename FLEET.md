@@ -526,6 +526,15 @@ alice: !id 2026-06-13-rule-del
 filter del 2
 ```
 
+If you know the rule's index, `filter replace <idx> ...` overwrites it in
+place in one job, with no separate delete and no index shift. `filter insert
+<idx> ...` places a new rule at a chosen index and shifts later rules up. Both
+are index-based mutations like `filter del`: send them deliberately as one-shot
+jobs rather than re-sending after a reboot (a re-run resets the replaced rule's
+counters and rate state, and an insert can add a duplicate rule). If any earlier
+rule is inserted or deleted, re-check `filter list` before sending more
+index-based jobs.
+
 If you are not sure of the index, don't guess: run `filter list` with `!ack`
 and read the replies, or over a normal admin session per node, then send del
 jobs addressed to the cohorts whose layout you know. A mis-addressed `del`

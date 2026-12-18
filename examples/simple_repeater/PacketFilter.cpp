@@ -198,12 +198,18 @@ void FilterRules::resetStats() {
 
 // ---------------------------------------------------------------- rule management
 
+// Fresh rule defaults: zeroed predicates and RAM-only state, enabled drop.
+// Shared by addRule() and the CLI's in-place replace candidate.
+static void initRule(FilterRule& r) {
+  memset(&r, 0, sizeof(FilterRule));
+  r.enabled = true;
+  r.action = FILTER_ACT_DROP;
+}
+
 FilterRule* FilterRules::addRule() {
   if (num_rules >= FILTER_MAX_RULES) return NULL;
   FilterRule* r = &rules[num_rules++];
-  memset(r, 0, sizeof(FilterRule));
-  r->enabled = true;
-  r->action = FILTER_ACT_DROP;
+  initRule(*r);
   markDirty();
   return r;
 }
@@ -1703,33 +1709,31 @@ static void cliChanDel(FilterRules& filter, CliCursor& args, char* reply) {
   snprintf(reply, CLI_REPLY_MAX, "OK - chan %s deleted", name);
 }
 
-// Undo a rejected `filter add`: the half-built rule plus any channel `chan=`
-// auto-provisioned while parsing. A stored '#' key is not inert — it makes the
-// repeater a decryption candidate for that channel — so it must not outlive a
-// failed add. Auto-provisioned names are appended, so dropping the tail is safe.
-static void rollbackAdd(FilterRules& filter, int idx, int chans_before) {
-  filter.delRule(idx);
+// Undo a refused rule command's auto-provisioned `chan=` channels. A stored
+// '#' key is not inert: it makes the repeater a decryption candidate for that
+// channel, so it must not outlive a failed command. Auto-provisioned names are
+// appended, so dropping the tail is safe.
+static void rollbackChannels(FilterRules& filter, int chans_before) {
   for (int i = filter.getNumChannels(); i > chans_before; i--) filter.delChannel(i - 1);
 }
 
-static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
-  FilterRule* r = filter.addRule();
-  if (r == NULL) { strcpy(reply, cliErrFull); return; }
-  int idx = filter.getNumRules() - 1;
-  int chans_before = filter.getNumChannels();
-
+// Parse and validate the remaining key=value conditions into `r`. A refused
+// command drops the channels its earlier chan= values auto-provisioned.
+static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, CliCursor& args,
+                      char* reply) {
+  const int chans_before = filter.getNumChannels();
   char* tok;
   while ((tok = args.next()) != NULL) {
     char* eq = strchr(tok, '=');
     if (eq == NULL) {
       strcpy(reply, cliErrValue);
-      rollbackAdd(filter, idx, chans_before);
-      return;
+      rollbackChannels(filter, chans_before);
+      return false;
     }
     *eq = 0;
     if (!addRuleParam(filter, r, regions, tok, eq + 1, reply)) {
-      rollbackAdd(filter, idx, chans_before);
-      return;
+      rollbackChannels(filter, chans_before);
+      return false;
     }
   }
   const uint16_t type_all = ruleTypeMask(r);
@@ -1741,8 +1745,8 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, cha
   if (has_content && type_all != 0 &&
       !(type_all & (FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) {
     strcpy(reply, cliErrValue);
-    rollbackAdd(filter, idx, chans_before);
-    return;
+    rollbackChannels(filter, chans_before);
+    return false;
   }
   // src= only matches req/response/msg/path, so it cannot combine with
   // group-only predicates or a type list naming only other types.
@@ -1750,9 +1754,28 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, cha
       (has_content || (r->chan_flags & FILTER_CHANFLG_HASH_SET) ||
        (type_all != 0 && !(type_all & FILTER_TYPE_SRC_MASK)))) {
     strcpy(reply, cliErrValue);
-    rollbackAdd(filter, idx, chans_before);
-    return;
+    rollbackChannels(filter, chans_before);
+    return false;
   }
+  return true;
+}
+
+// Append and parse a new rule; a refused parse removes the half-added tail.
+static bool parseNewRule(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply,
+                         int& idx) {
+  FilterRule* r = filter.addRule();
+  if (r == NULL) { strcpy(reply, cliErrFull); return false; }
+  idx = filter.getNumRules() - 1;
+  if (!parseRule(filter, r, regions, args, reply)) {
+    filter.delRule(idx);
+    return false;
+  }
+  return true;
+}
+
+static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  int idx;
+  if (!parseNewRule(filter, regions, args, reply, idx)) return;
   snprintf(reply, CLI_REPLY_MAX, "OK - rule %d added", idx);
 }
 
@@ -2012,13 +2035,38 @@ static void cliStats(FilterRules& filter, char* reply) {
   }
 }
 
-static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
-  if (arg == NULL || arg[0] < '0' || arg[0] > '9') { strcpy(reply, cliErrValue); return false; }
-  char* end;
-  long v = strtol(arg, &end, 10);   // full token must be consumed ("0x10" is not an index)
-  if (*end != 0 || v < 0 || v >= filter.getNumRules()) { strcpy(reply, cliErrNotFound); return false; }
+// Parse a decimal rule index in 0..max_idx. A token with non-digits is
+// Err - value; a decimal number outside the range returns `past_reply`.
+static bool cliRuleIdxMax(char* arg, int max_idx, int& idx, const char* past_reply, char* reply) {
+  long v;
+  if (!allDigits(arg)) { strcpy(reply, cliErrValue); return false; }
+  if (!parseIntRange(arg, 0, max_idx, &v)) { strcpy(reply, past_reply); return false; }
   idx = (int)v;
   return true;
+}
+
+static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
+  return cliRuleIdxMax(arg, filter.getNumRules() - 1, idx, cliErrNotFound, reply);
+}
+
+static void cliInsert(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  int idx;
+  if (!cliRuleIdxMax(args.next(), filter.getNumRules(), idx, cliErrRange, reply)) return;
+  int at;
+  if (!parseNewRule(filter, regions, args, reply, at)) return;
+  filter.moveRule(at, idx);   // append then move: existing rules keep their state
+  snprintf(reply, CLI_REPLY_MAX, "OK - rule %d inserted", idx);
+}
+
+static void cliReplace(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  int idx;
+  if (!cliRuleIdx(filter, args.next(), idx, reply)) return;
+  FilterRule candidate;
+  initRule(candidate);
+  if (!parseRule(filter, &candidate, regions, args, reply)) return;
+  *filter.getRule(idx) = candidate;
+  filter.markDirty();
+  snprintf(reply, CLI_REPLY_MAX, "OK - rule %d replaced", idx);
 }
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
@@ -2061,6 +2109,10 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     }
   } else if (strcmp(cmd, "add") == 0) {
     cliAdd(filter, regions, args, reply);
+  } else if (strcmp(cmd, "insert") == 0) {
+    cliInsert(filter, regions, args, reply);
+  } else if (strcmp(cmd, "replace") == 0) {
+    cliReplace(filter, regions, args, reply);
   } else if (strcmp(cmd, "list") == 0) {
     char* tok = args.next();
     int start = 0;
