@@ -455,8 +455,13 @@ TEST_F(FilterTest, DisabledFilterAllowsEverything) {
   EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW);
 }
 
-TEST_F(FilterTest, EmptyRuleMatchesEverything) {
-  ASSERT_EQ(cli(filter, "add"), "OK - rule 0 added");
+TEST_F(FilterTest, EmptyAddRejected) {
+  EXPECT_EQ(cli(filter, "add"), "Err - usage");
+  EXPECT_EQ(filter.getNumRules(), 0);
+}
+
+TEST_F(FilterTest, WildcardRuleMatchesEverything) {
+  ASSERT_EQ(cli(filter, "add type=any"), "OK - rule 0 added");
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
   EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_DROP);
 }
@@ -4021,7 +4026,7 @@ TEST_F(FilterTest, AirSavedPercentageCountsContentOnce) {
   filter.checkPacket(&pkt, 0, nullptr, EST_AIR);
   EXPECT_EQ(filter.getAirEvaluatedMs(), 2 * EST_AIR);
   filter.clearRules();
-  expectOk(filter, "add");
+  expectOk(filter, "add type=any");
   filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, nullptr, 0, nullptr, EST_AIR);
   EXPECT_EQ(filter.getAirEvaluatedMs(), 3 * EST_AIR);
   filter.checkPacket(&pkt, 0, nullptr, EST_AIR);
@@ -4036,7 +4041,7 @@ TEST_F(FilterTest, AirSavedPercentageCountsContentOnce) {
 TEST_F(FilterTest, AirSavedPercentageIgnoresStaleContentVerdicts) {
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 1);
   mesh::GroupChannel channel = {};
-  expectOk(filter, "add");
+  expectOk(filter, "add type=any");
   filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, nullptr, 0, nullptr, EST_AIR);
   pkt.payload[0] ^= 1;   // same buffer, different content
   filter.checkPacket(&pkt, 0, nullptr, EST_AIR);
@@ -4049,7 +4054,7 @@ TEST_F(FilterTest, AirSavedPercentageIgnoresStaleContentVerdicts) {
 }
 
 TEST_F(FilterTest, AirSavedPercentageSummarySurvivesHitTruncation) {
-  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add");
+  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add type=any");
   mesh::Packet adv = makeAdvert(AIR_KEY);
   filter.checkPacket(&adv, 0, nullptr, UINT32_MAX);
   filter.checkPacket(&adv, 0, nullptr, UINT32_MAX);
@@ -4372,6 +4377,7 @@ TEST_F(FilterTest, AddForwardAction) {
 
 TEST_F(FilterTest, AddRejectsBadValues) {
   struct { const char* cmd; const char* err_fragment; } cases[] = {
+    { "add", "Err - usage" },
     { "add foo=bar", "Err - not found" },
     { "add nokeyvalue", "Err - value" },
     { "add type=wat", "Err - not found" },

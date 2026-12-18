@@ -1,3 +1,8 @@
+- **Bare `filter add` is rejected.** `filter add` with no arguments used to
+  add an empty rule that matched every packet and dropped it, silently cutting
+  the repeater off. It now replies `Err - usage` and adds nothing. Rules
+  already stored in a config still load and match as before. See
+  [FILTER.md](./FILTER.md).
 - **Filter rules can match source hash and received signal level.** `src=`
   matches up to 4 source-hash bytes (2 hex digits each) on `req`, `response`,
   `msg` and `path` packets; other packet types (including `anonreq`, whose

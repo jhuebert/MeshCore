@@ -123,6 +123,7 @@ Inside a single `sender=`/`text=` pattern, `|` is the OR. See
 
 Each `filter add` takes one or more of these `key=value` conditions, separated
 by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
+A bare `filter add` with no arguments is refused with `Err - usage`.
 
 | Condition | Values | Matches |
 |---|---|---|

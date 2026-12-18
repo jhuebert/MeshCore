@@ -1713,13 +1713,17 @@ static void rollbackAdd(FilterRules& filter, int idx, int chans_before) {
 }
 
 static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  char* tok = args.next();
+  if (tok == NULL) {
+    strcpy(reply, cliErrUsage);   // empty rule would match every packet and drop it
+    return;
+  }
   FilterRule* r = filter.addRule();
   if (r == NULL) { strcpy(reply, cliErrFull); return; }
   int idx = filter.getNumRules() - 1;
   int chans_before = filter.getNumChannels();
 
-  char* tok;
-  while ((tok = args.next()) != NULL) {
+  do {
     char* eq = strchr(tok, '=');
     if (eq == NULL) {
       strcpy(reply, cliErrValue);
@@ -1731,7 +1735,7 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, cha
       rollbackAdd(filter, idx, chans_before);
       return;
     }
-  }
+  } while ((tok = args.next()) != NULL);
   const uint16_t type_all = ruleTypeMask(r);
   const bool has_content = contentPredicates(r) != FILTER_CONTENT_NONE;
   // sender=/text=/chan= can only ever be decided on decrypted group traffic;
