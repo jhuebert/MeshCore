@@ -1720,7 +1720,8 @@ static void rollbackChannels(FilterRules& filter, int chans_before) {
 // Parse and validate the remaining key=value conditions into `r`. A refused
 // command drops the channels its earlier chan= values auto-provisioned.
 static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, CliCursor& args,
-                      int chans_before, char* reply) {
+                      char* reply) {
+  const int chans_before = filter.getNumChannels();
   char* tok;
   while ((tok = args.next()) != NULL) {
     char* eq = strchr(tok, '=');
@@ -1759,15 +1760,22 @@ static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, Cl
   return true;
 }
 
-static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+// Append and parse a new rule; a refused parse removes the half-added tail.
+static bool parseNewRule(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply,
+                         int& idx) {
   FilterRule* r = filter.addRule();
-  if (r == NULL) { strcpy(reply, cliErrFull); return; }
-  int idx = filter.getNumRules() - 1;
-  int chans_before = filter.getNumChannels();
-  if (!parseRule(filter, r, regions, args, chans_before, reply)) {
+  if (r == NULL) { strcpy(reply, cliErrFull); return false; }
+  idx = filter.getNumRules() - 1;
+  if (!parseRule(filter, r, regions, args, reply)) {
     filter.delRule(idx);
-    return;
+    return false;
   }
+  return true;
+}
+
+static void cliAdd(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
+  int idx;
+  if (!parseNewRule(filter, regions, args, reply, idx)) return;
   snprintf(reply, CLI_REPLY_MAX, "OK - rule %d added", idx);
 }
 
@@ -2027,14 +2035,12 @@ static void cliStats(FilterRules& filter, char* reply) {
   }
 }
 
-// Parse a decimal rule index in 0..max_idx. A non-decimal or malformed token
-// is Err - value; a decimal number outside the range returns `past_reply`.
+// Parse a decimal rule index in 0..max_idx. A token with non-digits is
+// Err - value; a decimal number outside the range returns `past_reply`.
 static bool cliRuleIdxMax(char* arg, int max_idx, int& idx, const char* past_reply, char* reply) {
-  if (arg == NULL || arg[0] < '0' || arg[0] > '9') { strcpy(reply, cliErrValue); return false; }
-  char* end;
-  long v = strtol(arg, &end, 10);   // full token must be consumed ("0x10" is not an index)
-  if (*end != 0) { strcpy(reply, cliErrValue); return false; }
-  if (v < 0 || v > max_idx) { strcpy(reply, past_reply); return false; }
+  long v;
+  if (!allDigits(arg)) { strcpy(reply, cliErrValue); return false; }
+  if (!parseIntRange(arg, 0, max_idx, &v)) { strcpy(reply, past_reply); return false; }
   idx = (int)v;
   return true;
 }
@@ -2046,14 +2052,8 @@ static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
 static void cliInsert(FilterRules& filter, RegionMap* regions, CliCursor& args, char* reply) {
   int idx;
   if (!cliRuleIdxMax(args.next(), filter.getNumRules(), idx, cliErrRange, reply)) return;
-  FilterRule* r = filter.addRule();
-  if (r == NULL) { strcpy(reply, cliErrFull); return; }
-  int at = filter.getNumRules() - 1;
-  int chans_before = filter.getNumChannels();
-  if (!parseRule(filter, r, regions, args, chans_before, reply)) {
-    filter.delRule(at);
-    return;
-  }
+  int at;
+  if (!parseNewRule(filter, regions, args, reply, at)) return;
   filter.moveRule(at, idx);   // append then move: existing rules keep their state
   snprintf(reply, CLI_REPLY_MAX, "OK - rule %d inserted", idx);
 }
@@ -2063,8 +2063,7 @@ static void cliReplace(FilterRules& filter, RegionMap* regions, CliCursor& args,
   if (!cliRuleIdx(filter, args.next(), idx, reply)) return;
   FilterRule candidate;
   initRule(candidate);
-  int chans_before = filter.getNumChannels();
-  if (!parseRule(filter, &candidate, regions, args, chans_before, reply)) return;
+  if (!parseRule(filter, &candidate, regions, args, reply)) return;
   *filter.getRule(idx) = candidate;
   filter.markDirty();
   snprintf(reply, CLI_REPLY_MAX, "OK - rule %d replaced", idx);
