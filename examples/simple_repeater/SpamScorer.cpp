@@ -51,13 +51,14 @@ const int16_t SPAM_WEIGHTS_Q8[SPAM_FEATURE_COUNT] = {
 
 struct SpamSenderEntry {
   uint16_t hash;             // nonzero name hash
-  uint16_t last_tick;        // 4 s ticks since boot
+  uint16_t last_tick;        // 4 s ticks since boot, low 16 bits
   uint32_t last_line;        // line fingerprint
   uint16_t line_first_tick;  // first copy of last_line, 4 s ticks
+  uint16_t dense_first_tick; // start of the current 15 min repeat window
   uint8_t win10;             // decayed message count in 10 min
-  uint8_t line_count;        // copies of last_line in the 6 h window
-  uint8_t fast_count;        // fast same-line resends in the last hour
-  uint8_t fresh;             // name first seen after warm-up
+  uint8_t last_epoch;        // tick wrap counter, 4 s ticks
+  uint8_t counts;            // low nibble: line copies, high nibble: fast resends
+  uint8_t flags;             // bits 0..2: dense copies, bit 3: fresh name
 };
 
 struct SpamHubEntry {
@@ -67,6 +68,7 @@ struct SpamHubEntry {
   uint8_t new10;
   uint8_t rand10;
   uint8_t new1h;
+  uint8_t last_epoch;        // tick wrap counter
 };
 
 struct SpamLineEntry {
@@ -76,6 +78,7 @@ struct SpamLineEntry {
   uint16_t last_tick;
   uint8_t distinct;          // capped 3
   uint8_t new_posts;         // posts by new names
+  uint8_t last_epoch;        // tick wrap counter
 };
 
 struct SpamConvEntry {
@@ -100,6 +103,20 @@ struct SpamData {
   uint8_t pad[3];
 };
 
+// ------------------------------------------------------------------ time
+
+// 4 s ticks with a 16-bit low half plus an 8-bit wrap counter. The 24-bit
+// tick wraps after about 776 days, so entries stale for >6 h cannot look
+// recent after the old 16-bit (3 day) wrap.
+inline uint32_t tickFull(uint32_t now_s) {
+  return (now_s / SPAM_TICK_S) & 0x00FFFFFFu;
+}
+inline uint8_t tickEpoch(uint32_t full) { return (uint8_t)(full >> 16); }
+inline uint32_t tickAge(uint32_t now_full, uint8_t epoch, uint16_t tick) {
+  uint32_t then = ((uint32_t)epoch << 16) | tick;
+  return (now_full - then) & 0x00FFFFFFu;
+}
+
 // ------------------------------------------------------------------ hashing
 
 inline uint32_t fnvStep(uint32_t h, uint8_t b) { return (h ^ b) * 0x01000193u; }
@@ -110,8 +127,7 @@ uint32_t fnv1a32(const uint8_t* p, size_t n) {
   return h;
 }
 
-uint16_t nameHash(const char* s, size_t n) {
-  uint32_t v = fnv1a32((const uint8_t*)s, n);
+uint16_t nameHashFrom(uint32_t v) {
   uint16_t h = (uint16_t)((v >> 16) ^ v);
   return h ? h : 1;
 }
@@ -360,7 +376,6 @@ void lineFingerprint(const char* text, size_t len, uint32_t& fp, bool& sentence)
       run = 0;
       hasLetter = false;
     }
-    if (run == 65535) run = 65535;
   }
   if (words >= 4) {
     uint32_t low = total & 0x7FFFFFFFu;
@@ -383,6 +398,11 @@ void lineFingerprint(const char* text, size_t len, uint32_t& fp, bool& sentence)
 }
 
 // ------------------------------------------------------------- state helpers
+
+inline uint8_t senderLineCount(const SpamSenderEntry& e) { return e.counts & 0x0F; }
+inline uint8_t senderFastCount(const SpamSenderEntry& e) { return e.counts >> 4; }
+inline uint8_t senderDenseCount(const SpamSenderEntry& e) { return e.flags & 0x07; }
+inline bool senderFresh(const SpamSenderEntry& e) { return (e.flags & 0x08) != 0; }
 
 uint8_t decayCount(uint8_t count, uint32_t window_s, uint32_t age_s) {
   if (count == 0 || age_s >= window_s) return 0;
@@ -437,8 +457,10 @@ void bloomSet(SpamData& d, uint32_t h) {
 
 uint8_t warmFactor(const SpamData& d, uint32_t now_s) {
   if (!d.warm_set || d.warm_done) return d.warm_done ? 100 : 0;
+  if (SPAM_WARMUP_S == 0) return 100;
   uint32_t elapsed = now_s >= d.warm_start ? now_s - d.warm_start : 0;
-  uint32_t byTime = elapsed >= SPAM_WARMUP_S ? 100 : (elapsed * 100UL) / SPAM_WARMUP_S;
+  uint32_t byTime = elapsed >= SPAM_WARMUP_S ? 100
+      : (uint32_t)(((uint64_t)elapsed * 100ULL) / SPAM_WARMUP_S);
   uint32_t byNames = d.learned_names >= SPAM_WARMUP_NAMES ? 100
       : ((uint32_t)d.learned_names * 100UL) / SPAM_WARMUP_NAMES;
   return (uint8_t)(byTime > byNames ? byTime : byNames);
@@ -446,8 +468,9 @@ uint8_t warmFactor(const SpamData& d, uint32_t now_s) {
 
 void warmUpdate(SpamData& d, uint32_t now_s) {
   if (!d.warm_set) {
+    // now_s is uptime seconds, so lazily created state warms from boot.
     d.warm_set = 1;
-    d.warm_start = now_s;
+    d.warm_start = 0;
     d.warm_done = 0;
   }
   if (!d.warm_done && warmFactor(d, now_s) >= 100) d.warm_done = 1;
@@ -483,6 +506,9 @@ struct SpamScorer::State {
 static_assert(sizeof(SpamScorer) <= 32, "spam scorer handle must stay tiny");
 
 size_t SpamScorer::stateSize() {
+  static_assert(sizeof(SpamSenderEntry) == 16, "sender entry layout");
+  static_assert(sizeof(SpamHubEntry) == 10, "hub entry layout");
+  static_assert(sizeof(SpamLineEntry) == 20, "line entry layout");
   static_assert(sizeof(State) <= 4096, "spam scorer heap state must stay <= 4 KiB");
   return sizeof(State);
 }
@@ -503,9 +529,17 @@ bool SpamScorer::ensureState() {
 }
 
 void SpamScorer::resetAll() {
-  if (state_ != NULL) memset(&state_->d, 0, sizeof(state_->d));
+  if (state_ != NULL) {
+    delete state_;
+    state_ = NULL;
+  }
   resetConfig();
   resetCounters();
+  if (mode_ != MODE_OFF && ensureState()) {
+    state_->d.warm_set = 1;
+    state_->d.warm_start = 0;
+    state_->d.warm_done = 0;
+  }
 }
 
 void SpamScorer::resetCounters() { scored_ = flagged_ = dropped_ = 0; }
@@ -517,9 +551,26 @@ void SpamScorer::resetConfig() {
       ? SPAM_DEFAULT_THRESHOLD : 80;
 }
 
-void SpamScorer::setMode(uint8_t m) {
+void SpamScorer::setMode(uint8_t m, uint32_t now_s) {
   uint8_t clean = m <= (uint8_t)MODE_DROP ? m : (uint8_t)MODE_OFF;
-  if (clean != MODE_OFF) ensureState();   // reserve heap while it is fresh; best effort
+  if (clean == MODE_OFF) {
+    if (state_ != NULL) {
+      delete state_;
+      state_ = NULL;
+    }
+    mode_ = MODE_OFF;
+    return;
+  }
+  const bool was_off = (mode_ == MODE_OFF);
+  if (!ensureState()) {   // reserve heap while it is fresh; best effort
+    mode_ = clean;
+    return;
+  }
+  if (was_off || !state_->d.warm_set) {
+    state_->d.warm_set = 1;
+    state_->d.warm_start = now_s;
+    state_->d.warm_done = 0;
+  }
   mode_ = clean;
 }
 
@@ -533,6 +584,7 @@ bool SpamScorer::isWarming() const { return state_ == NULL || !state_->d.warm_do
 
 uint32_t SpamScorer::warmRemainingSeconds(uint32_t now_s) const {
   if (state_ != NULL && state_->d.warm_done) return 0;
+  if (SPAM_WARMUP_S == 0) return 0;
   if (state_ == NULL || !state_->d.warm_set) return SPAM_WARMUP_S;
   if (now_s < state_->d.warm_start) return SPAM_WARMUP_S;
   uint32_t elapsed = now_s - state_->d.warm_start;
@@ -548,11 +600,15 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
                              const char* text, size_t text_len) {
   scored_++;
   if (!ensureState()) return 0;
+  if (sender == NULL) sender_len = 0;
+  if (text == NULL) text_len = 0;
   SpamData& d = state_->d;
-  const uint16_t now_tick = (uint16_t)(now_s / SPAM_TICK_S);
+  const uint32_t now_full = tickFull(now_s);
+  const uint16_t now_tick = (uint16_t)now_full;
+  const uint8_t now_epoch = tickEpoch(now_full);
 
   const uint32_t nh32 = sender_len ? fnv1a32((const uint8_t*)sender, sender_len) : 0x811C9DC5u;
-  const uint16_t nh = sender_len ? nameHash(sender, sender_len) : 1;
+  const uint16_t nh = sender_len ? nameHashFrom(nh32) : 1;
   uint32_t fp = 1;
   bool isSentence = false;
   lineFingerprint(text ? text : "", text_len, fp, isSentence);
@@ -566,37 +622,48 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
   bool sExists = false;
   {
     uint16_t best = sBase;
-    int bestAge = -1;
+    uint32_t bestAge = 0;
     for (uint8_t w = 0; w < SPAM_SENDER_WAYS; w++) {
       SpamSenderEntry& e = d.senders[sBase + w];
       if (e.hash == nh) { best = (uint16_t)(sBase + w); sExists = true; break; }
       if (e.hash == 0) { best = (uint16_t)(sBase + w); sExists = false; break; }
-      int age = (int)((uint16_t)(now_tick - e.last_tick));
+      uint32_t age = tickAge(now_full, e.last_epoch, e.last_tick);
       if (age > bestAge) { bestAge = age; best = (uint16_t)(sBase + w); }
     }
     se = &d.senders[best];
   }
-  uint8_t prior10 = 0, priorFast = 0;
-  uint16_t fastNow = 0, lineCount = 1;
-  uint16_t lineFirstTick = now_tick;
+  uint8_t prior10 = 0, priorFast = 0, priorDense = 0;
+  uint16_t fastNow = 0, lineCount = 1, denseNow = 1;
+  uint16_t lineFirstTick = now_tick, denseFirstTick = now_tick;
   uint8_t fresh = 0;
   bool sameLine = false;
   if (sExists) {
-    uint16_t ageTicks = (uint16_t)(now_tick - se->last_tick);
-    uint32_t ageS = (uint32_t)ageTicks * SPAM_TICK_S;
+    uint32_t ageTicks = tickAge(now_full, se->last_epoch, se->last_tick);
+    uint32_t ageS = ageTicks * SPAM_TICK_S;
     if (ageTicks > SPAM_LINE_WIN_TICKS) {
       fresh = (isNew && d.warm_done) ? 1 : 0;
     } else {
       prior10 = decayCount(se->win10, SPAM_WIN_10M_S, ageS);
-      sameLine = se->last_line == fp &&
-                 (uint16_t)(now_tick - se->line_first_tick) <= SPAM_LINE_WIN_TICKS;
-      uint8_t priorLine = sameLine ? se->line_count : 0;
-      priorFast = ageS < SPAM_WIN_1H_S ? se->fast_count : 0;
+      const uint32_t back = (uint16_t)(se->last_tick - se->line_first_tick);
+      sameLine = se->last_line == fp && (ageTicks + back) <= SPAM_LINE_WIN_TICKS;
+      uint8_t priorLine = sameLine ? senderLineCount(*se) : 0;
+      priorFast = (sameLine && ageS < SPAM_WIN_1H_S) ? senderFastCount(*se) : 0;
       bool isFast = sameLine && ageTicks <= SPAM_FAST_TICKS;
       fastNow = (uint16_t)priorFast + (isFast ? 1 : 0);
+      if (fastNow > 8) fastNow = 8;
       lineCount = sameLine ? (uint16_t)(priorLine + 1) : 1;
+      if (lineCount > 12) lineCount = 12;
       lineFirstTick = sameLine ? se->line_first_tick : now_tick;
-      fresh = se->fresh;
+      if (sameLine && senderDenseCount(*se) > 0) {
+        uint16_t denseAge = (uint16_t)(now_tick - se->dense_first_tick);
+        if (denseAge <= SPAM_SELF_DENSE_TICKS) {
+          priorDense = senderDenseCount(*se);
+          denseFirstTick = se->dense_first_tick;
+        }
+      }
+      denseNow = (uint16_t)priorDense + 1;
+      if (denseNow > SPAM_SELF_DENSE_COUNT) denseNow = SPAM_SELF_DENSE_COUNT;
+      fresh = senderFresh(*se) ? 1 : 0;
     }
   } else {
     fresh = (isNew && d.warm_done) ? 1 : 0;
@@ -611,19 +678,19 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
   bool hExists = false;
   {
     uint16_t best = hBase;
-    int bestAge = -1;
+    uint32_t bestAge = 0;
     for (uint8_t w = 0; w < SPAM_HUB_WAYS; w++) {
       SpamHubEntry& e = d.hubs[hBase + w];
       if (e.key == hubKey) { best = (uint16_t)(hBase + w); hExists = true; break; }
       if (e.key == 0) { best = (uint16_t)(hBase + w); hExists = false; break; }
-      int age = (int)((uint16_t)(now_tick - e.last_tick));
+      uint32_t age = tickAge(now_full, e.last_epoch, e.last_tick);
       if (age > bestAge) { bestAge = age; best = (uint16_t)(hBase + w); }
     }
     he = &d.hubs[best];
   }
   uint8_t hMsgs10 = 0, hNew10 = 0, hRand10 = 0, hNew1h = 0;
   if (hExists) {
-    uint32_t ageH = (uint32_t)(uint16_t)(now_tick - he->last_tick) * SPAM_TICK_S;
+    uint32_t ageH = tickAge(now_full, he->last_epoch, he->last_tick) * SPAM_TICK_S;
     hMsgs10 = decayCount(he->msgs10, SPAM_WIN_10M_S, ageH);
     hNew10 = decayCount(he->new10, SPAM_WIN_10M_S, ageH);
     hRand10 = decayCount(he->rand10, SPAM_WIN_10M_S, ageH);
@@ -643,17 +710,19 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
   if (isSentence) {
     const uint16_t lBase = (uint16_t)((fp & (SPAM_LINE_SETS - 1)) * SPAM_LINE_WAYS);
     uint16_t best = lBase;
-    int bestAge = -1;
+    uint32_t bestAge = 0;
     bool lMatch = false;
     for (uint8_t w = 0; w < SPAM_LINE_WAYS; w++) {
       SpamLineEntry& e = d.lines[lBase + w];
       if (e.fp == fp) { best = (uint16_t)(lBase + w); lMatch = true; break; }
       if (e.fp == 0) { best = (uint16_t)(lBase + w); lMatch = false; break; }
-      int age = (int)((uint16_t)(now_tick - e.last_tick));
+      uint32_t age = tickAge(now_full, e.last_epoch, e.last_tick);
       if (age > bestAge) { bestAge = age; best = (uint16_t)(lBase + w); }
     }
     le = &d.lines[best];
-    if (lMatch && (uint16_t)(now_tick - le->first_tick) <= SPAM_LINE_WIN_TICKS) {
+    const uint32_t lastAge = lMatch ? tickAge(now_full, le->last_epoch, le->last_tick) : 0;
+    const uint32_t back = lMatch ? (uint16_t)(le->last_tick - le->first_tick) : 0;
+    if (lMatch && (lastAge + back) <= SPAM_LINE_WIN_TICKS) {
       lineValid = true;
       priorDistinct = le->distinct;
       priorNew = le->new_posts;
@@ -675,8 +744,7 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
 
   // Hard floors.
   uint8_t floor = 0;   // 0 none, 1 self, 2 convicted, 3 fast, 4 campaign, 5 rate, 6 hub new, 7 hub random
-  const bool denseSelf = isSentence && lineCount >= SPAM_SELF_DENSE_COUNT &&
-                         (uint16_t)(now_tick - lineFirstTick) <= SPAM_SELF_DENSE_TICKS;
+  const bool denseSelf = isSentence && denseNow >= SPAM_SELF_DENSE_COUNT;
   if (denseSelf || (isSentence && lineCount >= SPAM_SELF_FLOOD)) floor = 1;
   if (convicted && (isNew || lineCount >= 2) && floor == 0) floor = 2;
   if (isSentence && fastNow >= SPAM_FAST_FLOOR && lineCount >= 2 && floor == 0) floor = 3;
@@ -713,15 +781,17 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
   // Commit state after scoring.
   se->hash = nh;
   se->last_tick = now_tick;
+  se->last_epoch = now_epoch;
   se->last_line = fp;
   se->line_first_tick = lineFirstTick;
+  se->dense_first_tick = denseFirstTick;
   se->win10 = sender10 > 255 ? 255 : (uint8_t)sender10;
-  se->line_count = lineCount > 255 ? 255 : (uint8_t)lineCount;
-  se->fast_count = fastNow > 255 ? 255 : (uint8_t)fastNow;
-  se->fresh = fresh;
+  se->counts = (uint8_t)((lineCount & 0x0F) | ((fastNow & 0x0F) << 4));
+  se->flags = (uint8_t)((denseNow & 0x07) | (fresh ? 0x08 : 0));
 
   he->key = hubKey;
   he->last_tick = now_tick;
+  he->last_epoch = now_epoch;
   he->msgs10 = hubMsgs10 > 255 ? 255 : (uint8_t)hubMsgs10;
   he->new10 = hubNew10 > 255 ? 255 : (uint8_t)hubNew10;
   he->rand10 = hubRand10 > 255 ? 255 : (uint8_t)hubRand10;
@@ -729,6 +799,7 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
 
   if (isSentence && le != NULL) {
     le->last_tick = now_tick;
+    le->last_epoch = now_epoch;
     if (!lineValid) { le->s1 = 0; le->s2 = 0; le->s3 = 0; lS1 = 0; lS2 = 0; lS3 = 0; }
     if (lineDistinct > priorDistinct) {
       if (lS1 == 0) lS1 = nh;

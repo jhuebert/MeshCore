@@ -1156,9 +1156,13 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   bool enabledLocal = true;
   uint16_t advertLocal = 0;
   bool deadPairLocal = false;
-  uint8_t spamModeLocal = SPAM_DEFAULT_MODE <= SpamScorer::MODE_DROP ? SPAM_DEFAULT_MODE : SpamScorer::MODE_OFF;
-  uint8_t spamThresholdLocal = (SPAM_DEFAULT_THRESHOLD >= 1 && SPAM_DEFAULT_THRESHOLD <= 100)
-      ? SPAM_DEFAULT_THRESHOLD : 80;
+  const uint8_t spamModeDefault = (SPAM_DEFAULT_MODE >= SpamScorer::MODE_OFF &&
+                                   SPAM_DEFAULT_MODE <= SpamScorer::MODE_DROP)
+      ? (uint8_t)SPAM_DEFAULT_MODE : (uint8_t)SpamScorer::MODE_OFF;
+  const uint8_t spamThresholdDefault = (SPAM_DEFAULT_THRESHOLD >= 1 && SPAM_DEFAULT_THRESHOLD <= 100)
+      ? (uint8_t)SPAM_DEFAULT_THRESHOLD : (uint8_t)80;
+  uint8_t spamModeLocal = spamModeDefault;
+  uint8_t spamThresholdLocal = spamThresholdDefault;
   bool wholeInvalid = false;
   bool badChans = false;
   bool badRules = false;
@@ -1225,13 +1229,13 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
       case 6: {
         uint8_t v = 0;
         if (!in.u8Value(len, v)) wholeInvalid = true;
-        else spamModeLocal = v <= SpamScorer::MODE_DROP ? v : SPAM_DEFAULT_MODE;
+        else spamModeLocal = v <= SpamScorer::MODE_DROP ? v : spamModeDefault;
         break;
       }
       case 7: {
         uint8_t v = 0;
         if (!in.u8Value(len, v)) wholeInvalid = true;
-        else spamThresholdLocal = (v >= 1 && v <= 100) ? v : (uint8_t)SPAM_DEFAULT_THRESHOLD;
+        else spamThresholdLocal = (v >= 1 && v <= 100) ? v : spamThresholdDefault;
         break;
       }
       default:
@@ -1251,7 +1255,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     num_channels = nchans;
     num_rules = nrules;
     confineChanMasks(rules, num_rules, num_channels);
-    spam.setMode(spamModeLocal);
+    spam.setMode(spamModeLocal, (uint32_t)(uptimeMillis(millis()) / 1000UL));
     spam.setThreshold(spamThresholdLocal);
   }
   return true;
@@ -1661,13 +1665,13 @@ static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
             mode, (unsigned)filter.getSpamThreshold(),
             (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
             (unsigned long)filter.getSpamDropped());
-    if (filter.spamScorer().isWarming()) {
-      uint32_t rem = filter.spamWarmRemaining();
+    uint32_t rem = filter.spamWarmRemaining();
+    if (rem > 0) {
       uint32_t hours = (rem + 3599UL) / 3600UL;
       if (hours == 0) hours = 1;
       buf.add("; warming up %luh", (unsigned long)hours);
     } else {
-      buf.addStr("; names learned");
+      buf.addStr("; warmed up");
     }
   } else if (strcmp(cmd, "off") == 0 || strcmp(cmd, "shadow") == 0 || strcmp(cmd, "drop") == 0) {
     if (!args.noExtra(reply, cliErrUsage)) return;

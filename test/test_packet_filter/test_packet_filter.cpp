@@ -5529,6 +5529,7 @@ TEST_F(FilterTest, DeadPairFilterOffAndDeadPairSwitchGateLearning) {
 // ============================================================
 
 static void prewarmSpamScorer(FilterRules& filter, uint32_t now_s) {
+  filter.spamScorer().setMode(SpamScorer::MODE_SHADOW, now_s);
   for (int i = 0; i < 130; i++) {
     char name[16];
     snprintf(name, sizeof(name), "Warm%03d", i);
@@ -5564,6 +5565,15 @@ TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
   EXPECT_NE(cli(filter, "spam").find("spam drop; threshold 70;"), std::string::npos);
   EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
   EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_OFF);
+}
+
+TEST_F(FilterTest, SpamStatusReportsTimeWarmedUp) {
+  g_mock_millis = 0;
+  ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  g_mock_millis = (SPAM_WARMUP_S + 60u) * 1000u;
+  std::string status = cli(filter, "spam");
+  EXPECT_NE(status.find("warmed up"), std::string::npos);
+  EXPECT_EQ(status.find("warming up"), std::string::npos);
 }
 
 TEST_F(FilterTest, SpamDropUsesContentHookWithNoRules) {

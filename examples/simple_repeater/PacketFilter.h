@@ -361,7 +361,7 @@ public:
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
   uint8_t getSpamMode() const { return spam.getMode(); }
-  void setSpamMode(uint8_t m) { spam.setMode(m); markDirty(); }
+  void setSpamMode(uint8_t m) { spam.setMode(m, (uint32_t)(uptimeMillis(millis()) / 1000UL)); markDirty(); }
   uint8_t getSpamThreshold() const { return spam.getThreshold(); }
   void setSpamThreshold(uint8_t t) { spam.setThreshold(t); markDirty(); }
   uint32_t getSpamScored() const { return spam.getScored(); }

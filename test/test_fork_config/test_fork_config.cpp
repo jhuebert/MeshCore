@@ -416,6 +416,22 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   EXPECT_TRUE(forkC.loaded());
   EXPECT_EQ(c.filter.getSpamMode(), SpamScorer::MODE_OFF);
   EXPECT_EQ(c.filter.getSpamThreshold(), 80);
+
+  // Invalid stored values fall back to the defaults, not clamped garbage.
+  std::vector<uint8_t> bad;
+  appendField(bad, 1, { 1 });
+  appendField(bad, 2, u16le(0));
+  appendField(bad, 6, { 9 });
+  appendField(bad, 7, { 0 });
+  std::vector<uint8_t> badFile = { 'F', 'R', 'K', '1' };
+  appendTopField(badFile, FORK_FIELD_FILTER, bad);
+  Fixture d;
+  d.fs.files["/fork_cfg"] = badFile;
+  ForkConfig forkD(d.filter, d.batt, d.fleet, d.bot, d.clock, d.radio2, d.ham);
+  forkD.begin(&d.fs);
+  EXPECT_TRUE(forkD.loaded());
+  EXPECT_EQ(d.filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(d.filter.getSpamThreshold(), 80);
 }
 
 TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {

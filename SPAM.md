@@ -45,13 +45,15 @@ Start in `shadow`, watch `flagged` against `scored` for a while, then switch to
 
 | Command | Effect |
 |---|---|
-| `filter spam` | Status: mode, threshold, scored/flagged/dropped totals, and `warming up Nh` or `names learned` |
+| `filter spam` | Status: mode, threshold, scored/flagged/dropped totals, and `warming up Nh` or `warmed up` |
 | `filter spam off` / `shadow` / `drop` | Set the mode (saved in `/fork_cfg`) |
 | `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
 | `filter spam reset` | Zero the three counters only; learned state and convicted lines stay |
 
 Mode and threshold survive reboots. All learned state and counters are
 RAM-only: a reboot starts with an empty name memory and restarts the warm-up.
+Switching the scorer off releases its heap state; enabling it again starts a
+fresh warm-up.
 
 ## How it scores
 
@@ -63,10 +65,12 @@ decides the packet. The scorer then adds its own drop only when no rule matched.
 Sender names are remembered in two 1 KB Bloom generations (2 KB total) that
 rotate weekly, so a name stays familiar for one to two weeks. A
 missing sender name never counts as familiar. After a boot the memory is empty,
-so a new-name signal ramps in by whichever comes first: 6 hours since the
-first scored message, or 128 distinct names learned. **While warming up, the
-scorer still scores and counts flags, but never drops.** `filter spam` shows
-`warming up Nh` until the ramp completes, then `names learned`.
+so a new-name signal ramps in by whichever comes first: 6 hours after boot
+(or 6 hours after enabling the scorer at runtime), or 128 distinct names
+learned. The time ramp runs from boot, so an idle repeater is warm after 6
+hours even before its first message. **While warming up, the scorer still
+scores and counts flags, but never drops.** `filter spam` shows
+`warming up Nh` until the ramp completes, then `warmed up`.
 
 ### Sender activity and repeats
 
@@ -131,7 +135,7 @@ is at or above the threshold (default 80).
 
 ## Memory and tables
 
-The scorer state is one lazily allocated heap object of **3,860 bytes**. Only a
+The scorer state is one lazily allocated heap object of **4,052 bytes**. Only a
 small handle (about 20 bytes on 32-bit targets) sits in `FilterRules`, so
 classic ESP32 boards keep their static DRAM for the rest of the firmware. If
 allocation fails, the scorer fails open: it scores 0 and never drops.
@@ -142,9 +146,11 @@ Fixed table sizes:
 |---|---:|---:|
 | Name Bloom | 2 x 1024 B | 2,048 B total |
 | Senders | 48 | 16 B |
-| Hubs | 32 | 8 B |
-| Lines | 32 | 16 B |
+| Hubs | 32 | 10 B |
+| Lines | 32 | 20 B |
 | Convicted lines | 32 | 8 B |
+
+The tables total 4,032 B; the remaining 20 B is the fixed state header.
 
 ## Limits and good to know
 

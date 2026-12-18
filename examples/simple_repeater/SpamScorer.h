@@ -44,7 +44,9 @@ public:
   void resetConfig();
 
   // Mode and threshold are persisted by the caller (FilterRules/fork store).
-  void setMode(uint8_t m);
+  // `now_s` is uptime seconds used to start warm-up when the scorer is enabled
+  // from off; the default 0 matches boot-time config loading.
+  void setMode(uint8_t m, uint32_t now_s = 0);
   uint8_t getMode() const { return mode_; }
   void setThreshold(uint8_t t);
   uint8_t getThreshold() const { return threshold_; }
