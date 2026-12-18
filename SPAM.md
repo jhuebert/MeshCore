@@ -183,7 +183,17 @@ AGPL-3.0; this implementation shares no code with it.
 ## Verification
 
 Host-native suites cover the scorer vectors, warm-up gate, modes and CLI
-integration, plus the fork config round trip. The threshold and weight choices
-were tuned against synthetic attacks and replays of two real RemoteTerm
-captures (zero flags on both meshes after warm-up). On-air validation in
-`shadow` followed by `drop` is still the right rollout path for a new mesh.
+integration, plus the fork config round trip. A deterministic labelled
+benchmark (`test/test_spam_scorer/spam_bench.cpp`) runs three seeded synthetic
+corpora covering 14 attack families, ordinary repeater traffic, newcomers and
+a cold-boot attack, prints per-seed, aggregate and per-family metrics, and
+fails if spam capture falls below a minimum, false holds exceed a maximum, a
+genuine message gets too close to the threshold, or warm-up fails to suppress
+cold-boot drops. Run `pio test -e native_spam_scorer` to enforce the bounds, or
+`.pio/build/native_spam_scorer/program --gtest_filter='SpamBench.*'` to print
+the metrics table for comparing changes. Update the constants at the top of
+`spam_bench.cpp` only when a deliberate scoring change moves the baseline.
+The threshold and weight choices were also tuned against synthetic attacks and
+replays of two real RemoteTerm captures (zero flags on both meshes after
+warm-up). On-air validation in `shadow` followed by `drop` is still the right
+rollout path for a new mesh.
