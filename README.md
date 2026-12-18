@@ -35,8 +35,15 @@ Adapted from [ZephCore](https://github.com/liquidraver/ZephCore)'s dead-pair
 filter (ADR 0018, `zephcore/helpers/FwdFilter.*`, MIT); this fork integrates it
 into the filter subsystem and CLI.
 
+A small on-device behaviour scorer (`filter spam shadow|drop`, off by default)
+can flag or drop decrypted group-text floods from new names, repeated lines,
+fast resends and hub surges. Learned state is RAM-only (about 3.9 KB of lazily
+allocated heap) and the coefficient weights are fixed at build time. See
+[SPAM.md](./SPAM.md).
+
 → Full guide, including the complete predicate reference and CLI commands:
-**[FILTER.md](./FILTER.md)** and **[DEADPAIR.md](./DEADPAIR.md)**
+**[FILTER.md](./FILTER.md)**, **[DEADPAIR.md](./DEADPAIR.md)** and
+**[SPAM.md](./SPAM.md)**
 
 ### 🔋 Battery gate
 

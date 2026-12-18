@@ -387,6 +387,37 @@ TEST(ForkConfig, DeadPairFlagPersistsAndDefaultsOff) {
   EXPECT_FALSE(c.filter.isDeadPairEnabled());
 }
 
+TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
+  Fixture a;
+  a.filter.setSpamMode(SpamScorer::MODE_DROP);
+  a.filter.setSpamThreshold(60);
+  {
+    ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+    forkA.save(&a.fs);
+  }
+  Fixture b;
+  b.copyFilesFrom(a);
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  EXPECT_EQ(b.filter.getSpamMode(), SpamScorer::MODE_DROP);
+  EXPECT_EQ(b.filter.getSpamThreshold(), 60);
+  EXPECT_EQ(b.filter.getSpamScored(), 0u);   // learned state and counters are RAM-only
+
+  // An older filter message without fields 6 and 7 loads as off, threshold 80.
+  std::vector<uint8_t> msg;
+  appendField(msg, 1, { 1 });
+  appendField(msg, 2, u16le(0));
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+  Fixture c;
+  c.fs.files["/fork_cfg"] = file;
+  ForkConfig forkC(c.filter, c.batt, c.fleet, c.bot, c.clock, c.radio2, c.ham);
+  forkC.begin(&c.fs);
+  EXPECT_TRUE(forkC.loaded());
+  EXPECT_EQ(c.filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(c.filter.getSpamThreshold(), 80);
+}
+
 TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {
   Fixture a;
   setSomeValues(a);

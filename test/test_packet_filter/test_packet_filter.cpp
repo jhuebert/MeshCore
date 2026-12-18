@@ -5524,6 +5524,105 @@ TEST_F(FilterTest, DeadPairFilterOffAndDeadPairSwitchGateLearning) {
   EXPECT_EQ(filter.deadPairs().slot(0).streak, 1);
 }
 
+// ============================================================
+// UNIT TESTS: spam scorer integration (filter spam CLI + checkContent)
+// ============================================================
+
+static void prewarmSpamScorer(FilterRules& filter, uint32_t now_s) {
+  for (int i = 0; i < 130; i++) {
+    char name[16];
+    snprintf(name, sizeof(name), "Warm%03d", i);
+    filter.spamScorer().evaluate(now_s, (uint8_t)(1 + (i % 40)), 0x7A,
+                                 name, strlen(name), "Hi", 2);
+  }
+  filter.resetSpamCounters();
+}
+
+static uint8_t sendSpamText(FilterRules& filter, const char* sender, const char* text,
+                            uint32_t now_s) {
+  g_mock_millis = now_s * 1000u;
+  auto payload = makeGroupText(sender, text);
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                             payload.len, nullptr);
+}
+
+TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
+  EXPECT_EQ(cli(filter, "spam"),
+            "spam off; threshold 80; scored 0; flagged 0; dropped 0; warming up 6h");
+  EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_SHADOW);
+  EXPECT_EQ(cli(filter, "spam threshold 70"), "OK - spam threshold 70");
+  EXPECT_EQ(filter.getSpamThreshold(), 70);
+  EXPECT_EQ(cli(filter, "spam threshold 0"), "Err - range");
+  EXPECT_EQ(cli(filter, "spam threshold 101"), "Err - range");
+  EXPECT_EQ(cli(filter, "spam wat"), "Err - usage");
+  EXPECT_EQ(cli(filter, "spam drop junk"), "Err - usage");
+  EXPECT_EQ(cli(filter, "spam reset"), "OK - spam counters reset");
+  EXPECT_EQ(cli(filter, "spam drop"), "OK - spam drop");
+  EXPECT_NE(cli(filter, "spam").find("spam drop; threshold 70;"), std::string::npos);
+  EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
+  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_OFF);
+}
+
+TEST_F(FilterTest, SpamDropUsesContentHookWithNoRules) {
+  const uint32_t t0 = 1000000u;
+  g_mock_millis = t0 * 1000u;
+  prewarmSpamScorer(filter, t0);
+  ASSERT_EQ(filter.getNumRules(), 0);
+  ASSERT_EQ(cli(filter, "spam drop"), "OK - spam drop");
+  const char* line = "Free solar panel quote today visit example.com now";
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getSpamDropped(), 1u);
+  EXPECT_GE(filter.getSpamFlagged(), 1u);
+  EXPECT_GE(filter.getSpamScored(), 3u);
+}
+
+TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
+  const uint32_t t0 = 2000000u;
+  g_mock_millis = t0 * 1000u;
+  prewarmSpamScorer(filter, t0);
+  ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  const char* line = "Free solar panel quote today visit example.com now";
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getSpamDropped(), 0u);
+  EXPECT_GE(filter.getSpamFlagged(), 1u);
+}
+
+TEST_F(FilterTest, SpamLosesToForwardRuleAndFilterOff) {
+  const uint32_t t0 = 3000000u;
+  g_mock_millis = t0 * 1000u;
+  prewarmSpamScorer(filter, t0);
+  ASSERT_EQ(cli(filter, "spam drop"), "OK - spam drop");
+  const char* line = "Free solar panel quote today visit example.com now";
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
+
+  // A manual forward rule wins over the scorer even though it scores 100.
+  ASSERT_EQ(cli(filter, "add sender=^j7k9p2ab$ action=forward"), "OK - rule 0 added");
+  g_mock_millis = (t0 + 190u) * 1000u;
+  auto payload = makeGroupText("j7k9p2ab", line);
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
+                                payload.len, nullptr),
+            FILTER_ACT_FORWARD);
+  uint32_t droppedBefore = filter.getSpamDropped();
+  EXPECT_EQ(droppedBefore, 1u);
+
+  // With the filter off, content rules and the scorer do not run.
+  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
+  uint32_t scoredBefore = filter.getSpamScored();
+  EXPECT_EQ(sendSpamText(filter, "j7k9p2ab", line, t0 + 220), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getSpamScored(), scoredBefore);
+}
+
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
