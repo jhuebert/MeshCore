@@ -1,3 +1,11 @@
+- **The filter switch now gates manual rules only, plus `filter enable all`.**
+  `filter off` skips every rule at once while each rule keeps its own enabled
+  flag, so `filter on` restores the previous mix. The spam scorer, dead-pair
+  backoff and advert limiter no longer follow the switch; each keeps its own
+  setting (`filter spam`, `filter deadpair`, `filter ratelimit advert`). A
+  node saved with rules off and any of those configured on will have them
+  active after this change. `filter enable all` turns every rule on and the
+  rules switch on. See [FILTER.md](./FILTER.md).
 - **FEM LNA bypass while RXPS sleeps.** On Heltec V4/V4.3, V4 R8 and Tracker
   V2 boards, the repeater gates the FEM LNA through the ESP32-S3 ULP
   co-processor during light sleep so the amplifier stops drawing current while

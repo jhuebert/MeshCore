@@ -322,7 +322,7 @@ It learns flood request pairs whose target never replies and backs them off.
   the learned table; `filter deadpair clear` empties both.
 
 ```text
-filter deadpair on       # opt in (filter must also be on)
+filter deadpair on       # opt in
 filter deadpair status   # table/dead counts and refusal/probe/timeout counters
 filter deadpair clear
 ```
@@ -357,8 +357,8 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 
 | Command | Effect |
 |---|---|
-| `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
-| `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
+| `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: rules on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
+| `filter on` / `filter off` | Enable/disable manual rule evaluation (rules are kept, each with its own enabled flag). The spam scorer, dead-pair backoff and advert limiter keep following their own settings either way |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
 | `filter insert <idx> <cond>=<val> ...` | Insert a new rule at index `<idx>` (0 to the current rule count); rules at and after `<idx>` shift up one index and keep their counters and rate state |
 | `filter replace <idx> <cond>=<val> ...` | Overwrite rule `<idx>` in place with a freshly parsed rule (old conditions are gone; the new rule is enabled with zeroed counters and rate state) |
@@ -367,6 +367,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts, dead-pair counters). Rate state is **not** reset: a throttled rule gets no free pass, advert history is kept, and the learned dead-pair table is kept |
 | `filter get <idx>` | Full detail of one rule, including its `throttle=`/`pass=` rate gate, hit count and saved-airtime stat |
 | `filter enable <idx>` / `filter disable <idx>` | Toggle a single rule |
+| `filter enable all` | Enable every rule and turn rule evaluation on. To skip every rule while keeping each rule's flag for later, use `filter off` instead, then `filter on` to restore the same mix |
 | `filter move <from> <to>` | Move a rule so it ends up **at** index `<to>` (the rules in between shift; hit counters travel with the rule) |
 | `filter del <idx>` | Delete a rule (later rules shift down one index) |
 | `filter clear` | Delete all rules (channels and ratelimit are kept) |
@@ -377,10 +378,10 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit advert <hours>` | Set the window (0–720 h; 0 = off) |
 | `filter ratelimit clear` | Empty the advert cache |
 | `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
-| `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
+| `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Independent of the rules switch: `filter off` does not stop it |
 | `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
 | `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, warm-up state (see [SPAM.md](./SPAM.md)) |
-| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Subject to `filter on` |
+| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Independent of the rules switch: `filter off` does not stop it |
 | `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
 | `filter spam reset` | Zero the spam scorer counters only; learned state stays |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, dead-pair refusals in airtime saved, and total saved airtime with percentage (see below) |
@@ -591,6 +592,18 @@ Disable rather than delete, so you can re-enable it later:
 ```text
 filter disable 2     # keep rule 2 but skip it
 filter enable 2      # put it back
+```
+
+To skip every rule at once while testing, turn rule evaluation off. Each
+rule keeps its own enabled flag, so turning it back on restores the same
+mix. The spam scorer, dead-pair backoff and advert limiter keep running on
+their own settings throughout; turn those off individually if you want them
+quiet too:
+
+```text
+filter off           # all rules skipped, flags kept
+filter on            # same enabled/disabled mix as before
+filter enable all    # every rule on, whatever the mix was
 ```
 
 ## Examples for every condition
@@ -1091,7 +1104,7 @@ you write firmware or tooling that touches the file.
   sequence of fields in the same shape (u16le id, u16le length, raw
   primitive bytes); a channel or rule is a nested message. No stored value
   is ever a whole struct image: each persisted member is its own field.
-  In the filter message, field 1 is the filter enabled flag, field 2 the
+  In the filter message, field 1 is the rules enabled flag, field 2 the
   advert window, repeated fields 3 and 4 are channels and rules, and field 5
   is the dead-pair enable flag. Learned dead-pair state is never stored.
 - Field ids are append-only within each message scope and are never
