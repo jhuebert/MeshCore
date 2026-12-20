@@ -1,9 +1,8 @@
 # MeshCore: Remote-Configurable Repeater Firmware
 
 This is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore).
-It tracks upstream `main` releases and adds repeater management, power,
-radio, fleet and update capabilities on top of stock firmware. The packet
-filter is one of them, not the fork's identity. Everything else (supported
+It tracks upstream `main` releases and adds packet filter, repeater management, power,
+radio, fleet and update capabilities on top of stock firmware. Added features are off by default so that the repeater behaves identically to upstream. Everything else (supported
 boards, clients, protocols, build system) is identical to upstream;
 see the
 [upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the
@@ -17,7 +16,7 @@ A remote-configurable drop-rule engine for the `simple_repeater` firmware.
 Rules match on packet type, route type, region, hop count, channel, and
 (on decrypted payloads) channel identity and sender/text patterns. Rules are
 managed over the repeater CLI, locally via serial or **remotely over the mesh**
-by an authenticated admin. No rebuild, no physical access.
+by an authenticated admin.
 
 Independently of the rules, flood-route adverts can be rate-limited per
 originating node: each node's advert is forwarded at most once per window
@@ -27,21 +26,11 @@ each node about once per window.
 Also independently of the rules, dead-pair backoff (`filter deadpair on`) learns
 flood request pairs (`REQ` and `ANON_REQ`) whose target never replies. After 8
 unanswered requests spanning at least 2 hours it forwards only one probe per
-hour until a reply from the target revives the pair. The learned table is
-RAM-only and starts empty after a reboot; only the on/off flag is saved. Off by
-default.
+hour until a reply from the target revives the pair.
 
-Adapted from [ZephCore](https://github.com/liquidraver/ZephCore)'s dead-pair
-filter (ADR 0018, `zephcore/helpers/FwdFilter.*`, MIT); this fork integrates it
-into the filter subsystem and CLI.
-
-A small on-device behaviour scorer (`filter spam shadow|drop`, off by default)
+A small on-device behaviour scorer (`filter spam shadow|drop`)
 can flag or drop decrypted group-text floods from new names, repeated lines,
-fast resends and hub surges. Learned state is RAM-only (about 4 KB of lazily
-allocated heap) and the coefficient weights are fixed at build time. Inspired
-by Dale Ruane's repeater SpamScorer work in PR #41 and PR #54, and by
-Flackrat's openHop SpamGuard (clean-room implementation, no shared code). See
-[SPAM.md](./SPAM.md).
+fast resends and hub surges.
 
 → Full guide, including the complete predicate reference and CLI commands:
 **[FILTER.md](./FILTER.md)**, **[DEADPAIR.md](./DEADPAIR.md)** and
@@ -64,13 +53,6 @@ clock (`cpu.freq`). All are persisted and revertible from the CLI. The
 duty-cycle levels are chosen so the datasheet's preamble-capture guarantee still
 holds, so the savings do not quietly turn into lost packets.
 
-Credit where it is due: `powersaving` is upstream MeshCore, and the RXPS
-duty-cycle subsystem is ported from **EasySkyMesh**
-([IoTThinks/MeshCore](https://github.com/IoTThinks/MeshCore),
-`PowerSaving-v18` + the SX1262 post-preamble-timer fix from `Dev-PS18`,
-PR #27 by Dom4n); this fork added the `cpu.freq` setting, the port and the
-guide.
-
 → Full guide: **[POWER.md](./POWER.md)**
 
 ### 📻 Second radio preset
@@ -81,8 +63,7 @@ can repeat adverts and group flood traffic between two nearby networks, or
 simply listen to a second preset. The normal preset is the fallback again
 whenever radio2 is off. Direct messages, ACKs, path returns and traces never
 cross, replies go back on the preset the request arrived on, and the existing
-packet filter applies to both. Off by default: with radio2 off the node behaves
-like stock firmware.
+packet filter applies to both.
 
 → Full guide, including the policy recipes, CLI reference and tradeoffs:
 **[RADIO2.md](./RADIO2.md)**
@@ -96,10 +77,6 @@ with `ham tx`, while encrypted traffic keeps using the normal `set tx` power.
 The node schedules a zero-hop callsign advert if it has not scheduled a local
 advert in the last 10 minutes. Actual air time depends on the radio and queue.
 Packets themselves are unchanged, so stock nodes and apps are unaffected.
-Off by default: with ham mode off the node behaves like stock firmware.
-
-Adapted from [NebraskaMesh/MeshCore-Ham](https://github.com/NebraskaMesh/MeshCore-Ham)
-by KF0WXX for the Nebraska Mesh community; see the Acknowledgements in HAM.md.
 
 → Full guide, including the classification table, setup and the legal notes:
 **[HAM.md](./HAM.md)**
@@ -108,7 +85,7 @@ by KF0WXX for the Nebraska Mesh community; see the Acknowledgements in HAM.md.
 
 A repeater with no GPS, NTP, or battery-backed RTC can estimate UTC from signed
 adverts it hears. When enabled (`clock mesh on`), it waits for a batch of distinct
-sources to agree on the median before stepping the RTC; it is off by default.
+sources to agree on the median before stepping the RTC.
 Advert timestamps earlier than the firmware build timestamp are rejected and
 never enter the batch. Public adverts are not a root of trust, so this is for
 plausible time on clockless nodes, not authoritative timekeeping. Operators who
@@ -131,12 +108,6 @@ reboots. Re-send jobs freely to catch nodes that were offline; duplicates are
 ignored automatically; tags address sub-fleets (by location, board type, or
 rollout stage) and `!ack` makes nodes answer in-channel.
 
-The channel key is the credential: holding the PSK is equivalent to
-serial-console access on every member, so PSK hygiene is the whole security
-model. The feature supersedes the battery gate: fleet jobs run, and
-fleet-channel traffic relays, even while a low battery has suspended
-forwarding.
-
 → Full guide, including recipes, the two-phase and scheduled-cutover
 patterns, and the security model: **[FLEET.md](./FLEET.md)**
 
@@ -156,7 +127,7 @@ message schema: **[MQTT_OBSERVER.md](./MQTT_OBSERVER.md)**
 
 ### 📲 LoRa OTA
 
-ESP32 repeaters are updated over the mesh with the
+Repeaters are updated over the mesh with the
 **[MeshCoreRepeaterManager](https://github.com/jhuebert/MeshCoreRepeaterManager)** app, the supported
 way to run an update. It talks to a stock companion over Bluetooth or TCP,
 stages the image in the inactive A/B slot, verifies it before applying, and
@@ -205,7 +176,7 @@ An opt-in responder that answers `test`/`ping`/`help` chatter on one keyed
 channel with the sender tagged and the path it arrived on, no companion, no
 internet, no contact table. **Most meshes do not need a bot:** every reply costs
 airtime for everyone, so enable it only with a reason, and then give it its own
-channel with no other bots on it. Off by default; no rebuild needed.
+channel with no other bots on it.
 
 → Full guide: **[BOT.md](./BOT.md)**
 
