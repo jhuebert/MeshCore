@@ -162,7 +162,8 @@ bool FilterRules::resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const {
 // so a repeater that refuses to relay (manual off, hop limit, unknown region,
 // loop detect) never spends a node's budget.
 void FilterRules::onForwardAllowed(const mesh::Packet* pkt, uint32_t now_millis) {
-  if (!enabled) return;
+  // The limiter is not gated by the rules switch: recordForward() is a no-op
+  // while the ratelimit window is 0h.
   if (pkt->getPayloadType() != PAYLOAD_TYPE_ADVERT) return;
   if (!pkt->isRouteFlood()) return;      // the limiter only governs flood adverts
   limiter.recordForward(pkt, uptimeMillis(now_millis));
@@ -305,7 +306,9 @@ void FilterRules::delChannel(int idx) {
 }
 
 int FilterRules::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches) {
-  if (!enabled) return 0;   // filter off -> behave like stock (no channel DB)
+  // Rules off with spam off: behave like stock (no channel DB). With spam on
+  // the store still supplies keys so group traffic decrypts and can be scored.
+  if (!enabled && spam.getMode() == SpamScorer::MODE_OFF) return 0;
   int n = 0;
   for (int i = 0; i < num_channels && n < max_matches; i++) {
     if (channels[i].name[0] == 0) continue;   // null-key guard (same as BaseChatMesh)
@@ -549,7 +552,13 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
 uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
                                  uint32_t est_air_ms, int32_t rssi_dbm) {
-  if (!enabled) return FILTER_ACT_ALLOW;
+  // Fully idle (rules off, limiter 0h, spam off): allow without hashing,
+  // scanning or billing, so a node with everything off does no filter work.
+  // Dead-pair needs no work here; it runs in allowPacketForward().
+  if (!enabled && limiter.getHours() == 0 && spam.getMode() == SpamScorer::MODE_OFF) {
+    clearContentVerdict();
+    return FILTER_ACT_ALLOW;
+  }
 
   // one hash for this packet, shared by the stash guard and any prob roll below
   const uint64_t now = uptimeMillis(now_millis);
@@ -579,7 +588,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
   uint8_t action = FILTER_ACT_ALLOW;
-  for (int i = 0; i < num_rules; i++) {
+  for (int i = 0; enabled && i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
     if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known)) continue;
@@ -618,16 +627,17 @@ bool FilterRules::regexMatches(const char* pattern, const char* subject) {
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
                                   uint32_t est_air_ms, int32_t rssi_dbm) {
-  // A disabled filter or non-group traffic reaches no content scan. That must
-  // not carry a verdict over from an earlier sequence in this same receive, so
-  // drop any stash before returning rather than leaving it to answer later.
+  // Rules and spam both off, or non-group traffic, reaches no content scan.
+  // That must not carry a verdict over from an earlier sequence in this same
+  // receive, so drop any stash before returning rather than leaving it to
+  // answer later.
   clearContentVerdict();
-  if (!enabled) return FILTER_ACT_ALLOW;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
-  // An empty store can match nothing, so a fresh node does no content work at
-  // all unless the spam scorer is active: no parse, no stack buffers, no packet
-  // hash for the stash.
-  if (num_rules == 0 && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
+  // With the rules off there is no rule scan, and an empty store can match
+  // nothing, so a fresh node does no content work at all unless the spam
+  // scorer is active: no parse, no stack buffers, no packet hash for the stash.
+  const bool spam_on = spam.getMode() != SpamScorer::MODE_OFF;
+  if (!spam_on && (!enabled || num_rules == 0)) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -648,7 +658,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   const uint64_t now = uptimeMillis(millis());
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
-  for (int i = 0; i < num_rules; i++) {
+  for (int i = 0; enabled && i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled) continue;
     if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) continue;
@@ -2228,12 +2238,26 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     }
   } else if (strcmp(cmd, "enable") == 0 || strcmp(cmd, "disable") == 0) {
     const bool enable = (strcmp(cmd, "enable") == 0);
-    int idx;
-    if (cliRuleIdx(filter, args.next(), idx, reply)) {
+    char* tok = args.next();
+    if (tok != NULL && strcmp(tok, "all") == 0) {
+      // Enable every rule and the rules switch. Disabling all rules is just
+      // `filter off`, which keeps each rule's own flag for the next `on`.
+      if (!enable) { strcpy(reply, cliErrUsage); return; }
       if (!args.noExtra(reply, cliErrUsage)) return;
-      filter.getRule(idx)->enabled = enable;
+      for (int i = 0; i < filter.getNumRules(); i++) {
+        filter.getRule(i)->enabled = true;
+      }
+      filter.setEnabled(true);
       filter.markDirty();
-      snprintf(reply, CLI_REPLY_MAX, "OK - rule %d %s", idx, enable ? "enabled" : "disabled");
+      strcpy(reply, "OK - all rules enabled");
+    } else {
+      int idx;
+      if (cliRuleIdx(filter, tok, idx, reply)) {
+        if (!args.noExtra(reply, cliErrUsage)) return;
+        filter.getRule(idx)->enabled = enable;
+        filter.markDirty();
+        snprintf(reply, CLI_REPLY_MAX, "OK - rule %d %s", idx, enable ? "enabled" : "disabled");
+      }
     }
   } else if (strcmp(cmd, "move") == 0) {
     int from, to;

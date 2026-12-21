@@ -52,9 +52,9 @@ the filter config.
   `DEADPAIR_SLOTS`, `DEADPAIR_DEAD_AFTER`, `DEADPAIR_SPAN_MIN`,
   `DEADPAIR_HOLD_MIN`, `DEADPAIR_TIMEOUT_MIN`, `DEADPAIR_KEEP_DEAD_MIN`,
   `DEADPAIR_STREAK_MAX`. There are no threshold settings in the CLI.
-- `filter on` gates the whole filter, including dead-pair tracking; `filter
-  deadpair on` is the separate opt-in for this part. When `filter` is off, no
-  dead-pair learning or refusing happens.
+- `filter deadpair on` is the opt-in for this part and is independent of the
+  rules switch: `filter off` does not stop dead-pair learning or refusing.
+  Turn it off with `filter deadpair off`.
 - Requests to a target that is merely offline for less than 2 hours are not
   slowed. A brand-new burst still gets its first 2 hours forwarded. Traffic
   that rotates senders or targets is not caught by pair tracking; use normal
@@ -70,7 +70,7 @@ the filter config.
 ## Quick start
 
 ```text
-filter deadpair on       # opt in; filter must also be on
+filter deadpair on       # opt in
 filter deadpair status   # watch pairs, dead count and refusal counters
 ```
 

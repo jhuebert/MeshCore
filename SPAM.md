@@ -6,9 +6,10 @@ through one first hop, repeated lines, fast resends and lines that keep coming
 back under new names. It can count flags in shadow mode or drop flagged
 messages.
 
-It is part of the packet filter: commands live under `filter spam`, the filter
-must be on for the scorer to run, and an explicit `action=forward` rule always
-wins over it. Off by default.
+It is part of the packet filter: commands live under `filter spam`, and the
+scorer's own mode setting controls it independently of the rules switch
+(`filter off` does not stop it). An explicit `action=forward` rule still
+wins over it while rules are on. Off by default.
 
 Model weights are fixed at build time in the firmware. There is no model upload
 or external service. The behaviour-only approach is inspired by openHop
@@ -31,7 +32,6 @@ readable at the repeater and pass through untouched.
 ## Quick start
 
 ```text
-filter on
 filter spam shadow
 filter spam
 filter spam threshold 80
