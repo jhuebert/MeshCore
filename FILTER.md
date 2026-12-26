@@ -335,9 +335,10 @@ MIT). Thresholds are fixed constants in `PacketFilterConfig.h`.
 
 A small behaviour-based scorer can flag or drop decrypted group-text floods:
 new or random-looking sender names, repeated lines and campaigns, fast resends,
-hub surges and a sender rate budget. It runs after the rule list, so an
-explicit `action=forward` rule always wins, and it is off by default. Learned
-state is RAM-only; mode and threshold are saved in `/fork_cfg`.
+hub surges and a sender rate budget. It runs after the rule list while rules
+are on, so an explicit `action=forward` rule wins over it; it follows its own
+mode independently of the rules switch and is off by default. Learned state is
+RAM-only; mode and threshold are saved in `/fork_cfg`.
 
 ```text
 filter spam              # status and totals
@@ -965,9 +966,10 @@ filter stats           # e.g. lim:118 abort:0 air:214s:36%; hits: 0:42
 ```
 
 The percentage is saved airtime divided by total estimated airtime evaluated
-by the enabled filter, rounded to the nearest whole percent. It includes rule
-and advert-limiter drops and is airtime-weighted, not packet-weighted. With no
-evaluated airtime it shows `0%`. It measures the filter's estimated savings,
+by the filter's active checks, rounded to the nearest whole percent. It
+includes rule, advert-limiter, spam-scorer and dead-pair drops and is
+airtime-weighted, not packet-weighted. With no evaluated airtime it shows
+`0%`. It measures the filter's estimated savings,
 not actual transmitted airtime or channel utilization: packets allowed by the
 filter may still be blocked by other forwarding checks.
 

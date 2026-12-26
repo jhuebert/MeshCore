@@ -90,7 +90,7 @@ All commands are under `filter`:
 ## Persistence
 
 The filter config message in `/fork_cfg` stores the dead-pair enable flag as
-field 5 alongside the filter enabled flag, advert window, channels and rules.
+field 5 alongside the rules enabled flag, advert window, channels and rules.
 Older configs load with dead-pair off. The learned pair table, counters and
 timers are never stored.
 

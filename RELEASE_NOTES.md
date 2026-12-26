@@ -18,9 +18,10 @@
   SpamGuard-lite scorer watches decrypted Public and #hashtag traffic for
   rotating sender names, repeated lines and campaigns, fast resends, hub
   new-name surges and sender rate floods. It can count flags in `shadow` mode
-  or drop in `drop` mode, is off by default, runs after manual rules so an
-  explicit `action=forward` always wins, and keeps learned state in a 4,048 B
-  lazily allocated heap object (mode and threshold persist in `/fork_cfg`).
+  or drop in `drop` mode, is off by default, runs after manual rules while
+  they are on so an explicit `action=forward` wins over it, and keeps learned
+  state in a 4,048 B lazily allocated heap object (mode and threshold persist
+  in `/fork_cfg`).
   A 6-hour or 128-name warm-up starts at boot (or when enabled) and never
   drops while warming. Inspired by Dale Ruane's repeater SpamScorer work
   (PR #41 and PR #54) and Flackrat's openHop SpamGuard, reimplemented
