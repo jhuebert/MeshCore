@@ -79,7 +79,7 @@ struct RepeaterStats {
 struct NeighbourInfo {
   mesh::Identity id;
   uint32_t advert_timestamp;
-  uint32_t heard_timestamp;
+  uint32_t heard_timestamp;   // uptime seconds, 0 = empty slot
   int8_t snr; // multiplied by 4, user should divide to get float value
 };
 
@@ -172,6 +172,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   ESPNowBridge bridge;
 #endif
 
+  uint32_t uptimeSeconds() const { return (uint32_t)(uptime_millis / 1000); }
   void putNeighbour(const mesh::Identity& id, uint32_t timestamp, float snr);
   uint8_t handleLoginReq(const mesh::Identity& sender, const uint8_t* secret, uint32_t sender_timestamp, const uint8_t* data, bool is_flood);
   uint8_t handleAnonRegionsReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data);

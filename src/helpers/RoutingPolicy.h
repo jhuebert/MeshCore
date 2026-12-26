@@ -44,6 +44,11 @@ inline ReplyRoute chooseReplyRoute(bool inbound_is_flood, bool have_supplied_pat
   return REPLY_ROUTE_FLOOD;
 }
 
+/** Age in seconds of a neighbour last heard at heard_uptime_seconds. */
+inline uint32_t neighbourAgeSeconds(uint32_t uptime_seconds, uint32_t heard_uptime_seconds) {
+  return uptime_seconds - heard_uptime_seconds;
+}
+
 /**
  * \brief  Which transport scope a flooded reply should be sent with.
  */
