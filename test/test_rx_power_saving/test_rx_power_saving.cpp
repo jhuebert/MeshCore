@@ -5,6 +5,7 @@
 
 #include "helpers/radiolib/RXPowerSaving.h"
 #include "helpers/radiolib/RXPowerSavingCLI.h"
+#include "helpers/radiolib/RXPowerSavingOverride.h"
 
 class FakeRxPowerSavingControl : public RxPowerSavingControl {
 public:
@@ -928,6 +929,73 @@ TEST(RxPowerSaving, DiagnosticRetainsIntentStateAndErrorForExtremeInputs) {
   config.level=6;
   RXPowerSavingCLI::get(&config,&control,8,1.0e30f,reply,sizeof(reply));
   EXPECT_EQ(nullptr,strstr(reply,"catch="));
+}
+
+TEST(RxPowerSavingOverride, AppliesBalancedAndRestoresStoredOffConfig) {
+  RxPowerSavingConfig stored;
+  RxPowerSavingConfig balanced;
+  balanced.enabled = 1;
+  balanced.level = RX_POWERSAVING_BALANCED_LEVEL;
+  balanced.preamble = RX_POWERSAVING_PROFILE_PREAMBLE;
+  FakeRxPowerSavingControl control;
+  RxPowerSavingOverride override_cfg;
+
+  EXPECT_FALSE(override_cfg.active());
+  EXPECT_EQ(&override_cfg.effective(stored), &stored);
+  ASSERT_TRUE(override_cfg.apply(balanced, stored, 10, 250.0f, &control));
+  EXPECT_TRUE(override_cfg.active());
+  EXPECT_TRUE(control.requested_enabled);
+  EXPECT_EQ(RX_POWERSAVING_BALANCED_LEVEL, control.level_at_apply);
+  EXPECT_GT(control.requested_sleep_us, 0u);
+  EXPECT_EQ(&override_cfg.effective(stored), &override_cfg.config());
+  EXPECT_EQ(0, stored.enabled);   // stored config is never modified
+
+  ASSERT_TRUE(override_cfg.clear(stored, 10, 250.0f, &control));
+  EXPECT_FALSE(override_cfg.active());
+  EXPECT_FALSE(control.requested_enabled);
+  EXPECT_EQ(&override_cfg.effective(stored), &stored);
+}
+
+TEST(RxPowerSavingOverride, FailedApplyOrClearKeepsThePreviousState) {
+  RxPowerSavingConfig stored;
+  stored.enabled = 1;
+  stored.level = RX_POWERSAVING_CONSERVATIVE_LEVEL;
+  RxPowerSavingConfig balanced;
+  balanced.enabled = 1;
+  balanced.level = RX_POWERSAVING_BALANCED_LEVEL;
+  FakeRxPowerSavingControl control;
+
+  RxPowerSavingOverride override_cfg;
+  control.accept = false;
+  EXPECT_FALSE(override_cfg.apply(balanced, stored, 10, 250.0f, &control));
+  EXPECT_FALSE(override_cfg.active());
+  EXPECT_EQ(&override_cfg.effective(stored), &stored);
+
+  control.accept = true;
+  ASSERT_TRUE(override_cfg.apply(balanced, stored, 10, 250.0f, &control));
+  control.accept = false;
+  EXPECT_FALSE(override_cfg.clear(stored, 10, 250.0f, &control));
+  EXPECT_TRUE(override_cfg.active());   // retry later
+  control.accept = true;
+  EXPECT_TRUE(override_cfg.clear(stored, 10, 250.0f, &control));
+  EXPECT_FALSE(override_cfg.active());
+  EXPECT_TRUE(control.requested_enabled);   // stored config re-enabled
+  EXPECT_EQ(RX_POWERSAVING_CONSERVATIVE_LEVEL, control.level_at_apply);
+}
+
+TEST(RxPowerSavingOverride, DiscardLeavesTheRadioForAnExplicitCommand) {
+  RxPowerSavingConfig stored;
+  RxPowerSavingConfig balanced;
+  balanced.enabled = 1;
+  balanced.level = RX_POWERSAVING_BALANCED_LEVEL;
+  FakeRxPowerSavingControl control;
+  RxPowerSavingOverride override_cfg;
+  ASSERT_TRUE(override_cfg.apply(balanced, stored, 10, 250.0f, &control));
+  control.set_called = false;
+  override_cfg.discard();
+  EXPECT_FALSE(override_cfg.active());
+  EXPECT_FALSE(control.set_called);
+  EXPECT_EQ(&override_cfg.effective(stored), &stored);
 }
 
 TEST(RxPowerSaving, RejectsImpossibleCaptureCostBeforeConvertingPeriods) {

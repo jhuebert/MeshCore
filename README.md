@@ -42,6 +42,8 @@ A configurable low-battery cut-off: below a set voltage the repeater stops
 forwarding (but stays reachable and keeps advertising); when the battery
 recovers it resumes automatically. Debounce + hysteresis keep it from
 flapping, and the admin can check voltage and tune thresholds over the mesh.
+While suspended it also holds radio2 off and, if `radio.rxps` is off,
+temporarily applies the balanced RXPS preset without changing saved settings.
 
 → Full guide: **[BATTERY.md](./BATTERY.md)**
 

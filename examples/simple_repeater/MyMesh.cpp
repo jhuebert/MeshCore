@@ -878,6 +878,43 @@ void MyMesh::radio2QueueDuplicate(mesh::Packet* pkt, mesh::DispatcherAction acti
   radio2.noteBoth();
 }
 
+void MyMesh::syncRadio2ProfileControl() {
+  radio_driver.setProfileControl(
+      (radio2.isScanning() || radio2.currentProfile() != RADIO_PROFILE_PRIMARY)
+          ? &radio2 : nullptr);
+}
+
+// Battery gate power policy: while forwarding is suspended, hold radio2 off
+// (saved config untouched) and, if the operator had RXPS off, run receive duty
+// cycling at the balanced preset once radio2 is back on primary. On resume,
+// restore the stored RXPS config first, then release radio2 so the existing
+// mutual exclusion is evaluated against the real settings.
+void MyMesh::serviceBatteryPower() {
+  if (!battGate.isEnabled() && !battery_power_held) return;
+  if (battGate.isSuspended()) {
+    if (!battery_power_held) {
+      battery_power_held = true;
+      radio2.setBatteryHold(true, _prefs.rxps.enabled, _prefs.extra_sf[0] != 0);
+      battery_rxps_pending = !_prefs.rxps.enabled && !powerBatteryRxpsActive(_prefs);
+      syncRadio2ProfileControl();
+    }
+    if (battery_rxps_pending && radio2.currentProfile() == RADIO_PROFILE_PRIMARY) {
+      battery_rxps_pending = false;
+      powerApplyBatteryRxps(_prefs);
+    }
+    return;
+  }
+  battery_rxps_pending = false;
+  if (battery_power_held || radio2.isBatteryHeld() || powerBatteryRxpsActive(_prefs)) {
+    if (!powerClearBatteryRxps(_prefs)) return;   // retry next loop
+    battery_power_held = false;
+    if (radio2.isBatteryHeld()) {
+      radio2.setBatteryHold(false, _prefs.rxps.enabled, _prefs.extra_sf[0] != 0);
+      syncRadio2ProfileControl();
+    }
+  }
+}
+
 void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const mesh::Identity &sender,
                             uint8_t *data, size_t len) {
   if (packet->getPayloadType() == PAYLOAD_TYPE_ANON_REQ) { // received an initial request by a possible admin
@@ -1473,7 +1510,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   radio2.start(_prefs.rxps.enabled, _prefs.extra_sf[0] != 0);
   // With radio2 off the radio layer keeps its upstream default behaviour: no
   // profile controller is installed at all.
-  radio_driver.setProfileControl(radio2.isScanning() ? &radio2 : nullptr);
+  syncRadio2ProfileControl();
 
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
@@ -1850,11 +1887,13 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     } else {
       radio2CLI(radio2, _prefs.rxps.enabled, _prefs.extra_sf[0] != 0, sub, reply);
     }
-  } else if ((radio2.isEnabled() || radio2.isScanning()) &&
+  } else if ((radio2.isScanning() || (radio2.isEnabled() && !radio2.isBatteryHeld())) &&
              cliStartsWith(command, "set radio.rxps ") &&
              strncmp(command + 15, "off", 3) != 0) {
     // radio.rxps and radio2 are mutually exclusive; turning RXPS off stays
     // available so the operator can recover, and `get radio.rxps` is read-only.
+    // While the battery gate holds radio2 off, an RXPS command takes over the
+    // stored setting instead of being refused by the saved radio2 config.
     strcpy(reply, "Err - radio2 is on; set radio2 off first");
 #ifndef WITH_MQTT_OBSERVER
   } else if ((memcmp(command, "ota fetch", 9) == 0 &&
@@ -1939,6 +1978,7 @@ void MyMesh::loop() {
   // the receive that follows must see this loop's reading, not the previous one.
   // One sample per interval, not one per packet.
   battGate.loop(_fs, board);
+  serviceBatteryPower();
   batteryAlerts(battGate, fleet);
   // OTA boot health check (only active right after a freshly-applied boot)
   ota.loop();
@@ -1953,10 +1993,9 @@ void MyMesh::loop() {
     radio2.loop(_fs, _mgr->getOutboundTotal() == 0);
     // Keep the radio layer free of radio2 whenever it is not needed: with
     // radio2 off and on primary, selectTxProfile() is the upstream default.
-    radio_driver.setProfileControl(
-        (radio2.isScanning() || radio2.currentProfile() != RADIO_PROFILE_PRIMARY)
-            ? &radio2 : nullptr);
+    syncRadio2ProfileControl();
   }
+  serviceBatteryPower();   // apply a deferred RXPS override once radio2 is home
 
   // Watches the active-state transition (arming the ID timer) and flushes a
   // pending config save. Runs before the advert branches so the ID decision

@@ -72,6 +72,33 @@ and group content alike. Everything the node originates on its own behalf
 - **Fleet channel**: exempt by design. See the exception above.
 - **CLI access**: unaffected. Replies are originated, not forwarded. You can
   always log in and look.
+- **Saved radio settings**: unchanged. The temporary power measures below
+  are RAM-only and revert when the gate resumes.
+
+### Radio power while suspended
+
+When the gate is suspended, the repeater also trims radio power without
+changing saved configuration:
+
+- **Radio2 is held off.** If radio2 is configured, scanning and transmit stop
+  and the radio returns to the primary preset. The saved preset, policy and
+  enabled flag are untouched, and scanning resumes when the gate clears.
+  `radio2 status` reports `off; battery; preset=...`. Changes made to radio2
+  while held are saved and take effect on release.
+- **RXPS is applied if it was off.** If `radio.rxps` is off, the repeater
+  applies the balanced RXPS preset (level 6, 16-symbol profile) while
+  suspended. The stored `radio.rxps` setting stays off; `get radio.rxps`
+  reports the temporary active config. RXPS is armed only after radio2 has
+  returned to the primary preset, because the two are mutually exclusive.
+  When the gate clears, the stored RXPS config is restored before radio2 is
+  released. Radios without RXPS support simply skip this step.
+- **An explicit RXPS command wins.** Running `set radio.rxps ...` while
+  suspended updates the stored setting and ends the temporary override for
+  that suspension; `set radio.rxps off` is always available. Other RXPS
+  commands are allowed while radio2 is held off.
+
+Because the suspended state is never persisted, a reboot re-evaluates these
+temporary measures from the live battery reading and the stored settings.
 
 ## Alerts
 

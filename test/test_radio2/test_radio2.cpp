@@ -1245,6 +1245,127 @@ TEST(Radio2Cli, Timing) {
   EXPECT_LE(strlen(reply), (size_t)CLI_REPLY_MAX - 1);
 }
 
+TEST(Radio2Battery, HoldStopsScanningAndReleaseResumes) {
+  g_mock_millis = 0;
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  g_mock_millis += RADIO2_APPLY_DELAY_MS;
+  r.loop(&scheduler_fs, true);
+  ASSERT_TRUE(r.isScanning());
+  r.setAdvert(RADIO2_ADVERT_BOTH);
+  ASSERT_TRUE(r.advertBoth());
+
+  r.setBatteryHold(true, false, false);
+  EXPECT_TRUE(r.isBatteryHeld());
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_FALSE(r.advertBoth());
+  int retunes = dev.retunes;
+  EXPECT_TRUE(r.selectTxProfile(RADIO_PROFILE_SECONDARY));
+  EXPECT_EQ(dev.retunes, retunes);   // stays on primary while held
+  char reply[CLI_REPLY_MAX];
+  radio2CLI(r, false, false, "status", reply);
+  EXPECT_STREQ(reply, "off; battery; preset=915,125,10,5");
+
+  r.setBatteryHold(false, false, false);
+  EXPECT_FALSE(r.isBatteryHeld());
+  EXPECT_TRUE(r.isScanning());
+  EXPECT_TRUE(r.advertBoth());
+  EXPECT_TRUE(r.isEnabled());
+}
+
+TEST(Radio2Battery, HoldReturnsSecondaryToPrimaryBeforeRelease) {
+  g_mock_millis = 0;
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+  g_mock_millis += 200;
+  r.loop(&scheduler_fs, true);
+  ASSERT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);
+
+  r.setBatteryHold(true, false, false);
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_SECONDARY);   // loop owns the retune
+  EXPECT_TRUE(r.needsService());
+  int retunes = dev.retunes;
+  r.loop(&scheduler_fs, true);
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
+  EXPECT_EQ(dev.retunes, retunes + 1);
+  EXPECT_FALSE(r.isScanning());
+
+  r.setBatteryHold(false, false, false);
+  EXPECT_TRUE(r.isScanning());
+  EXPECT_EQ(r.currentProfile(), RADIO_PROFILE_PRIMARY);
+}
+
+TEST(Radio2Battery, ReleaseRevalidatesRxpsAndExtraSfConflicts) {
+  g_mock_millis = 0;
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+
+  r.setBatteryHold(true, false, false);
+  r.setBatteryHold(false, true, false);
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_EQ(r.conflict(), RADIO2_CONFLICT_RXPS);
+  char reply[CLI_REPLY_MAX];
+  radio2CLI(r, false, false, "status", reply);
+  EXPECT_STREQ(reply, "off; conflict=radio.rxps; preset=915,125,10,5");
+
+  r.setBatteryHold(true, false, false);
+  r.setBatteryHold(false, false, true);
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_EQ(r.conflict(), RADIO2_CONFLICT_EXTRA_SF);
+}
+
+TEST(Radio2Battery, HoldWaitsForTemporaryPrimaryToRevert) {
+  g_mock_millis = 0;
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  ASSERT_TRUE(r.start(false, false));
+
+  r.pauseForPrimaryChange();
+  r.setBatteryHold(true, false, false);
+  r.resumeAfterPrimaryChange(false, false);   // temp primary reverts while battery still held
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_TRUE(r.isBatteryHeld());
+
+  r.setBatteryHold(false, false, false);
+  EXPECT_TRUE(r.isScanning());
+}
+
+TEST(Radio2Battery, DeferredApplyWaitsForBatteryRelease) {
+  g_mock_millis = 0;
+  FakeDevice dev;
+  Radio2 r(dev);
+  setPrimary(r);
+  ASSERT_EQ(r.setPreset(915.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  r.setBatteryHold(true, false, false);
+  g_mock_millis += RADIO2_APPLY_DELAY_MS;
+  r.loop(&scheduler_fs, true);
+  EXPECT_FALSE(r.hasPendingApply());
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_TRUE(r.isEnabled());
+
+  // A preset edited while held is saved, but scanning still waits for release.
+  ASSERT_EQ(r.setPreset(916.0f, 125.0f, 10, 5), RADIO2_SET_OK);
+  g_mock_millis += RADIO2_APPLY_DELAY_MS;
+  r.loop(&scheduler_fs, true);
+  EXPECT_FALSE(r.isScanning());
+  EXPECT_FALSE(r.hasPendingApply());
+
+  r.setBatteryHold(false, false, false);
+  EXPECT_TRUE(r.isScanning());
+  EXPECT_EQ(r.getSecondaryProfile().freq, 916.0f);
+}
+
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

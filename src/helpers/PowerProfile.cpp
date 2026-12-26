@@ -45,6 +45,22 @@ void powerApplyRadioProfile(NodePrefs& prefs, uint8_t sf, float bw) {
   prefs.getRadioPrefs()->applyRxPowerSaving(sf, bw);
 }
 
+bool powerApplyBatteryRxps(NodePrefs& prefs) {
+  RxPowerSavingConfig cfg;
+  cfg.enabled = 1;
+  cfg.level = RX_POWERSAVING_BALANCED_LEVEL;
+  cfg.preamble = RX_POWERSAVING_PROFILE_PREAMBLE;
+  return prefs.getRadioPrefs()->setRxPowerSavingOverride(cfg);
+}
+
+bool powerClearBatteryRxps(NodePrefs& prefs) {
+  return prefs.getRadioPrefs()->clearRxPowerSavingOverride();
+}
+
+bool powerBatteryRxpsActive(NodePrefs& prefs) {
+  return prefs.getRadioPrefs()->hasRxPowerSavingOverride();
+}
+
 bool powerCliGet(const char* config, const NodePrefs& prefs, char* reply) {
   if (memcmp(config, "cpu.freq", 8) != 0 || (config[8] != 0 && config[8] != ' ')) return false;
   if (prefs.cpu_freq_mhz)

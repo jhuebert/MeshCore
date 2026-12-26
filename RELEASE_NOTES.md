@@ -1,3 +1,12 @@
+- **Battery gate trims radio power while suspended.** When the battery gate
+  suspends forwarding, radio2 is held off without changing its saved preset,
+  policy or enabled flag, and `radio2 status` reports `off; battery`. If
+  `radio.rxps` is off, the repeater temporarily applies the balanced RXPS
+  preset (level 6, 16-symbol profile) once radio2 is back on primary; the
+  stored setting stays off. On resume the stored RXPS config is restored before
+  radio2 is released, and an explicit `set radio.rxps …` command while
+  suspended takes over the stored setting. A failed RXPS restore is retried
+  before release. See [BATTERY.md](./BATTERY.md#radio-power-while-suspended).
 - **The filter switch now gates manual rules only, plus `filter enable all`.**
   `filter off` skips every rule at once while each rule keeps its own enabled
   flag, so `filter on` restores the previous mix. The spam scorer, dead-pair
