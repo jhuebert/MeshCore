@@ -176,6 +176,7 @@ void Radio2::resetToDefaults() {
 
   active = false;
   paused = false;
+  battery_hold = false;
   pending_apply = false;
   pending_apply_at_ms = 0;
   conflict_state = RADIO2_CONFLICT_NONE;
@@ -210,6 +211,10 @@ bool Radio2::start(bool rxps_enabled, bool extra_sf_enabled) {
     conflict_state = RADIO2_CONFLICT_NONE;
     return false;
   }
+  if (battery_hold) {
+    conflict_state = RADIO2_CONFLICT_NONE;
+    return false;
+  }
   conflict_state = evaluate(rxps_enabled, extra_sf_enabled);
   if (conflict_state != RADIO2_CONFLICT_NONE) return false;
 
@@ -230,8 +235,9 @@ void Radio2::pauseForPrimaryChange() {
 
 void Radio2::resumeAfterPrimaryChange(bool rxps_enabled, bool extra_sf_enabled) {
   paused = false;
-  if (!cfg.enabled) {
+  if (battery_hold || !cfg.enabled) {
     active = false;
+    if (!cfg.enabled) conflict_state = RADIO2_CONFLICT_NONE;
     return;
   }
   conflict_state = evaluate(rxps_enabled, extra_sf_enabled);
@@ -243,6 +249,30 @@ void Radio2::resumeAfterPrimaryChange(bool rxps_enabled, bool extra_sf_enabled) 
     active = true;
     current = RADIO_PROFILE_PRIMARY;
   }
+  switch_failures = 0;
+  scheduleFromNow();
+}
+
+void Radio2::setBatteryHold(bool hold, bool rxps_enabled, bool extra_sf_enabled) {
+  if (battery_hold == hold) return;
+  battery_hold = hold;
+  rx_deadline_ms = 0;
+  if (hold) {
+    active = false;
+    conflict_state = RADIO2_CONFLICT_NONE;
+    return;
+  }
+  if (paused || !cfg.enabled) {
+    active = false;
+    if (!cfg.enabled) conflict_state = RADIO2_CONFLICT_NONE;
+    return;
+  }
+  conflict_state = evaluate(rxps_enabled, extra_sf_enabled);
+  if (conflict_state != RADIO2_CONFLICT_NONE) {
+    active = false;
+    return;
+  }
+  active = true;
   switch_failures = 0;
   scheduleFromNow();
 }
@@ -388,7 +418,7 @@ bool Radio2::selectTxProfile(uint8_t profile) {
   // Off (or disabled after failures): only the primary radio is valid. A
   // secondary-target packet falls back to it; while a retune back is pending,
   // wait so nothing is ever transmitted on the wrong preset.
-  if (!active) return current == RADIO_PROFILE_PRIMARY;
+  if (!active || battery_hold) return current == RADIO_PROFILE_PRIMARY;
   // A paused scanner only permits the primary preset: a queued secondary-target
   // packet must not retune the radio away from a temporary primary change.
   if (paused) return current == RADIO_PROFILE_PRIMARY;
@@ -412,6 +442,11 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
     if (applyPending()) pending_apply = false;
   }
 
+  if (battery_hold) {
+    active = false;
+    if (current != RADIO_PROFILE_PRIMARY) switchTo(RADIO_PROFILE_PRIMARY, false);
+    return;
+  }
   if (paused) {
     if (current != RADIO_PROFILE_PRIMARY) switchTo(RADIO_PROFILE_PRIMARY, false);
     return;
@@ -470,6 +505,12 @@ void Radio2::loop(FILESYSTEM* fs, bool quiet) {
 }
 
 bool Radio2::applyPending() {
+  if (battery_hold) {
+    pending_apply = false;
+    active = false;
+    conflict_state = RADIO2_CONFLICT_NONE;
+    return true;
+  }
   if (!cfg.enabled) {
     active = false;
     conflict_state = RADIO2_CONFLICT_NONE;
@@ -502,7 +543,7 @@ uint32_t Radio2::getSleepMs() {
     if (delta <= 0) return 1;
     return (uint32_t)delta < RADIO2_SLEEP_MAX_MS ? (uint32_t)delta : RADIO2_SLEEP_MAX_MS;
   }
-  if (!active || paused) {
+  if (!active || paused || battery_hold) {
     // Nothing is being scanned, but a retune back to primary may still be owed
     // (e.g. a disable that landed while a receive was in progress). Wake for
     // it instead of taking the stock sleep with the radio off-home.
@@ -756,7 +797,9 @@ static void radio2Status(Radio2& r, char* reply) {
     return;
   }
   if (!r.isScanning()) {
-    if (r.hasPendingApply()) {
+    if (r.isBatteryHeld()) {
+      snprintf(reply, CLI_REPLY_MAX, "off; battery; preset=%s", preset);
+    } else if (r.hasPendingApply()) {
       snprintf(reply, CLI_REPLY_MAX, "on; apply=pending; at=%s; preset=%s",
                r.currentProfile() == RADIO_PROFILE_SECONDARY ? "radio2" : "primary",
                preset);

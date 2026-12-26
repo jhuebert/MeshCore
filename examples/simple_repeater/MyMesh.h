@@ -145,6 +145,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
     return HamAdvertName(_prefs.node_name, _prefs.advert_loc_policy != ADVERT_LOC_NONE);
   }
   bool rx_forward_allowed = true;
+  bool battery_power_held = false;
+  bool battery_rxps_pending = false;
 #ifdef WITH_MQTT_OBSERVER
   MQTTObserver mqttObserver;
   OnlineOtaNetEsp32 onlineOtaNet;
@@ -184,6 +186,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   File openAppend(const char* fname);
   bool isLooped(const mesh::Packet* packet, const uint8_t max_counters[]);
   void radio2QueueDuplicate(mesh::Packet* pkt, mesh::DispatcherAction action, uint8_t origin);
+  void syncRadio2ProfileControl();
+  void serviceBatteryPower();
   bool telemHasChanged(ClientInfo* c);
 
 protected:

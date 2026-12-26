@@ -124,6 +124,15 @@ the RSSI reading settle.
 radio parameters (`set radio …`) re-normalises the periods for the new spreading
 factor and bandwidth and reports `reboot to apply` as usual.
 
+When the battery gate is suspended and `radio.rxps` is off, the repeater
+temporarily applies the balanced RXPS preset (level 6, 16-symbol profile) to
+cut receive current. The stored setting is not changed, and `get radio.rxps`
+reports the temporary config while active. RXPS is armed only after Radio2, if
+configured, has returned to the primary preset. On resume the stored config is
+restored before Radio2 is released; an explicit `set radio.rxps …` command
+while suspended takes over the stored setting. See
+[BATTERY.md](./BATTERY.md#radio-power-while-suspended).
+
 With RXPS off, the radio wrapper takes the pre-RXPS path: continuous RX, no
 duty cycle, no RXPS calibration, and `getLastRSSI`/`getLastSNR` read the radio
 directly instead of returning the cached packet metrics. Two fork-wide changes

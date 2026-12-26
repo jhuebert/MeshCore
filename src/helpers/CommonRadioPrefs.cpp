@@ -43,11 +43,40 @@ bool CommonRadioPrefs::applyRxPowerSaving(uint8_t sf, float bw) {
 #else
   _active_sf = sf;
   _active_bw = bw;
-  RxPowerSavingConfig* config = getRxPowerSavingConfig();
-  if (!config) return false;
+  RxPowerSavingConfig* stored = getRxPowerSavingConfig();
+  if (!stored) return false;
   // Temporary radio parameters must not replace the persisted automatic periods.
-  RxPowerSavingConfig active = *config;
+  RxPowerSavingConfig active = _rxps_override.effective(*stored);
   return applyRxPowerSavingConfig(&active, sf, bw, rxpsControl());
+#endif
+}
+
+bool CommonRadioPrefs::setRxPowerSavingOverride(const RxPowerSavingConfig& config) {
+#if defined(STM32_PLATFORM)
+  (void)config;
+  return false;
+#else
+  RxPowerSavingConfig* stored = getRxPowerSavingConfig();
+  if (!stored) return false;
+  const uint8_t sf = _active_sf ? _active_sf : getSpreadFactor();
+  const float bw = _active_sf ? _active_bw : getBandwidth();
+  _active_sf = sf;
+  _active_bw = bw;
+  return _rxps_override.apply(config, *stored, sf, bw, rxpsControl());
+#endif
+}
+
+bool CommonRadioPrefs::clearRxPowerSavingOverride() {
+#if defined(STM32_PLATFORM)
+  _rxps_override.discard();
+  return true;
+#else
+  if (!_rxps_override.active()) return true;
+  RxPowerSavingConfig* stored = getRxPowerSavingConfig();
+  if (!stored) return false;
+  const uint8_t sf = _active_sf ? _active_sf : getSpreadFactor();
+  const float bw = _active_sf ? _active_bw : getBandwidth();
+  return _rxps_override.clear(*stored, sf, bw, rxpsControl());
 #endif
 }
 
@@ -111,7 +140,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     if (!config) { strcpy(reply, "Error: unsupported"); return true; }
     const uint8_t sf = _active_sf ? _active_sf : getSpreadFactor();
     const float bw = _active_sf ? _active_bw : getBandwidth();
-    RxPowerSavingConfig active = *config;
+    RxPowerSavingConfig active = _rxps_override.effective(*config);
     normalizeRxPowerSavingConfig(&active, sf, bw,
         rxPowerSavingCaptureCost(rxpsControl()), rxPowerSavingTransition(rxpsControl()));
     RXPowerSavingCLI::get(&active, rxpsControl(), sf, bw, reply, 160);
@@ -120,9 +149,16 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
   if (strncmp(command, "set radio.rxps ", 15) == 0) {
     auto* config = getRxPowerSavingConfig();
     if (!config) { strcpy(reply, "Error: unsupported"); return true; }
-    if (RXPowerSavingCLI::set(command + 15,
-        _active_sf ? _active_sf : getSpreadFactor(), _active_sf ? _active_bw : getBandwidth(),
-        config, rxpsControl(), reply, 160)) markDirty();
+    const uint8_t sf = _active_sf ? _active_sf : getSpreadFactor();
+    const float bw = _active_sf ? _active_bw : getBandwidth();
+    const bool had_override = _rxps_override.active();
+    const RxPowerSavingConfig saved_override = _rxps_override.config();
+    if (had_override) _rxps_override.discard();   // an explicit command wins
+    if (RXPowerSavingCLI::set(command + 15, sf, bw, config, rxpsControl(), reply, 160)) {
+      markDirty();
+    } else if (had_override) {
+      (void)_rxps_override.apply(saved_override, *config, sf, bw, rxpsControl());
+    }
     return true;
   }
 #else

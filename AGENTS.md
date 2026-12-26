@@ -170,14 +170,16 @@ documentation, not optional docs.
   handler and the MQTT observer CLI: bounded reply writer, command entry point,
   marked cut, and the one place that knows what a failing reply looks like.
 - `BatteryGate.h/.cpp`: low-battery forward suspension, `battery` CLI, RAM-only
-  one-shot suspend/resume readout (`takeStateChange`).
+  one-shot suspend/resume readout (`takeStateChange`). MyMesh's
+  `serviceBatteryPower()` holds radio2 off and applies the temporary balanced
+  RXPS override while suspended.
 - `MeshClockSync.h/.cpp`, `MeshClockSyncConfig.h`, `BuildEpoch.h`: advert sample
   collection, median/quorum decision, enabled-flag persistence and CLI.
 - `Radio2.h/.cpp`, `Radio2Config.h`: second radio preset: config record and
   staged persistence (`/radio2_cfg`), preset/timing validation against the
-  primary, policy matrix, symmetric visit scheduler, deferred apply,
-  `radio2CLI`. `Radio2Device` is its only radio surface, so the native suite
-  drives a fake; MyMesh supplies the adapter over `radio_driver`.
+  primary, policy matrix, symmetric visit scheduler, deferred apply, battery
+  hold and `radio2CLI`. `Radio2Device` is its only radio surface, so the native
+  suite drives a fake; MyMesh supplies the adapter over `radio_driver`.
 - `HamMode.h/.cpp`, `HamModeConfig.h`: per-packet public/private TX power
   selection, the 10-minute station-ID advert timer, the `ham` CLI and the
   `/ham_cfg` record (magic `HAMC`, CRC-16). Uses `CliUtil.h` and
@@ -221,9 +223,13 @@ documentation, not optional docs.
 
 - `PowerProfile.h/.cpp`: fork power glue kept out of upstream files: persisted
   CPU cap (`cpu.freq` parsing/apply, `0`/default restore), repeater power
-  defaults (RXPS off, balanced level carried), and the hook pushing stored RXPS
-  config into the radio. `loadPrefs()`, `handleSetCmd`, `handleGetCmd` and
-  `MyMesh` carry only the call lines.
+  defaults (RXPS off, balanced level carried), the hook pushing stored RXPS
+  config into the radio and the battery-gate balanced RXPS override.
+  `loadPrefs()`, `handleSetCmd`, `handleGetCmd` and `MyMesh` carry only the call
+  lines.
+- `radiolib/RXPowerSavingOverride.h`: RAM-only temporary RXPS override used by
+  the battery gate; applies a config over the stored one and restores it on
+  release without touching persistence.
 - `radiolib/RXPowerSaving.h/.cpp`: duty-cycle policy: level ladders per preamble
   profile, datasheet timer guard, period calculation, config normalization and
   arm-retry state. Ported from EasySkyMesh (`IoTThinks/MeshCore`), the

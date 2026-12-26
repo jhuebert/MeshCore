@@ -27,6 +27,12 @@ void powerApplyDefaults(NodePrefs& prefs);
 void powerApplyRadioProfile(NodePrefs& prefs);
 void powerApplyRadioProfile(NodePrefs& prefs, uint8_t sf, float bw);
 
+// Battery-gate temporary receive power saving: balanced RXPS while the gate is
+// suspended, restored from the stored config when it clears.
+bool powerApplyBatteryRxps(NodePrefs& prefs);
+bool powerClearBatteryRxps(NodePrefs& prefs);
+bool powerBatteryRxpsActive(NodePrefs& prefs);
+
 // `get cpu.freq` / `set cpu.freq <mhz>`; true when the command was one of ours.
 bool powerCliGet(const char* config, const NodePrefs& prefs, char* reply);
 bool powerCliSet(const char* config, NodePrefs& prefs, char* reply, bool* changed);

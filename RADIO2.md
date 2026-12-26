@@ -503,7 +503,16 @@ presets.
 
 ### Battery gate and fleet
 
-The battery gate and fleet behaviour are unchanged:
+While the battery gate is suspended, radio2 is held off without changing its
+saved preset, policy or enabled flag. Scanning and transmit stop, the radio
+returns to the primary preset, and `radio2 status` reports
+`off; battery; preset=...`. Changes made while held are saved and take effect
+when the gate clears. On resume, radio2 revalidates its `radio.rxps` and
+`extra.sf` conflicts before scanning again; if the battery gate had switched
+RXPS on temporarily because the stored setting was off, the stored RXPS config
+is restored first, so an operator RXPS setting still takes precedence.
+
+The rest of the battery gate and fleet behaviour is unchanged:
 
 - a policy `drop` is a deliberate routing decision, checked before the battery
   gate and the forwarding filter check. Decrypted

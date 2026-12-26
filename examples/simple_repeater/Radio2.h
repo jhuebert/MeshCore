@@ -110,8 +110,13 @@ public:
   // True only while the scanner is actually time-sharing. A paused scanner
   // (temporary primary change) reports false, matching the `off; paused` status
   // and keeping policy/counters off the radio until it resumes.
-  bool isScanning() const { return active && !paused; }
+  bool isScanning() const { return active && !paused && !battery_hold; }
   bool isPaused() const { return paused; }
+  bool isBatteryHeld() const { return battery_hold; }
+  // Battery gate: hold radio2 off without changing its saved enable/preset.
+  // `rxps_enabled` and `extra_sf_enabled` revalidate the conflict state when
+  // the hold is released.
+  void setBatteryHold(bool hold, bool rxps_enabled, bool extra_sf_enabled);
   bool hasPendingApply() const { return pending_apply; }
   // True only while the scheduler/save machinery has something to do. When
   // radio2 is off and settled this is false, so MyMesh skips radio2.loop().
@@ -126,7 +131,7 @@ public:
   Radio2Action actionFor(uint8_t origin, const mesh::Packet* pkt) const;
   uint8_t targetFor(Radio2Action action, uint8_t origin) const;
   uint8_t replyProfile(uint8_t origin) const;
-  bool advertBoth() const { return cfg.advert == RADIO2_ADVERT_BOTH && active && !paused; }
+  bool advertBoth() const { return cfg.advert == RADIO2_ADVERT_BOTH && active && !paused && !battery_hold; }
   uint8_t getPolicyPrimary() const { return cfg.policy_primary; }
   uint8_t getPolicySecondary() const { return cfg.policy_secondary; }
   uint8_t getAdvert() const { return cfg.advert; }
@@ -178,6 +183,7 @@ private:
 
   bool active = false;
   bool paused = false;
+  bool battery_hold = false;
   bool pending_apply = false;
   uint32_t pending_apply_at_ms = 0;
   Radio2Conflict conflict_state = RADIO2_CONFLICT_NONE;

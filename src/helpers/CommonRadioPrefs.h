@@ -2,12 +2,14 @@
 #include "ConfigSerializer.h"
 #include "KeyValueStore.h"
 #include "radiolib/RXPowerSaving.h"
+#include "radiolib/RXPowerSavingOverride.h"
 
 class CommonRadioPrefs : public ConfigSerializer, public KeyValueStore {
 protected:
   // Radio parameters the RX power saving periods were last calculated for.
   uint8_t _active_sf = 0;
   float _active_bw = 0;
+  RxPowerSavingOverride _rxps_override;
   CommonRadioPrefs() { }
 public:
   virtual float getFreq() const = 0;
@@ -70,6 +72,9 @@ public:
   // not offer the setting returns nullptr and the CLI reports it unsupported.
   virtual RxPowerSavingConfig* getRxPowerSavingConfig() { return nullptr; }
   bool applyRxPowerSaving(uint8_t sf, float bw);
+  bool setRxPowerSavingOverride(const RxPowerSavingConfig& config);
+  bool clearRxPowerSavingOverride();
+  bool hasRxPowerSavingOverride() const { return _rxps_override.active(); }
   bool isRxPowerSavingCalibrationActive() const;
 
   bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply);
