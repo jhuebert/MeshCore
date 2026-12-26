@@ -162,8 +162,9 @@ bool FilterRules::resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const {
 // so a repeater that refuses to relay (manual off, hop limit, unknown region,
 // loop detect) never spends a node's budget.
 void FilterRules::onForwardAllowed(const mesh::Packet* pkt, uint32_t now_millis) {
-  // The limiter is not gated by the rules switch: recordForward() is a no-op
-  // while the ratelimit window is 0h.
+  // The limiter follows its own window, not the rules switch. A 0h window is
+  // off, so skip the payload checks and keep no history at all.
+  if (limiter.getHours() == 0) return;
   if (pkt->getPayloadType() != PAYLOAD_TYPE_ADVERT) return;
   if (!pkt->isRouteFlood()) return;      // the limiter only governs flood adverts
   limiter.recordForward(pkt, uptimeMillis(now_millis));
