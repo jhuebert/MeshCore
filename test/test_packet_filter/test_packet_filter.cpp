@@ -1938,14 +1938,20 @@ TEST_F(FilterTest, ForwardVerdictStillCommitsTheWindow) {
   EXPECT_EQ(filter.getLimiterDrops(), 1u);
 }
 
-TEST_F(FilterTest, DisabledFilterKeepsNoAdvertHistory) {
+TEST_F(FilterTest, AdvertLimiterRunsWhileRulesOff) {
+  // The limiter follows its own window, not the rules switch: with the rules
+  // off it still admits, remembers and suppresses repeats.
   filter.setAdvertRatelimit(48);
   uint8_t key[4] = { 0x8A, 0x8B, 0x8C, 0x8D };
   auto pkt = makeAdvert(key);
   filter.setEnabled(false);
+  g_mock_millis = 1000;
   EXPECT_EQ(filter.checkPacket(&pkt, 1000, nullptr), FILTER_ACT_ALLOW);
   filter.onForwardAllowed(&pkt, 1000);
-  EXPECT_EQ(filter.getAdvertCacheCount(), 0);
+  EXPECT_EQ(filter.getAdvertCacheCount(), 1);
+  pkt.transport_codes[0] = 9;
+  EXPECT_EQ(filter.checkPacket(&pkt, 2000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getLimiterDrops(), 1u);
 }
 
 TEST_F(FilterTest, CheckAloneRepeatedlyNeverSpendsTheBudget) {
@@ -4096,6 +4102,67 @@ TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
   EXPECT_EQ(filter.getNumRules(), 1);   // config kept
 }
 
+TEST_F(FilterTest, RulesOffPreservesMixAndEnableAllEnablesEverything) {
+  expectOk(filter, "add type=advert");
+  expectOk(filter, "add type=txt");
+  expectOk(filter, "add type=data");
+  ASSERT_EQ(cli(filter, "disable 1"), "OK - rule 1 disabled");
+
+  // off disables every rule at once and keeps each rule's own flag, so on
+  // brings back the exact mix that was there before.
+  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
+  EXPECT_FALSE(filter.isEnabled());
+  EXPECT_TRUE(filter.getRule(0)->enabled);
+  EXPECT_FALSE(filter.getRule(1)->enabled);
+  EXPECT_TRUE(filter.getRule(2)->enabled);
+  ASSERT_EQ(cli(filter, "on"), "OK - filter on");
+  EXPECT_TRUE(filter.getRule(0)->enabled);
+  EXPECT_FALSE(filter.getRule(1)->enabled);
+  EXPECT_TRUE(filter.getRule(2)->enabled);
+
+  // enable all turns every rule on, including while the switch is off, and
+  // the change persists like any other rule edit.
+  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
+  ASSERT_EQ(cli(filter, "enable all"), "OK - all rules enabled");
+  EXPECT_TRUE(filter.isEnabled());
+  EXPECT_TRUE(filter.getRule(0)->enabled);
+  EXPECT_TRUE(filter.getRule(1)->enabled);
+  EXPECT_TRUE(filter.getRule(2)->enabled);
+  filter.save(&fs);
+  FilterRules restored;
+  restored.begin(&fs);
+  EXPECT_TRUE(restored.isEnabled());
+  ASSERT_EQ(restored.getNumRules(), 3);
+  EXPECT_TRUE(restored.getRule(1)->enabled);
+
+  // rejected forms change nothing: off stays a one-word switch, and a junk
+  // tail is refused before anything is enabled.
+  EXPECT_EQ(cli(filter, "disable all"), "Err - usage");
+  EXPECT_EQ(cli(filter, "enable all junk"), "Err - usage");
+  EXPECT_TRUE(filter.getRule(0)->enabled);
+  EXPECT_TRUE(filter.getRule(1)->enabled);
+  EXPECT_TRUE(filter.getRule(2)->enabled);
+}
+
+TEST_F(FilterTest, NeedsAirtimeFollowsEachSubfeature) {
+  filter.setEnabled(false);   // spam off, deadpair off and the limiter at 0h
+  EXPECT_FALSE(filter.needsAirtime());
+  ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  EXPECT_TRUE(filter.needsAirtime());
+  ASSERT_EQ(cli(filter, "spam off"), "OK - spam off");
+  EXPECT_FALSE(filter.needsAirtime());
+  ASSERT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
+  EXPECT_TRUE(filter.needsAirtime());
+  ASSERT_EQ(cli(filter, "deadpair off"), "OK - deadpair off");
+  EXPECT_FALSE(filter.needsAirtime());
+  ASSERT_EQ(cli(filter, "ratelimit advert 48"), "OK - advert ratelimit 48h");
+  EXPECT_TRUE(filter.needsAirtime());
+  ASSERT_EQ(cli(filter, "ratelimit advert 0"), "OK - advert ratelimit 0h");
+  EXPECT_FALSE(filter.needsAirtime());
+  ASSERT_EQ(cli(filter, "on"), "OK - filter on");
+  EXPECT_TRUE(filter.needsAirtime());
+}
+
 TEST_F(FilterTest, UnknownSubcommandPrintsUsage) {
   EXPECT_EQ(cli(filter, "bogus"),
             "Err - usage");
@@ -4873,7 +4940,18 @@ TEST_F(FilterTest, SearchChannelsRespectsCapacityAndFilterOff) {
   EXPECT_EQ(filter.searchChannelsByHash(h, dest, 0), 0);        // no capacity
   EXPECT_EQ(filter.searchChannelsByHash(h, dest, 1), 1);        // one slot: the alias group fits
   filter.setEnabled(false);
-  EXPECT_EQ(filter.searchChannelsByHash(h, dest, 4), 0);        // filter off: stock behaviour
+  EXPECT_EQ(filter.searchChannelsByHash(h, dest, 4), 0);        // rules off, spam off: stock behaviour
+}
+
+TEST_F(FilterTest, SearchChannelsWithSpamOnWhileRulesOff) {
+  const char* KEY = "00112233445566778899aabbccddeeff";
+  ASSERT_EQ(cli(filter, ("chan add c0 " + std::string(KEY)).c_str()).substr(0, 3), "OK ");
+  uint8_t h[1] = { filter.findChannel("c0")->hash };
+  mesh::GroupChannel dest[4];
+  filter.setEnabled(false);
+  EXPECT_EQ(filter.searchChannelsByHash(h, dest, 4), 0);        // spam off: stock behaviour
+  ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  EXPECT_GT(filter.searchChannelsByHash(h, dest, 4), 0);        // spam still needs keys to decrypt
 }
 
 TEST_F(FilterTest, ChanStoreFull) {
@@ -5688,29 +5766,29 @@ TEST_F(FilterTest, DeadPairReplyRevivesThroughFilterHook) {
   EXPECT_FALSE(filter.checkDeadPairRequest(&p, 170u * 60000u, 0x42, 0));
 }
 
-TEST_F(FilterTest, DeadPairFilterOffAndDeadPairSwitchGateLearning) {
+TEST_F(FilterTest, DeadPairRunsWhileRulesOff) {
   mesh::Packet p = deadPairReq(0x80, 0xB1);
   for (int i = 0; i < 10; i++) {
     filter.checkDeadPairRequest(&p, (uint32_t)i * 15u * 60000u, 0x42, 0);
   }
   EXPECT_EQ(filter.deadPairs().numUsed(), 0);   // deadpair off: no learning
 
+  // The rules switch does not gate deadpair: learning continues with the
+  // rules off, and only the deadpair switch stops it.
   ASSERT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
   ASSERT_EQ(cli(filter, "off"), "OK - filter off");
-  EXPECT_FALSE(filter.deadPairActive());
+  EXPECT_TRUE(filter.deadPairActive());
   for (int i = 0; i < 10; i++) {
-    filter.checkDeadPairRequest(&p, (uint32_t)i * 15u * 60000u, 0x42, 0);
+    filter.checkDeadPairRequest(&p, (200u + (uint32_t)i * 15u) * 60000u, 0x42, 0);
   }
-  EXPECT_EQ(filter.deadPairs().numUsed(), 0);   // filter off gates deadpair too
+  EXPECT_EQ(filter.deadPairs().numUsed(), 1);
 
   ASSERT_EQ(cli(filter, "on"), "OK - filter on");
   EXPECT_TRUE(filter.deadPairActive());
-  filter.checkDeadPairRequest(&p, 0, 0x42, 0);
-  EXPECT_EQ(filter.deadPairs().numUsed(), 1);
   ASSERT_EQ(cli(filter, "deadpair off"), "OK - deadpair off");
-  filter.checkDeadPairRequest(&p, 15u * 60000u, 0x42, 0);
-  EXPECT_EQ(filter.deadPairs().numUsed(), 1);
-  EXPECT_EQ(filter.deadPairs().slot(0).streak, 1);
+  const uint32_t streak = filter.deadPairs().slot(0).streak;
+  filter.checkDeadPairRequest(&p, 400u * 60000u, 0x42, 0);
+  EXPECT_EQ(filter.deadPairs().slot(0).streak, streak);
 }
 
 // ============================================================
@@ -5796,7 +5874,7 @@ TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
   EXPECT_GE(filter.getSpamFlagged(), 1u);
 }
 
-TEST_F(FilterTest, SpamLosesToForwardRuleAndFilterOff) {
+TEST_F(FilterTest, SpamLosesToForwardRuleAndRunsWhileRulesOff) {
   const uint32_t t0 = 3000000u;
   g_mock_millis = t0 * 1000u;
   prewarmSpamScorer(filter, t0);
@@ -5818,10 +5896,17 @@ TEST_F(FilterTest, SpamLosesToForwardRuleAndFilterOff) {
   uint32_t droppedBefore = filter.getSpamDropped();
   EXPECT_EQ(droppedBefore, 1u);
 
-  // With the filter off, content rules and the scorer do not run.
+  // With the rules off the forward rule no longer shields the packet, but
+  // the scorer still runs on its own mode and drops the flagged line.
   ASSERT_EQ(cli(filter, "off"), "OK - filter off");
   uint32_t scoredBefore = filter.getSpamScored();
-  EXPECT_EQ(sendSpamText(filter, "j7k9p2ab", line, t0 + 220), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "NewNameZZ", line, t0 + 220), FILTER_ACT_DROP);
+  EXPECT_GT(filter.getSpamScored(), scoredBefore);
+
+  // The scorer's own off switch is what stops it.
+  ASSERT_EQ(cli(filter, "spam off"), "OK - spam off");
+  scoredBefore = filter.getSpamScored();
+  EXPECT_EQ(sendSpamText(filter, "QuietName", line, t0 + 250), FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getSpamScored(), scoredBefore);
 }
 

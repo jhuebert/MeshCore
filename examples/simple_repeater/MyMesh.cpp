@@ -599,9 +599,9 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   // as before.
   if (fleet.checkForward(packet) && !battGate.checkForward()) return false;   // battery gate: repeating suspended (low battery)
   // est_air_ms only feeds the filter's airtime telemetry, so it is computed
-  // only when the filter is enabled; with `filter off` nothing about the
-  // receive path is spent on it (the value would never be read).
-  const uint32_t filter_air_ms = filter.isEnabled() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
+  // only when a filter subfeature is active; with everything off nothing
+  // about the receive path is spent on it (the value would never be read).
+  const uint32_t filter_air_ms = filter.needsAirtime() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
   if (filter.checkPacket(packet, millis(), recv_pkt_region, filter_air_ms) == FILTER_ACT_DROP) return false;   // packet filter rules + advert rate limiter
   if (_prefs.disable_fwd) return false;
   if (packet->isRouteFlood()
@@ -665,7 +665,7 @@ void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::Gro
   // Forwarding admission stays in allowPacketForward(), which counts once.
   if (battGate.isSuspended()) return;
 
-  const uint32_t filter_air_ms = filter.isEnabled() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
+  const uint32_t filter_air_ms = filter.needsAirtime() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
   const bool filter_dropped =
       filter.checkContent(packet, type, channel, data, len, recv_pkt_region, filter_air_ms)
       == FILTER_ACT_DROP;

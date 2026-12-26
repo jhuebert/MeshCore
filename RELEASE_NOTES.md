@@ -1,3 +1,11 @@
+- **The filter switch now gates manual rules only, plus `filter enable all`.**
+  `filter off` skips every rule at once while each rule keeps its own enabled
+  flag, so `filter on` restores the previous mix. The spam scorer, dead-pair
+  backoff and advert limiter no longer follow the switch; each keeps its own
+  setting (`filter spam`, `filter deadpair`, `filter ratelimit advert`). A
+  node saved with rules off and any of those configured on will have them
+  active after this change. `filter enable all` turns every rule on and the
+  rules switch on. See [FILTER.md](./FILTER.md).
 - **FEM LNA bypass while RXPS sleeps.** On Heltec V4/V4.3, V4 R8 and Tracker
   V2 boards, the repeater gates the FEM LNA through the ESP32-S3 ULP
   co-processor during light sleep so the amplifier stops drawing current while
@@ -10,9 +18,10 @@
   SpamGuard-lite scorer watches decrypted Public and #hashtag traffic for
   rotating sender names, repeated lines and campaigns, fast resends, hub
   new-name surges and sender rate floods. It can count flags in `shadow` mode
-  or drop in `drop` mode, is off by default, runs after manual rules so an
-  explicit `action=forward` always wins, and keeps learned state in a 4,048 B
-  lazily allocated heap object (mode and threshold persist in `/fork_cfg`).
+  or drop in `drop` mode, is off by default, runs after manual rules while
+  they are on so an explicit `action=forward` wins over it, and keeps learned
+  state in a 4,048 B lazily allocated heap object (mode and threshold persist
+  in `/fork_cfg`).
   A 6-hour or 128-name warm-up starts at boot (or when enabled) and never
   drops while warming. Inspired by Dale Ruane's repeater SpamScorer work
   (PR #41 and PR #54) and Flackrat's openHop SpamGuard, reimplemented

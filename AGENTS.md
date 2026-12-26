@@ -340,8 +340,10 @@ defined, and must not affect an otherwise-off node.
 The fork-wide convention is a gate at the top of the feature's receive/loop-path
 hook (or at the call site): a disabled feature may not compute a value nothing
 downstream reads. RXPS and radio2 take the upstream path when off
-(`needsService()`, no profile controller installed), `filter off` branches
-every gate to upstream behaviour and `checkContent` skips an empty rule store,
+(`needsService()`, no profile controller installed), `filter off` disables
+only manual rule evaluation (spam, dead-pair and the advert limiter follow
+their own settings, each off by default, and with all of them off the receive
+path takes the upstream path) and `checkContent` skips an empty rule store,
 the battery gate samples the ADC only while enabled, and the fleet and mesh
 clock sync early-return before any crypto or RTC read (the advert hook is gated
 at the call site). The boot path makes no clock-changing call when the requested

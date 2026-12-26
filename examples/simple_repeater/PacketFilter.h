@@ -260,7 +260,8 @@ class FilterRules {
   // value captured when this packet arrived. NULL pkt = empty slot.
   const mesh::Packet* rx_rssi_pkt[FILTER_RSSI_SLOTS];
   int16_t rx_rssi_dbm[FILTER_RSSI_SLOTS];
-  bool enabled;
+  bool enabled;               // manual-rules switch only: spam, dead-pair and
+                              // the advert limiter follow their own settings
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
 
@@ -287,6 +288,14 @@ public:
 
   bool isEnabled() const { return enabled; }
   void setEnabled(bool on);
+
+  // True when any filter subfeature can act or bill airtime: manual rules,
+  // the spam scorer, dead-pair backoff or the advert limiter each count on
+  // their own. MyMesh uses it to skip the airtime estimate when all are off.
+  bool needsAirtime() const {
+    return enabled || limiter.getHours() != 0 ||
+           spam.getMode() != SpamScorer::MODE_OFF || dead_pair.isEnabled();
+  }
 
   // True when an enabled rule carries rssi=. MyMesh gates its receive-time
   // radio read on this so no extra radio access runs without an rssi= rule.
@@ -356,7 +365,7 @@ public:
   const DeadPairFilter& deadPairs() const { return dead_pair; }
   bool isDeadPairEnabled() const { return dead_pair.isEnabled(); }
   void setDeadPairEnabled(bool on);
-  bool deadPairActive() const { return enabled && dead_pair.isEnabled(); }
+  bool deadPairActive() const { return dead_pair.isEnabled(); }
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
