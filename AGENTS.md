@@ -79,9 +79,9 @@ should not need to explore beyond them before making a change.
   reference, TinyRegex syntax and limits, real-world setups, quoting and
   sending notes, troubleshooting; ends with a brief pointer to fleet
   management. First stop for any CLI-semantics or least-surprise question.
-- `DEADPAIR.md`: dead-pair backoff user manual: learned pair table, dead
-  marking and probe cadence, RAM-only state, the `filter deadpair` CLI,
-  counters, ZephCore attribution and limits.
+- `DEADPAIR.md`: dead-pair backoff user manual: learned pair and requester
+  tables, dead marking, sweeper tracking and probe cadence, RAM-only state, the
+  `filter deadpair` CLI, counters, ZephCore attribution and limits.
 - `BOT.md`: chat bot user manual: trigger/reply behavior, setup, `bot` CLI,
   rate limiting, persistence, interactions and limits.
 - `FLEET.md`: fleet management user manual: the `fleet chan set` and
@@ -137,9 +137,10 @@ documentation, not optional docs.
   rules, `checkContent` for decrypted-content in one pass, verdict stash),
   binary persistence (load/save, stepwise version migration),
   `filterCLI`.
-- `DeadPairFilter.h/.cpp`: RAM-only learned pair table and timers for
-  unanswered flood requests; `FilterRules` calls it after forwarding checks and
-  bills saved airtime; only the enable bit persists in the filter config.
+- `DeadPairFilter.h/.cpp`: RAM-only learned pair and requester tables and
+  timers for unanswered flood requests; `FilterRules` calls it after forwarding
+  checks and bills saved airtime; only the enable bit persists in the filter
+  config.
 - `ChatBot.h/.cpp`, `ChatBotConfig.h`: opt-in channel chat bot, `botCLI`,
   persistence and rate limiting.
 - `FleetManager.h/.cpp`: one PSK-backed channel, the repeater's tag set,

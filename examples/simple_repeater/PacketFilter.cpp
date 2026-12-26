@@ -1653,10 +1653,11 @@ static void cliDeadPair(FilterRules& filter, CliCursor& args, char* reply) {
   if (cmd == NULL || strcmp(cmd, "status") == 0) {
     if (!args.noExtra(reply, cliErrUsage)) return;
     CliBuf buf(reply, CLI_REPLY_MAX);
-    buf.add("%s; pairs %d/%d; dead %d; refused req %lu anon %lu; probes %lu; timed out %lu",
+    buf.add("%s; pairs %d/%d; dead %d; sweepers %d; refused req %lu anon %lu sweep %lu; probes %lu; timed out %lu",
             dp.isEnabled() ? "on" : "off", dp.numUsed(), DeadPairFilter::SLOTS, dp.numDead(),
-            (unsigned long)dp.refusedReq(), (unsigned long)dp.refusedAnon(),
-            (unsigned long)dp.probes(), (unsigned long)dp.timedOut());
+            dp.numSweepers(), (unsigned long)dp.refusedReq(), (unsigned long)dp.refusedAnon(),
+            (unsigned long)dp.refusedSweep(), (unsigned long)dp.probes(),
+            (unsigned long)dp.timedOut());
   } else if (cliOnOff(cmd, on)) {
     if (!args.noExtra(reply, cliErrUsage)) return;
     filter.setDeadPairEnabled(on);

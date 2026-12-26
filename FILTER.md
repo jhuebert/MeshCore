@@ -43,7 +43,7 @@ Two honest limits on what "every packet" means:
   (`route=`, `type=`, `chanhash=`) for that traffic.
 
 Rules, channels and settings are saved on the repeater and survive reboots.
-Runtime state (counters, advert cache and the dead-pair table) is RAM-only and
+Runtime state (counters, advert cache and the dead-pair and sweeper tables) is RAM-only and
 starts fresh after a reboot.
 
 ## Quick start
@@ -304,26 +304,34 @@ reboot.
 ## Dead-pair backoff (unanswered requests)
 
 Another adaptive part of the filter, off by default: `filter deadpair on`.
-It learns flood request pairs whose target never replies and backs them off.
+It learns flood request pairs whose target never answers and holds each dead
+pair to one probe per hour, and it also holds a requester that sweeps 16 or
+more unanswered requests across 8 or more targets over 2 hours to one request
+per hour. See [DEADPAIR.md](./DEADPAIR.md) for both rules.
 
 - `REQ` pairs are keyed by requester byte and target byte; `ANON_REQ` pairs by
   the first 4 bytes of the sender key and target byte.
 - After 8 unanswered requests spanning at least 2 hours the pair is dead and
   only one probe per 60 minutes is forwarded. A `RESPONSE`, `PATH` or `TXT_MSG`
   from the target revives the pair.
+- A requester across all its targets (16 tracked, RAM-only) is a sweeper after
+  16 unanswered requests to at least 8 target buckets over 2 hours: one of its
+  requests per 60 minutes is forwarded, except to targets that answered it
+  (and are not dead). A reply from one of the targets it asked clears it.
 - Direct, group, advert, ACK and other traffic are never tracked; requests
   addressed to this repeater are never tracked or refused. Tracking runs after
   every other forwarding check, so requests dropped by rules, region, hop limit,
   loop detection, battery or radio2 policy do not count.
-- The 128-slot table and its counters are RAM-only and start empty after a
-  reboot. Only the on/off flag is saved in the filter config.
+- The 128-pair and 16-requester tables and their counters are RAM-only and
+  start empty after a reboot. Only the on/off flag is saved in the filter
+  config.
 - Refusals add their estimated airtime to the airtime-saved total shown by
-  `filter stats`. `filter stats reset` zeroes the dead-pair counters but keeps
-  the learned table; `filter deadpair clear` empties both.
+  `filter stats`. `filter stats reset` zeroes the dead-pair and sweeper
+  counters but keeps the learned tables; `filter deadpair clear` empties both.
 
 ```text
 filter deadpair on       # opt in
-filter deadpair status   # table/dead counts and refusal/probe/timeout counters
+filter deadpair status   # pair/dead/sweeper counts and refusal/probe/timeout counters
 filter deadpair clear
 ```
 
@@ -378,8 +386,8 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit` | Show the advert ratelimit window and live admission count |
 | `filter ratelimit advert <hours>` | Set the window (0–720 h; 0 = off) |
 | `filter ratelimit clear` | Empty the advert cache |
-| `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
-| `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Independent of the rules switch: `filter off` does not stop it |
+| `filter deadpair` / `filter deadpair status` | Dead-pair and sweeper state: enable flag, pairs used, dead and sweeper counts, refusal/probe/timeout counters |
+| `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff and sweepers (saved in the filter config; off by default). Independent of the rules switch: `filter off` does not stop them |
 | `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
 | `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, warm-up state (see [SPAM.md](./SPAM.md)) |
 | `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Independent of the rules switch: `filter off` does not stop it |
@@ -1013,7 +1021,7 @@ is only needed for initial flashing and emergencies.
 | Text pattern length | 63 characters |
 | Alternatives per pattern | 8 (`\|`-separated) |
 | Advert rate-limit window | 0–720 hours (0 = off) |
-| Dead-pair table | 128 pairs (RAM-only) |
+| Dead-pair table | 128 pairs and 16 requesters (RAM-only) |
 | CLI reply length | one short line; use `filter get <idx>` for detail |
 
 - Overly long or complex patterns are **rejected with an error**, not silently

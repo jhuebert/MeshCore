@@ -285,6 +285,158 @@ TEST(DeadPair, ResetCountersKeepsLearnedPairs) {
   EXPECT_EQ(f.refusedReq() + f.refusedAnon() + f.probes() + f.timedOut(), 0u);
 }
 
+TEST(DeadPair, SweeperHeldAfterSixteenRequestsToEightTargets) {
+  DeadPairFilter f;
+  f.setEnabled(true);
+  uint16_t t = 0;
+  // 16 requests to 16 targets reach 150 min: the 17th, at 160, finds a sweeper.
+  int refused = 0;
+  for (int i = 0; i < 16; i++, t += 10) {
+    Packet p = req((uint8_t)(0x01 + i), 0xBF);
+    refused += f.checkRequest(&p, mins(t), SELF) ? 1 : 0;
+  }
+  EXPECT_EQ(refused, 0);
+  EXPECT_EQ(f.numSweepers(), 1);
+  EXPECT_EQ(f.numDead(), 0);
+
+  for (int i = 0; i < 4; i++, t += 10) {
+    Packet p = req((uint8_t)(0x11 + i), 0xBF);
+    EXPECT_TRUE(f.checkRequest(&p, mins(t), SELF));
+  }
+  EXPECT_EQ(f.numSweepers(), 1);
+  EXPECT_EQ(f.refusedSweep(), 4u);
+  EXPECT_EQ(f.refusedReq(), 0u);
+  EXPECT_EQ(f.refusedAnon(), 0u);
+
+  // After the hourly hold, one request passes and re-arms the hold.
+  t = 210;
+  Packet hourly = req(0x30, 0xBF);
+  EXPECT_FALSE(f.checkRequest(&hourly, mins(t), SELF));
+  Packet next = req(0x31, 0xBF);
+  t += 10;
+  EXPECT_TRUE(f.checkRequest(&next, mins(t), SELF));
+
+  // Another requester is not held.
+  Packet other_sender = req(0x31, 0x22);
+  EXPECT_FALSE(f.checkRequest(&other_sender, mins(t), SELF));
+
+  // A message from a node it never asked leaves it a sweeper.
+  Packet chat = reply(PAYLOAD_TYPE_TXT_MSG, 0xBF, 0x38, ROUTE_TYPE_FLOOD);
+  f.noteReply(&chat, mins(t));
+  EXPECT_EQ(f.numSweepers(), 1);
+
+  // A reply from a target it asked clears it; it must sweep again to be held.
+  Packet r = reply(PAYLOAD_TYPE_RESPONSE, 0xBF, 0x05);
+  f.noteReply(&r, mins(t));
+  EXPECT_EQ(f.numSweepers(), 0);
+  Packet after_reply = req(0x40, 0xBF);
+  EXPECT_FALSE(f.checkRequest(&after_reply, mins(t + 1), SELF));
+
+  // Too few targets is the pair rule's business, not a sweep.
+  DeadPairFilter g;
+  g.setEnabled(true);
+  t = 0;
+  for (int i = 0; i < 30; i++, t += 10) {
+    Packet p = req((uint8_t)(0x80 + i % 3), 0xB1);
+    g.checkRequest(&p, mins(t), SELF);
+  }
+  EXPECT_EQ(g.numSweepers(), 0);
+  EXPECT_EQ(g.refusedSweep(), 0u);
+}
+
+TEST(DeadPair, SweeperAnsweredTargetsPassAndSweepOutranksDeadPairProbe) {
+  DeadPairFilter f;
+  f.setEnabled(true);
+  uint16_t t = 0;
+  Packet good = req(0x60, 0xBF);
+  f.checkRequest(&good, mins(t), SELF);
+  Packet r = reply(PAYLOAD_TYPE_RESPONSE, 0xBF, 0x60);
+  f.noteReply(&r, mins(++t));
+  t = 10;
+  for (int i = 0; i < 20; i++, t += 10) {
+    Packet p = req((uint8_t)(0x01 + i), 0xBF);
+    f.checkRequest(&p, mins(t), SELF);
+  }
+  EXPECT_EQ(f.numSweepers(), 1);
+  for (int i = 0; i < 5; i++, t++) {
+    EXPECT_FALSE(f.checkRequest(&good, mins(t), SELF));
+  }
+  Packet other = req(0x61, 0xBF);
+  EXPECT_TRUE(f.checkRequest(&other, mins(t), SELF));
+
+  // A dead pair of the sweeper: its hourly probe is due, but the requester's
+  // hold wins.
+  DeadPairFilter g;
+  g.setEnabled(true);
+  t = 0;
+  Packet dead = req(0x80, 0xBF);
+  burst(g, dead, t, 8, 15);
+  for (int i = 0; i < 10; i++, t += 5) {
+    Packet p = req((uint8_t)(0x01 + i), 0xBF);
+    g.checkRequest(&p, mins(t), SELF);
+  }
+  EXPECT_EQ(g.numSweepers(), 1);
+  uint32_t held = g.refusedSweep();
+  uint16_t at = (uint16_t)(105 + DeadPairFilter::HOLD_MIN + 5);
+  EXPECT_TRUE(g.checkRequest(&dead, mins(at), SELF));
+  EXPECT_EQ(g.numDead(), 1);
+  EXPECT_EQ(g.probes(), 0u);
+  EXPECT_EQ(g.refusedSweep(), held + 1);
+  EXPECT_EQ(g.refusedReq(), 0u);
+}
+
+TEST(DeadPair, SweeperTableKeepsBusyRequestersAndExpiresIdleOnes) {
+  DeadPairFilter f;
+  f.setEnabled(true);
+  uint16_t t = 0;
+  for (int i = 0; i < 20; i++, t += 10) {
+    Packet p = req((uint8_t)(0x01 + i), 0xBF);
+    f.checkRequest(&p, mins(t), SELF);
+  }
+  EXPECT_EQ(f.numSweepers(), 1);
+
+  for (int i = 0; i < 40; i++) {
+    Packet p = req(0x01, (uint8_t)(0x10 + i));
+    f.checkRequest(&p, mins(t), SELF);
+  }
+  EXPECT_EQ(f.numSweepers(), 1);
+
+  Packet a = anon(0x20, 0x5FAA2D0B);
+  for (int i = 0; i < 20; i++, t += 10) {
+    a.payload[0] = (uint8_t)(0x20 + i);
+    f.checkRequest(&a, mins(t), SELF);
+  }
+  EXPECT_EQ(f.numSweepers(), 2);
+
+  // bf was last heard at 190, 5faa2d0b at 390. Unheard for a day: forgotten
+  // at the hourly tick.
+  uint16_t day = (uint16_t)(390 + DeadPairFilter::RQ_IDLE_MIN - 1);
+  f.loop(mins(day));
+  EXPECT_EQ(f.numSweepers(), 1);
+  // The next hourly tick is at 1860: 5faa2d0b's 1440-minute idle timeout lands there.
+  f.loop(mins((uint16_t)(day + 60)));
+  EXPECT_EQ(f.numSweepers(), 0);
+
+  // clear and stats reset cover the requester table and sweeper counter.
+  DeadPairFilter g;
+  g.setEnabled(true);
+  t = 0;
+  for (int i = 0; i < 20; i++, t += 10) {
+    Packet p = req((uint8_t)(0x01 + i), 0xBF);
+    g.checkRequest(&p, mins(t), SELF);
+  }
+  Packet held = req(0x40, 0xBF);
+  EXPECT_TRUE(g.checkRequest(&held, mins(t), SELF));
+  EXPECT_GT(g.refusedSweep(), 0u);
+  g.resetCounters();
+  EXPECT_EQ(g.refusedSweep(), 0u);
+  EXPECT_EQ(g.numSweepers(), 1);
+  g.clear();
+  EXPECT_EQ(g.numSweepers(), 0);
+  Packet fresh = req(0x40, 0xBF);
+  EXPECT_FALSE(g.checkRequest(&fresh, mins(t), SELF));
+}
+
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

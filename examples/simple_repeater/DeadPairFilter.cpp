@@ -19,19 +19,22 @@ void DeadPairFilter::reset() {
   _clock_started = false;
   _last_advance_ms = 0;
   _next_hour_ms = 0;
+  _now_min = 0;
 }
 
 void DeadPairFilter::clear() {
   clearTable();
   resetCounters();
+  _now_min = 0;
 }
 
 void DeadPairFilter::resetCounters() {
-  _refused_req = _refused_anon = _probes = _timed_out = 0;
+  _refused_req = _refused_anon = _refused_sweep = _probes = _timed_out = 0;
 }
 
 void DeadPairFilter::clearTable() {
   memset(_slots, 0, sizeof(_slots));
+  memset(_rq, 0, sizeof(_rq));
 }
 
 void DeadPairFilter::expireAll() {
@@ -81,11 +84,52 @@ DeadPairFilter::Slot* DeadPairFilter::allocate(uint16_t now) {
   return &_slots[victim];
 }
 
+DeadPairFilter::Requester* DeadPairFilter::requesterFor(bool anon, const uint8_t* key, uint16_t now) {
+  for (int i = 0; i < RQ_SLOTS; i++) {
+    Requester& r = _rq[i];
+    if ((r.flags & F_USED) && ((r.flags & F_ANON) != 0) == anon &&
+        memcmp(r.key, key, sizeof(r.key)) == 0) {
+      return &r;
+    }
+  }
+  int victim = 0;
+  for (int i = 0; i < RQ_SLOTS; i++) {
+    const Requester& r = _rq[i];
+    const Requester& v = _rq[victim];
+    if (!(r.flags & F_USED)) {
+      victim = i;
+      break;
+    }
+    if (r.streak < v.streak ||
+        (r.streak == v.streak && age(now, r.t_use) > age(now, v.t_use))) {
+      victim = i;
+    }
+  }
+  Requester& r = _rq[victim];
+  memset(&r, 0, sizeof(r));
+  memcpy(r.key, key, sizeof(r.key));
+  r.flags = F_USED | (anon ? F_ANON : 0);
+  r.t_use = now;
+  r.t_fwd = (uint16_t)(now - HOLD_MIN);   // never forwarded: the first hold is open
+  return &r;
+}
+
+bool DeadPairFilter::sweeping(const Requester& r, uint16_t now) {
+  if (!(r.flags & F_USED) || r.streak < SWEEP_AFTER) return false;
+  if (!(r.flags & F_SPAN) && age(now, r.t_streak) < SPAN_MIN) return false;
+  int n = 0;
+  for (int i = 0; i < 4; i++) {
+    for (uint8_t b = r.targets[i]; b; b &= (uint8_t)(b - 1)) n++;
+  }
+  return n >= SWEEP_TARGETS;
+}
+
 void DeadPairFilter::advance(uint64_t now_ms) {
   if (!_clock_started) {
     _clock_started = true;
     _last_advance_ms = now_ms;
     _next_hour_ms = now_ms + HOUR_MS;
+    _now_min = (uint16_t)(now_ms / 60000ULL);
     return;
   }
   if (now_ms < _last_advance_ms) {
@@ -94,8 +138,10 @@ void DeadPairFilter::advance(uint64_t now_ms) {
     clearTable();
     _last_advance_ms = now_ms;
     _next_hour_ms = now_ms + HOUR_MS;
+    _now_min = (uint16_t)(now_ms / 60000ULL);
     return;
   }
+  _now_min = (uint16_t)(now_ms / 60000ULL);
   // A gap of the full timeout while disabled or idle means every slot has
   // expired; skip the hourly walk and avoid 16-bit minute wrap ambiguity.
   if (now_ms - _last_advance_ms >= (uint64_t)TIMEOUT_MIN * 60000ULL) {
@@ -124,6 +170,15 @@ void DeadPairFilter::hourlyAt(uint16_t now) {
     // Latch the span before the 16-bit minute clock can wrap past it.
     if (s.streak > 0 && !(s.flags & F_SPAN) && age(now, s.t_streak) >= SPAN_MIN) {
       s.flags |= F_SPAN;
+    }
+  }
+  for (int i = 0; i < RQ_SLOTS; i++) {
+    Requester& r = _rq[i];
+    if (!(r.flags & F_USED)) continue;
+    if (age(now, r.t_use) >= RQ_IDLE_MIN) {
+      memset(&r, 0, sizeof(r));
+    } else if (r.streak > 0 && !(r.flags & F_SPAN) && age(now, r.t_streak) >= SPAN_MIN) {
+      r.flags |= F_SPAN;
     }
   }
 }
@@ -158,6 +213,21 @@ bool DeadPairFilter::checkRequest(const Packet* pkt, uint64_t now_ms, uint8_t se
   s->t_use = now;
   if (s->rate < 255) s->rate++;
 
+  // The sweeper rule judges the requester as it was before this request.
+  Requester* r = requesterFor(anon, key, now);
+  bool swept = sweeping(*r, now) &&
+               ((s->flags & (F_ANSWERED | F_DEAD)) != F_ANSWERED) &&
+               age(now, r->t_fwd) < HOLD_MIN;
+  if (r->streak == 0) {
+    r->t_streak = now;
+    r->flags &= ~F_SPAN;
+  } else if (age(now, r->t_streak) >= SPAN_MIN) {
+    r->flags |= F_SPAN;
+  }
+  if (r->streak < 255) r->streak++;
+  r->targets[(dst >> 3) & 3] |= (uint8_t)(1 << (dst & 7));
+  r->t_use = now;
+
   bool span = (s->flags & F_SPAN) ||
               (s->streak > 0 && age(now, s->t_streak) >= SPAN_MIN);
   if (span) s->flags |= F_SPAN;
@@ -167,11 +237,13 @@ bool DeadPairFilter::checkRequest(const Packet* pkt, uint64_t now_ms, uint8_t se
       if (anon) _refused_anon++; else _refused_req++;
       return true;
     }
-    _probes++;
-    s->t_fwd = now;
-    if (s->streak < STREAK_MAX) s->streak++;
-    return false;
+    if (!swept) _probes++;
   }
+  if (swept) {
+    _refused_sweep++;
+    return true;
+  }
+  r->t_fwd = now;
   s->t_fwd = now;
   if (s->streak == 0) {
     s->t_streak = now;
@@ -195,8 +267,17 @@ void DeadPairFilter::noteReply(const Packet* pkt, uint64_t now_ms) {
     Slot& s = _slots[i];
     if (!(s.flags & F_USED) || s.key[0] != requester || s.dst != target) continue;
     s.flags &= ~(F_DEAD | F_SPAN);
+    s.flags |= F_ANSWERED;
     s.streak = 0;
     s.t_use = now;
+  }
+  for (int i = 0; i < RQ_SLOTS; i++) {
+    Requester& r = _rq[i];
+    if (!(r.flags & F_USED) || r.key[0] != requester) continue;
+    if (!(r.targets[(target >> 3) & 3] & (uint8_t)(1 << (target & 7)))) continue;
+    r.flags &= ~F_SPAN;
+    r.streak = 0;
+    memset(r.targets, 0, sizeof(r.targets));
   }
 }
 
@@ -216,5 +297,11 @@ int DeadPairFilter::numDead() const {
   for (int i = 0; i < SLOTS; i++) {
     n += (_slots[i].flags & (F_USED | F_DEAD)) == (F_USED | F_DEAD) ? 1 : 0;
   }
+  return n;
+}
+
+int DeadPairFilter::numSweepers() const {
+  int n = 0;
+  for (int i = 0; i < RQ_SLOTS; i++) n += sweeping(_rq[i], _now_min) ? 1 : 0;
   return n;
 }

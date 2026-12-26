@@ -5710,7 +5710,7 @@ static mesh::Packet deadPairReq(uint8_t dst, uint8_t src) {
 TEST_F(FilterTest, DeadPairCliDefaultsAndToggle) {
   EXPECT_FALSE(filter.isDeadPairEnabled());
   EXPECT_EQ(cli(filter, "deadpair"),
-            "off; pairs 0/128; dead 0; refused req 0 anon 0; probes 0; timed out 0");
+            "off; pairs 0/128; dead 0; sweepers 0; refused req 0 anon 0 sweep 0; probes 0; timed out 0");
   EXPECT_EQ(cli(filter, "deadpair on"), "OK - deadpair on");
   EXPECT_TRUE(filter.isDeadPairEnabled());
   EXPECT_TRUE(filter.deadPairActive());
@@ -5739,16 +5739,16 @@ TEST_F(FilterTest, DeadPairRefusesAfterTwoHoursAndBillsAirtime) {
   EXPECT_EQ(filter.getAirSavedMs(), 250u);
   g_mock_millis = 122u * 60000u;
   EXPECT_EQ(cli(filter, "deadpair status"),
-            "on; pairs 1/128; dead 1; refused req 2 anon 0; probes 1; timed out 0");
+            "on; pairs 1/128; dead 1; sweepers 0; refused req 2 anon 0 sweep 0; probes 1; timed out 0");
 
   // Stats reset clears counters but keeps the learned pair.
   EXPECT_EQ(cli(filter, "stats reset"), "OK - filter stats reset");
   EXPECT_EQ(cli(filter, "deadpair status"),
-            "on; pairs 1/128; dead 1; refused req 0 anon 0; probes 0; timed out 0");
+            "on; pairs 1/128; dead 1; sweepers 0; refused req 0 anon 0 sweep 0; probes 0; timed out 0");
   EXPECT_EQ(filter.getAirSavedMs(), 0u);
   EXPECT_EQ(cli(filter, "deadpair clear"), "OK - deadpair cleared");
   EXPECT_EQ(cli(filter, "deadpair status"),
-            "on; pairs 0/128; dead 0; refused req 0 anon 0; probes 0; timed out 0");
+            "on; pairs 0/128; dead 0; sweepers 0; refused req 0 anon 0 sweep 0; probes 0; timed out 0");
 }
 
 TEST_F(FilterTest, DeadPairReplyRevivesThroughFilterHook) {

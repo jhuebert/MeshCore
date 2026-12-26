@@ -1,3 +1,12 @@
+- **Dead-pair backoff now also holds requesters that sweep many targets
+  (`filter deadpair`).** ZephCore ADR 0018 D7: 16 unanswered requests from one
+  requester (REQ source byte or 4-byte ANON_REQ sender key prefix) to at least
+  8 target buckets over 2 hours make it a sweeper. One request per hour is
+  forwarded, except to targets that have answered it (and are not dead); a
+  reply from a target it asked clears the sweeper at once. 16 requester slots,
+  RAM only, under the same `filter deadpair` switch and `clear`, with a
+  `sweepers` count and `sweep` refusal counter in status. Adapted from
+  ZephCore (liquidraver/ZephCore, MIT). See [DEADPAIR.md](./DEADPAIR.md).
 - **The filter switch now gates manual rules only, plus `filter enable all`.**
   `filter off` skips every rule at once while each rule keeps its own enabled
   flag, so `filter on` restores the previous mix. The spam scorer, dead-pair

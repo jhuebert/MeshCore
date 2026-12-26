@@ -26,7 +26,10 @@ each node about once per window.
 Also independently of the rules, dead-pair backoff (`filter deadpair on`) learns
 flood request pairs (`REQ` and `ANON_REQ`) whose target never replies. After 8
 unanswered requests spanning at least 2 hours it forwards only one probe per
-hour until a reply from the target revives the pair.
+hour until a reply from the target revives the pair. It also follows each
+requester across targets: 16 unanswered requests to at least 8 targets over 2
+hours hold that requester to one request per hour until a target it asked
+answers it.
 
 A small on-device behaviour scorer (`filter spam shadow|drop`)
 can flag or drop decrypted group-text floods from new names, repeated lines,
