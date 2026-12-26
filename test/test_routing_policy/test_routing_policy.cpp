@@ -79,6 +79,30 @@ TEST(ReplyRoute, DirectRequestWithNoReturnPathFallsBackToFlood) {
     EXPECT_EQ(REPLY_ROUTE_FLOOD, chooseReplyRoute(false, false, false));
 }
 
+TEST(ReplyLength, DirectRequestUsesDatagramLimit) {
+    auto pkt = makeFlood(ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_REQ, 4);
+    EXPECT_EQ(MAX_DATAGRAM_DATA, 167u);
+    EXPECT_EQ(maxReplyLen(&pkt), MAX_DATAGRAM_DATA);
+    EXPECT_EQ(maxReplyLen(nullptr), MAX_DATAGRAM_DATA);
+}
+
+TEST(ReplyLength, FloodRequestReservesThePathReturnEnvelope) {
+    // 5 envelope bytes + 16-byte cipher block + 2 hashes = 23; the request path
+    // also rides in the returned PATH packet.
+    auto one_hop = makeFlood(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 1);
+    EXPECT_EQ(maxReplyLen(&one_hop), 160u);
+
+    Packet two_byte_paths;
+    two_byte_paths.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_REQ << PH_TYPE_SHIFT);
+    two_byte_paths.setPathHashSizeAndCount(2, 12);
+    EXPECT_EQ(maxReplyLen(&two_byte_paths), 137u);
+
+    Packet oversized;
+    oversized.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_REQ << PH_TYPE_SHIFT);
+    oversized.setPathHashSizeAndCount(3, 63);   // 189 path bytes, above MAX_PATH_SIZE
+    EXPECT_EQ(maxReplyLen(&oversized), 0u);
+}
+
 TEST(ReplyScope, MirrorsTheRequestScopeWhenKnown) {
     EXPECT_EQ(REPLY_SCOPE_REQUEST, chooseReplyScope(true,
                                                     false,

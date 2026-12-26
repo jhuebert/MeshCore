@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Packet.h>
+#include <stddef.h>
 
 namespace mesh {
 
@@ -20,6 +21,27 @@ inline bool isFloodHopLimitExceeded(const Packet* packet, uint8_t flood_max,
   if (packet->getRouteType() == ROUTE_TYPE_TRANSPORT_FLOOD && packet->transport_codes[0] == 0 && hops >= flood_max_unscoped) return true;  // scope 0, treat as unscoped
   if (packet->getPayloadType() == PAYLOAD_TYPE_ADVERT && hops >= flood_max_advert) return true;
   return false;
+}
+
+/** Most data bytes createDatagram() takes. */
+static constexpr size_t MAX_DATAGRAM_DATA =
+    MAX_PACKET_PAYLOAD - CIPHER_MAC_SIZE - (CIPHER_BLOCK_SIZE - 1);
+
+/**
+ * Most bytes the reply to a request may carry.
+ *
+ * A flood is answered with a path return, which also carries the path the
+ * request took (createPathReturn): path bytes, the 5-byte envelope overhead and
+ * the 16-byte cipher block all share MAX_PACKET_PAYLOAD. A direct request has
+ * no path return, so the datagram limit applies. Zero means no reply fits.
+ */
+inline size_t maxReplyLen(const Packet* request) {
+  if (!request || !request->isRouteFlood()) return MAX_DATAGRAM_DATA;
+  const size_t path_bytes = request->getPathByteLen();
+  const size_t overhead = 2 + CIPHER_BLOCK_SIZE + 5;
+  return path_bytes + overhead <= MAX_PACKET_PAYLOAD
+             ? MAX_PACKET_PAYLOAD - overhead - path_bytes
+             : 0;
 }
 
 /**
