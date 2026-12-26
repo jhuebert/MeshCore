@@ -1,3 +1,7 @@
+- **Neighbour ages no longer jump when the clock steps.** The repeater stores
+  each neighbour's last-heard time in monotonic uptime seconds instead of RTC
+  time, so a mesh clock sync step (or manual `time` / GPS / NTP adjustment)
+  leaves the neighbour list ages and ordering intact.
 - **The filter switch now gates manual rules only, plus `filter enable all`.**
   `filter off` skips every rule at once while each rule keeps its own enabled
   flag, so `filter on` restores the previous mix. The spam scorer, dead-pair

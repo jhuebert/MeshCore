@@ -79,6 +79,14 @@ TEST(ReplyRoute, DirectRequestWithNoReturnPathFallsBackToFlood) {
     EXPECT_EQ(REPLY_ROUTE_FLOOD, chooseReplyRoute(false, false, false));
 }
 
+TEST(NeighbourAge, CountsMonotonicUptimeNotTheRtc) {
+    // The RTC can step from mesh clock sync while uptime keeps moving forward.
+    EXPECT_EQ(neighbourAgeSeconds(100, 90), 10u);
+    EXPECT_EQ(neighbourAgeSeconds(100, 100), 0u);
+    // Uptime seconds wrap as unsigned; modular subtraction stays correct.
+    EXPECT_EQ(neighbourAgeSeconds(5, 0xFFFFFFFBu), 10u);
+}
+
 TEST(ReplyScope, MirrorsTheRequestScopeWhenKnown) {
     EXPECT_EQ(REPLY_SCOPE_REQUEST, chooseReplyScope(true,
                                                     false,

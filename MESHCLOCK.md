@@ -33,7 +33,8 @@ When the batch fills, the repeater takes the **median** of the sources' predicte
 - **the median is close to the node's own clock** (within 60 s): nothing happens;
   the node is already in sync.
 - **enough sources agree and the clock differs**: the RTC is stepped **once** to
-  the median, and a new batch starts.
+  the median, and a new batch starts. Neighbour ages are tracked from monotonic
+  uptime, so they do not jump when the clock steps.
 
 The median is deliberately robust: a minority of sources with a wrong clock
 cannot drag the result. Agreement (an inlier count) answers "is there a cluster?"
