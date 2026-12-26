@@ -1,3 +1,11 @@
+- **Long admin replies fit the return path.** A flood request is answered with
+  a PATH return that also carries the request path, so long replies (neighbour
+  lists, ACL pages, telemetry, owner info and region lists) could exceed
+  `MAX_COMBINED_PATH` and send nothing at all. The repeater now caps each
+  variable-length reply to the room left alongside the request path (and the
+  direct datagram limit for direct requests), cutting text at a UTF-8 boundary
+  and keeping fixed-size protocol replies unchanged. See
+  [RoutingPolicy.h](./src/helpers/RoutingPolicy.h).
 - **The filter switch now gates manual rules only, plus `filter enable all`.**
   `filter off` skips every rule at once while each rule keeps its own enabled
   flag, so `filter on` restores the previous mix. The spam scorer, dead-pair
