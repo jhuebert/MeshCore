@@ -112,6 +112,19 @@ static_assert(FILTER_RSSI_SLOTS >= 1, "RSSI cache needs at least one slot");
 #ifndef DEADPAIR_STREAK_MAX
   #define DEADPAIR_STREAK_MAX 31
 #endif
+// Sweeper rule (ZephCore ADR 0018 D7): a requester unanswered by many targets.
+#ifndef DEADPAIR_RQ_SLOTS
+  #define DEADPAIR_RQ_SLOTS 16          // tracked requesters across all targets
+#endif
+#ifndef DEADPAIR_SWEEP_AFTER
+  #define DEADPAIR_SWEEP_AFTER 16       // unanswered requests from one requester
+#endif
+#ifndef DEADPAIR_SWEEP_TARGETS
+  #define DEADPAIR_SWEEP_TARGETS 8      // ... to at least this many target buckets
+#endif
+#ifndef DEADPAIR_RQ_IDLE_MIN
+  #define DEADPAIR_RQ_IDLE_MIN (24 * 60)  // a requester is forgotten when unheard this long
+#endif
 
 static_assert(DEADPAIR_SLOTS >= 1, "dead-pair table needs at least one slot");
 static_assert(DEADPAIR_DEAD_AFTER >= 1 && DEADPAIR_DEAD_AFTER <= 255,
@@ -126,5 +139,12 @@ static_assert(DEADPAIR_KEEP_DEAD_MIN <= 65535,
               "dead-pair dead retention must fit the minute clock");
 static_assert(DEADPAIR_STREAK_MAX >= DEADPAIR_DEAD_AFTER && DEADPAIR_STREAK_MAX <= 255,
               "dead-pair streak cap must be at least the dead threshold");
+static_assert(DEADPAIR_RQ_SLOTS >= 1, "sweeper requester table needs at least one slot");
+static_assert(DEADPAIR_SWEEP_AFTER >= 1 && DEADPAIR_SWEEP_AFTER <= 255,
+              "sweeper request threshold must fit a byte");
+static_assert(DEADPAIR_SWEEP_TARGETS >= 1 && DEADPAIR_SWEEP_TARGETS <= 32,
+              "sweeper target threshold must fit the 32-bit target set");
+static_assert(DEADPAIR_RQ_IDLE_MIN >= 1 && DEADPAIR_RQ_IDLE_MIN <= 65535,
+              "requester idle timeout must fit the minute clock");
 
 #endif // _PACKET_FILTER_CONFIG_H
